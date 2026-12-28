@@ -1,3 +1,7 @@
+use std::collections::BTreeMap;
+
+use crate::ear_space::{erb_from_hz, hz_from_erb};
+use crate::psychoacoustics::plomp_levelt_roughness;
 use crate::types::{
     ExtractedMacroProfile, MacroControls, MacroExtractor, SoundAnatomy,
 };
@@ -11,18 +15,557 @@ impl DefaultMacroExtractor {
     }
 }
 
+fn nearest_band_index(band_center_erb: &[f64], erb: f64) -> usize {
+    if band_center_erb.is_empty() {
+        return 0;
+    }
+    let mut best_idx = 0usize;
+    let mut best_dist = (band_center_erb[0] - erb).abs();
+    for (idx, &center) in band_center_erb.iter().enumerate().skip(1) {
+        let d = (center - erb).abs();
+        if d < best_dist {
+            best_dist = d;
+            best_idx = idx;
+        }
+    }
+    best_idx
+}
+
 impl MacroExtractor for DefaultMacroExtractor {
-    fn extract_summary(&self, _anatomy: &SoundAnatomy) -> ExtractedMacroProfile {
-        todo!("Implementer A: DefaultMacroExtractor::extract_summary")
+    fn extract_summary(&self, anatomy: &SoundAnatomy) -> ExtractedMacroProfile {
+        let num_bands = anatomy.grid.num_bands;
+        let hop = (anatomy.grid.hop_size.max(1)) as f64;
+        let mut hist = vec![0.0; num_bands];
+
+        let mut tonal_energy = 0.0;
+        let mut sub_tonal_energy = 0.0;
+        let mut drift_sq_weighted = 0.0;
+        let mut drift_weight_sum = 0.0;
+        let mut drift_sq_unweighted = 0.0;
+        let mut total_points = 0usize;
+
+        // Group active partial points by (channel, frame) for roughness estimation.
+        let mut frame_partials: BTreeMap<(usize, usize), Vec<(f64, f64)>> = BTreeMap::new();
+
+        for track in &anatomy.tonal.tracks {
+            for pt in &track.points {
+                let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+                let erb = (pt.erb_smooth + pt.erb_drift).max(0.0);
+                let e = 0.5 * amp * amp * hop;
+                tonal_energy += e;
+
+                if hz_from_erb(erb) < 100.0 {
+                    sub_tonal_energy += e;
+                }
+
+                if num_bands > 0 {
+                    let b = nearest_band_index(&anatomy.grid.band_center_erb, erb);
+                    hist[b] += e;
+                }
+
+                let w = amp * amp;
+                drift_sq_weighted += w * pt.erb_drift * pt.erb_drift;
+                drift_weight_sum += w;
+                drift_sq_unweighted += pt.erb_drift * pt.erb_drift;
+                total_points += 1;
+
+                if amp > 1e-12 {
+                    frame_partials
+                        .entry((track.channel, pt.frame))
+                        .or_default()
+                        .push((erb, amp));
+                }
+            }
+        }
+
+        let mut transient_energy = 0.0;
+        for ev in &anatomy.transients.events {
+            let lw_e: f64 = ev.local_waveform.iter().map(|&s| s * s).sum();
+            let be_sum: f64 = ev.band_energies.iter().map(|&x| x.max(0.0)).sum();
+            let ev_e = if lw_e > 0.0 { lw_e } else { be_sum };
+            transient_energy += ev_e;
+
+            if num_bands > 0 && ev.band_energies.len() == num_bands && be_sum > 1e-18 {
+                let scale = ev_e / be_sum;
+                for b in 0..num_bands {
+                    hist[b] += ev.band_energies[b].max(0.0) * scale;
+                }
+            }
+        }
+
+        let mut dust_energy = 0.0;
+        if !anatomy.dust.raw_residual.is_empty() {
+            for ch_res in &anatomy.dust.raw_residual {
+                dust_energy += ch_res.iter().map(|&s| s * s).sum::<f64>();
+            }
+        }
+        let mut dust_env_energy = 0.0;
+        for ch_bands in &anatomy.dust.band_envelopes {
+            for (b, frames) in ch_bands.iter().enumerate() {
+                let band_e: f64 = frames.iter().map(|&v| v.max(0.0) * v.max(0.0) * hop).sum();
+                dust_env_energy += band_e;
+                if b < num_bands {
+                    hist[b] += band_e;
+                }
+            }
+        }
+        if anatomy.dust.raw_residual.is_empty() {
+            dust_energy = dust_env_energy;
+        }
+
+        let total_energy = tonal_energy + transient_energy + dust_energy;
+        let tonal_energy_ratio = if total_energy > 1e-18 {
+            (tonal_energy / total_energy).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dust_energy_ratio = if total_energy > 1e-18 {
+            (dust_energy / total_energy).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let hist_sum: f64 = hist.iter().sum();
+        if hist_sum > 1e-18 {
+            for v in &mut hist {
+                *v /= hist_sum;
+            }
+        }
+
+        let mut mean_erb_centroid = 0.0;
+        let mut spectral_spread_erb = 0.0;
+        if hist_sum > 1e-18 && anatomy.grid.band_center_erb.len() == num_bands {
+            for b in 0..num_bands {
+                mean_erb_centroid += hist[b] * anatomy.grid.band_center_erb[b];
+            }
+            let mut var = 0.0;
+            for b in 0..num_bands {
+                let d = anatomy.grid.band_center_erb[b] - mean_erb_centroid;
+                var += hist[b] * d * d;
+            }
+            spectral_spread_erb = var.max(0.0).sqrt();
+        }
+
+        let sub_bass_ratio = if hist_sum > 1e-18 && anatomy.grid.band_center_hz.len() == num_bands {
+            let mut s = 0.0;
+            for b in 0..num_bands {
+                if anatomy.grid.band_center_hz[b] < 100.0 {
+                    s += hist[b];
+                }
+            }
+            s.clamp(0.0, 1.0)
+        } else if total_energy > 1e-18 {
+            (sub_tonal_energy / total_energy).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let duration_sec = (anatomy.total_samples as f64) / (anatomy.sample_rate.max(1) as f64);
+        let transient_density_hz = if duration_sec > 0.0 {
+            (anatomy.transients.events.len() as f64 / anatomy.num_channels.max(1) as f64)
+                / duration_sec
+        } else {
+            0.0
+        };
+
+        let drift_volatility = if drift_weight_sum > 1e-18 {
+            (drift_sq_weighted / drift_weight_sum).max(0.0).sqrt()
+        } else if total_points > 0 {
+            (drift_sq_unweighted / total_points as f64).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+
+        let mut rough_num = 0.0;
+        let mut rough_den = 0.0;
+        for pts in frame_partials.values() {
+            if pts.len() < 2 {
+                continue;
+            }
+            let amp_sum: f64 = pts.iter().map(|&(_, a)| a).sum();
+            let frame_den = amp_sum * amp_sum;
+            if frame_den <= 1e-18 {
+                continue;
+            }
+            let mut pair_sum = 0.0;
+            for i in 0..pts.len() {
+                for j in (i + 1)..pts.len() {
+                    let delta_erb = (pts[i].0 - pts[j].0).abs();
+                    let r = plomp_levelt_roughness(delta_erb);
+                    pair_sum += 2.0 * pts[i].1 * pts[j].1 * r;
+                }
+            }
+            rough_num += pair_sum;
+            rough_den += frame_den;
+        }
+        let roughness_index = if rough_den > 1e-18 {
+            (rough_num / rough_den).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        ExtractedMacroProfile {
+            tonal_energy_ratio,
+            transient_density_hz,
+            dust_energy_ratio,
+            mean_erb_centroid,
+            drift_volatility,
+            roughness_index,
+            sub_bass_ratio,
+            spectral_spread_erb,
+            band_energy_histogram: hist,
+        }
     }
 }
 
+/// Applies Phase 1 macro warps directly inside `SoundAnatomy` (excluding `time_stretch`,
+/// which is consumed by `CoherentSynthesizer::synthesize`, and Phase 3 `sub_lock`/`blend_clash`).
 pub fn apply_phase1_macros(
-    _anatomy: &SoundAnatomy,
-    _macros: &MacroControls,
-    _sub_clean_cutoff_hz: f64,
-    _effective_sub_clean: f64,
-    _extreme_physics: bool,
+    anatomy: &SoundAnatomy,
+    macros: &MacroControls,
+    sub_clean_cutoff_hz: f64,
+    effective_sub_clean: f64,
+    extreme_physics: bool,
 ) -> SoundAnatomy {
-    todo!("Implementer A: Phase 1 macro warps inside SoundAnatomy")
+    let is_identity = macros.pitch_shift_erb == 0.0
+        && macros.dispersion_stretch == 1.0
+        && macros.tone_body_tilt == 0.0
+        && macros.micro_drift_scale == 1.0
+        && macros.hit_punch == 1.0
+        && macros.tonal_mix == 1.0
+        && macros.dust_mix == 1.0;
+
+    if is_identity {
+        return anatomy.clone();
+    }
+
+    let (max_pitch, min_disp, max_disp, max_tilt, max_drift, max_punch, max_tonal, max_dust) =
+        if extreme_physics {
+            (24.0, 0.05, 8.0, 3.0, 10.0, 8.0, 6.0, 6.0)
+        } else {
+            (12.0, 0.25, 3.0, 1.0, 3.0, 3.0, 2.0, 2.5)
+        };
+
+    let pitch_shift = if macros.pitch_shift_erb.is_finite() {
+        macros.pitch_shift_erb.clamp(-max_pitch, max_pitch)
+    } else {
+        0.0
+    };
+    let dispersion = if macros.dispersion_stretch.is_finite() {
+        macros.dispersion_stretch.clamp(min_disp, max_disp)
+    } else {
+        1.0
+    };
+    let tilt = if macros.tone_body_tilt.is_finite() {
+        macros.tone_body_tilt.clamp(-max_tilt, max_tilt)
+    } else {
+        0.0
+    };
+    let drift_scale = if macros.micro_drift_scale.is_finite() {
+        macros.micro_drift_scale.clamp(0.0, max_drift)
+    } else {
+        1.0
+    };
+    let hit_punch = if macros.hit_punch.is_finite() {
+        macros.hit_punch.clamp(0.0, max_punch)
+    } else {
+        1.0
+    };
+    let tonal_mix = if macros.tonal_mix.is_finite() {
+        macros.tonal_mix.clamp(0.0, max_tonal)
+    } else {
+        1.0
+    };
+    let dust_mix = if macros.dust_mix.is_finite() {
+        macros.dust_mix.clamp(0.0, max_dust)
+    } else {
+        1.0
+    };
+
+    let sub_clean = if effective_sub_clean.is_finite() {
+        effective_sub_clean.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cutoff_hz = if sub_clean_cutoff_hz.is_finite() {
+        sub_clean_cutoff_hz.max(0.0)
+    } else {
+        100.0
+    };
+
+    let mut out = anatomy.clone();
+
+    // Precompute lowest active partial ERB E_0 per (channel, frame) for dispersion_stretch.
+    let do_dispersion = (dispersion - 1.0).abs() > 1e-12;
+    let mut min_erb_active: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut min_erb_any: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    if do_dispersion {
+        for track in &anatomy.tonal.tracks {
+            for pt in &track.points {
+                let key = (track.channel, pt.frame);
+                min_erb_any
+                    .entry(key)
+                    .and_modify(|e| {
+                        if pt.erb_smooth < *e {
+                            *e = pt.erb_smooth;
+                        }
+                    })
+                    .or_insert(pt.erb_smooth);
+                if (pt.amp_smooth + pt.amp_drift) > 1e-9 {
+                    min_erb_active
+                        .entry(key)
+                        .and_modify(|e| {
+                            if pt.erb_smooth < *e {
+                                *e = pt.erb_smooth;
+                            }
+                        })
+                        .or_insert(pt.erb_smooth);
+                }
+            }
+        }
+    }
+
+    let erb_pivot = erb_from_hz(1000.0);
+    let do_tilt = tilt.abs() > 1e-12;
+
+    for track in &mut out.tonal.tracks {
+        let ch = track.channel;
+        for pt in &mut track.points {
+            let orig_hz = hz_from_erb(pt.erb_smooth.max(0.0));
+            let sub_factor = if orig_hz < cutoff_hz {
+                1.0 - sub_clean
+            } else {
+                1.0
+            };
+
+            let mut new_erb = pt.erb_smooth;
+            if do_dispersion {
+                let key = (ch, pt.frame);
+                if let Some(&e0) = min_erb_active.get(&key).or_else(|| min_erb_any.get(&key)) {
+                    let eff_disp = 1.0 + (dispersion - 1.0) * sub_factor;
+                    new_erb = e0 + eff_disp * (new_erb - e0);
+                }
+            }
+
+            if pitch_shift.abs() > 1e-12 {
+                new_erb += pitch_shift * sub_factor;
+            }
+            pt.erb_smooth = new_erb.max(0.0);
+
+            if (drift_scale - 1.0).abs() > 1e-12 {
+                pt.erb_drift *= drift_scale;
+                pt.amp_drift *= drift_scale;
+            }
+
+            let tilt_gain = if do_tilt {
+                let norm_offset = (pt.erb_smooth - erb_pivot) / 15.0;
+                2.0_f64.powf((tilt * norm_offset).clamp(-4.0, 4.0))
+            } else {
+                1.0
+            };
+            let amp_scale = tonal_mix * tilt_gain;
+            if (amp_scale - 1.0).abs() > 1e-12 {
+                pt.amp_smooth = (pt.amp_smooth * amp_scale).max(0.0);
+                pt.amp_drift *= amp_scale;
+            }
+        }
+    }
+
+    if (hit_punch - 1.0).abs() > 1e-12 {
+        for ev in &mut out.transients.events {
+            for s in &mut ev.local_waveform {
+                *s *= hit_punch;
+            }
+            for e in &mut ev.band_energies {
+                *e = (*e * hit_punch).max(0.0);
+            }
+        }
+    }
+
+    let num_bands = out.grid.num_bands;
+    for ch_bands in &mut out.dust.band_envelopes {
+        for (b, band_frames) in ch_bands.iter_mut().enumerate() {
+            let tilt_gain = if do_tilt && b < out.grid.band_center_erb.len() {
+                let erb = out.grid.band_center_erb[b];
+                let norm_offset = (erb - erb_pivot) / 15.0;
+                2.0_f64.powf((tilt * norm_offset).clamp(-4.0, 4.0))
+            } else if do_tilt && num_bands > 0 {
+                let frac = (b as f64) / (num_bands.max(1) as f64);
+                let erb = frac * 38.0;
+                let norm_offset = (erb - erb_pivot) / 15.0;
+                2.0_f64.powf((tilt * norm_offset).clamp(-4.0, 4.0))
+            } else {
+                1.0
+            };
+            let scale = dust_mix * tilt_gain;
+            if (scale - 1.0).abs() > 1e-12 {
+                for v in band_frames {
+                    *v = (*v * scale).max(0.0);
+                }
+            }
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{
+        DustLayer, EarGrid, LayerWarmthState, PartialPoint, PartialTrack, TonalLayer,
+        TransientEvent, TransientLayer,
+    };
+
+    fn sample_anatomy() -> SoundAnatomy {
+        let band_center_hz = vec![55.0, 220.0, 440.0, 1000.0, 4000.0];
+        let band_center_erb: Vec<f64> = band_center_hz.iter().map(|&f| erb_from_hz(f)).collect();
+        let grid = EarGrid {
+            sample_rate: 44100,
+            fft_size: 2048,
+            hop_size: 512,
+            num_bands: 5,
+            band_center_erb,
+            band_center_hz,
+            band_bandwidth_hz: vec![25.0, 45.0, 70.0, 130.0, 450.0],
+            band_weights: vec![],
+        };
+        let erb_55 = erb_from_hz(55.0);
+        let erb_440 = erb_from_hz(440.0);
+        SoundAnatomy {
+            sample_rate: 44100,
+            num_channels: 1,
+            total_samples: 44100,
+            grid,
+            tonal: TonalLayer {
+                tracks: vec![
+                    PartialTrack {
+                        id: 1,
+                        channel: 0,
+                        onset_frame: 0,
+                        onset_phase: 0.0,
+                        points: vec![
+                            PartialPoint {
+                                frame: 0,
+                                erb_smooth: erb_55,
+                                erb_drift: 0.02,
+                                amp_smooth: 0.6,
+                                amp_drift: 0.01,
+                                inst_phase: 0.0,
+                            },
+                            PartialPoint {
+                                frame: 1,
+                                erb_smooth: erb_55,
+                                erb_drift: -0.02,
+                                amp_smooth: 0.6,
+                                amp_drift: -0.01,
+                                inst_phase: 0.1,
+                            },
+                        ],
+                    },
+                    PartialTrack {
+                        id: 2,
+                        channel: 0,
+                        onset_frame: 0,
+                        onset_phase: 0.0,
+                        points: vec![
+                            PartialPoint {
+                                frame: 0,
+                                erb_smooth: erb_440,
+                                erb_drift: 0.05,
+                                amp_smooth: 0.4,
+                                amp_drift: 0.02,
+                                inst_phase: 0.0,
+                            },
+                            PartialPoint {
+                                frame: 1,
+                                erb_smooth: erb_440,
+                                erb_drift: -0.05,
+                                amp_smooth: 0.4,
+                                amp_drift: -0.02,
+                                inst_phase: 0.2,
+                            },
+                        ],
+                    },
+                ],
+            },
+            transients: TransientLayer {
+                events: vec![TransientEvent {
+                    id: 1,
+                    channel: 0,
+                    peak_sample: 1000,
+                    frame_index: 2,
+                    duration_samples: 4,
+                    band_energies: vec![0.1, 0.2, 0.3, 0.2, 0.2],
+                    local_waveform: vec![0.2, 0.8, -0.3, 0.1],
+                }],
+            },
+            dust: DustLayer {
+                num_frames: 2,
+                orig_band_envelopes: vec![vec![vec![0.1, 0.1]; 5]],
+                band_envelopes: vec![vec![vec![0.1, 0.1]; 5]],
+                raw_residual: vec![vec![0.05; 100]],
+            },
+            tonal_warmth: LayerWarmthState::default(),
+            transient_warmth: LayerWarmthState::default(),
+            dust_warmth: LayerWarmthState::default(),
+        }
+    }
+
+    #[test]
+    fn identity_macros_is_exact_noop() {
+        let a = sample_anatomy();
+        let mut macros = MacroControls::default();
+        macros.time_stretch = 2.0; // time_stretch is passed to synthesizer, not Phase 1 anatomy warp
+        let b = apply_phase1_macros(&a, &macros, 100.0, 1.0, false);
+        assert_eq!(
+            b.tonal.tracks[0].points[0].erb_smooth,
+            a.tonal.tracks[0].points[0].erb_smooth
+        );
+        assert_eq!(
+            b.tonal.tracks[1].points[0].amp_smooth,
+            a.tonal.tracks[1].points[0].amp_smooth
+        );
+        assert_eq!(
+            b.transients.events[0].local_waveform,
+            a.transients.events[0].local_waveform
+        );
+        assert_eq!(b.dust.band_envelopes, a.dust.band_envelopes);
+    }
+
+    #[test]
+    fn pitch_shift_respects_sub_clean_and_dispersion_anchors_lowest_partial() {
+        let a = sample_anatomy();
+        let mut macros = MacroControls::default();
+        macros.pitch_shift_erb = 3.0;
+        macros.dispersion_stretch = 2.0;
+        let b = apply_phase1_macros(&a, &macros, 100.0, 1.0, false);
+
+        let e0 = a.tonal.tracks[0].points[0].erb_smooth;
+        let e1 = a.tonal.tracks[1].points[0].erb_smooth;
+        // 55 Hz < 100 Hz with effective_sub_clean = 1.0 stays completely locked
+        assert!((b.tonal.tracks[0].points[0].erb_smooth - e0).abs() < 1e-12);
+        // 440 Hz stretches by 2.0 around e0 and shifts by +3.0 ERB
+        let expected_e1 = e0 + 2.0 * (e1 - e0) + 3.0;
+        assert!((b.tonal.tracks[1].points[0].erb_smooth - expected_e1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn macro_extractor_outputs_valid_normalized_profile() {
+        let a = sample_anatomy();
+        let ext = DefaultMacroExtractor::new();
+        let prof = ext.extract_summary(&a);
+
+        assert_eq!(prof.band_energy_histogram.len(), 5);
+        let hist_sum: f64 = prof.band_energy_histogram.iter().sum();
+        assert!((hist_sum - 1.0).abs() < 1e-9);
+        assert!(prof.tonal_energy_ratio > 0.0 && prof.tonal_energy_ratio <= 1.0);
+        assert!(prof.dust_energy_ratio >= 0.0 && prof.dust_energy_ratio <= 1.0);
+        assert!(prof.sub_bass_ratio > 0.0 && prof.sub_bass_ratio <= 1.0);
+        assert!((prof.transient_density_hz - 1.0).abs() < 1e-9);
+        assert!(prof.drift_volatility > 0.0);
+        assert!(prof.roughness_index >= 0.0 && prof.roughness_index <= 1.0);
+        assert!(prof.mean_erb_centroid > 0.0);
+        assert!(prof.spectral_spread_erb >= 0.0);
+    }
 }

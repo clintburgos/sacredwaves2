@@ -1,26 +1,690 @@
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{BufReader, Cursor, ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
 
 use crate::types::{AudioBuffer, ExportBitDepth, SculptError};
 
-pub fn load_audio<P: AsRef<Path>>(_path: P) -> Result<AudioBuffer, SculptError> {
-    todo!("Implementer A: Symphonia/Hound audio decode")
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard {
+    path: PathBuf,
 }
 
-pub fn load_audio_bytes(_bytes: &[u8], _hint_ext: Option<&str>) -> Result<AudioBuffer, SculptError> {
-    todo!("Implementer A: in-memory Symphonia/Hound audio decode")
+impl TempFileGuard {
+    fn new(ext: &str) -> Self {
+        let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let clean_ext = ext
+            .trim_start_matches('.')
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>();
+        let suffix = if clean_ext.is_empty() {
+            "tmp".to_string()
+        } else {
+            clean_ext
+        };
+        let filename = format!("sacredwaves_dec_{pid}_{seq}.{suffix}");
+        Self {
+            path: std::env::temp_dir().join(filename),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub fn load_audio<P: AsRef<Path>>(path: P) -> Result<AudioBuffer, SculptError> {
+    let path = path.as_ref();
+    let hint_ext = path.extension().and_then(|e| e.to_str());
+
+    if is_wav_hint(hint_ext) {
+        let file = File::open(path).map_err(|e| SculptError::Io(e.to_string()))?;
+        if let Ok(buf) = decode_wav_reader(BufReader::new(file)) {
+            return normalize_audio_buffer(buf);
+        }
+    }
+
+    let file = File::open(path).map_err(|e| SculptError::Io(e.to_string()))?;
+    match decode_with_symphonia(Box::new(file), hint_ext) {
+        Ok(buf) => Ok(buf),
+        Err(symphonia_err) if should_try_external_decoder(hint_ext) => {
+            decode_via_external_tool(path, symphonia_err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub fn load_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioBuffer, SculptError> {
+    if bytes.is_empty() {
+        return Err(SculptError::InvalidAudio(
+            "audio byte slice is empty".to_string(),
+        ));
+    }
+
+    let looks_like_wav =
+        is_wav_hint(hint_ext) || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE");
+
+    if looks_like_wav {
+        if let Ok(buf) = decode_wav_reader(Cursor::new(bytes)) {
+            return normalize_audio_buffer(buf);
+        }
+    }
+
+    let owned = bytes.to_vec();
+    match decode_with_symphonia(Box::new(Cursor::new(owned)), hint_ext) {
+        Ok(buf) => Ok(buf),
+        Err(symphonia_err) if !looks_like_wav && should_try_external_decoder(hint_ext) => {
+            let ext = infer_temp_ext(bytes, hint_ext);
+            let tmp_in = TempFileGuard::new(ext);
+            fs::write(tmp_in.path(), bytes).map_err(|e| SculptError::Io(e.to_string()))?;
+            decode_via_external_tool(tmp_in.path(), symphonia_err)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub fn save_wav<P: AsRef<Path>>(
-    _path: P,
-    _audio: &AudioBuffer,
-    _depth: ExportBitDepth,
+    path: P,
+    audio: &AudioBuffer,
+    depth: ExportBitDepth,
 ) -> Result<(), SculptError> {
-    todo!("Implementer A: Hound WAV export with clamping")
+    let path = path.as_ref();
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| SculptError::Io(e.to_string()))?;
+        }
+    }
+
+    let bytes = encode_wav_bytes(audio, depth)?;
+    fs::write(path, bytes).map_err(|e| SculptError::Io(e.to_string()))
 }
 
 pub fn encode_wav_bytes(
-    _audio: &AudioBuffer,
-    _depth: ExportBitDepth,
+    audio: &AudioBuffer,
+    depth: ExportBitDepth,
 ) -> Result<Vec<u8>, SculptError> {
-    todo!("Implementer A: in-memory Hound WAV encode")
+    validate_export_audio(audio)?;
+
+    let num_channels = audio.channels.len() as u16;
+    let num_frames = audio.channels[0].len();
+
+    let spec = match depth {
+        ExportBitDepth::Pcm16 => WavSpec {
+            channels: num_channels,
+            sample_rate: audio.sample_rate,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        },
+        ExportBitDepth::Pcm24 => WavSpec {
+            channels: num_channels,
+            sample_rate: audio.sample_rate,
+            bits_per_sample: 24,
+            sample_format: SampleFormat::Int,
+        },
+        ExportBitDepth::Float32 => WavSpec {
+            channels: num_channels,
+            sample_rate: audio.sample_rate,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        },
+    };
+
+    let mut buffer = Vec::new();
+    {
+        let cursor = Cursor::new(&mut buffer);
+        let mut writer =
+            WavWriter::new(cursor, spec).map_err(|e| SculptError::Io(e.to_string()))?;
+
+        match depth {
+            ExportBitDepth::Pcm16 => {
+                for frame in 0..num_frames {
+                    for ch in 0..audio.channels.len() {
+                        let s = sanitize_sample(audio.channels[ch][frame]).clamp(-1.0, 1.0);
+                        let q = (s * 32_767.0).round() as i16;
+                        writer
+                            .write_sample(q)
+                            .map_err(|e| SculptError::Io(e.to_string()))?;
+                    }
+                }
+            }
+            ExportBitDepth::Pcm24 => {
+                for frame in 0..num_frames {
+                    for ch in 0..audio.channels.len() {
+                        let s = sanitize_sample(audio.channels[ch][frame]).clamp(-1.0, 1.0);
+                        let q = (s * 8_388_607.0).round() as i32;
+                        writer
+                            .write_sample(q)
+                            .map_err(|e| SculptError::Io(e.to_string()))?;
+                    }
+                }
+            }
+            ExportBitDepth::Float32 => {
+                for frame in 0..num_frames {
+                    for ch in 0..audio.channels.len() {
+                        let raw = sanitize_sample(audio.channels[ch][frame]);
+                        let s = raw as f32;
+                        let finite = if s.is_finite() {
+                            s
+                        } else if raw.is_sign_negative() {
+                            -f32::MAX
+                        } else {
+                            f32::MAX
+                        };
+                        writer
+                            .write_sample(finite)
+                            .map_err(|e| SculptError::Io(e.to_string()))?;
+                    }
+                }
+            }
+        }
+
+        writer
+            .finalize()
+            .map_err(|e| SculptError::Io(e.to_string()))?;
+    }
+
+    Ok(buffer)
+}
+
+pub fn trim_audio_seconds(audio: &AudioBuffer, max_seconds: Option<f64>) -> AudioBuffer {
+    let Some(seconds) = max_seconds else {
+        return audio.clone();
+    };
+    if !seconds.is_finite() {
+        return audio.clone();
+    }
+    let max_samples = if seconds <= 0.0 {
+        0
+    } else {
+        (seconds * audio.sample_rate as f64).round() as usize
+    };
+    let channels = audio
+        .channels
+        .iter()
+        .map(|ch| {
+            let take = ch.len().min(max_samples);
+            ch[..take].to_vec()
+        })
+        .collect();
+    AudioBuffer {
+        sample_rate: audio.sample_rate,
+        channels,
+    }
+}
+
+fn is_wav_hint(hint_ext: Option<&str>) -> bool {
+    hint_ext
+        .map(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case("wav"))
+        .unwrap_or(false)
+}
+
+fn should_try_external_decoder(hint_ext: Option<&str>) -> bool {
+    match hint_ext.map(|e| e.trim_start_matches('.').to_ascii_lowercase()) {
+        None => true,
+        Some(ext) if ext.is_empty() => true,
+        Some(ext) => matches!(
+            ext.as_str(),
+            "m4a" | "aac" | "mp4" | "mov" | "caf" | "aif" | "aiff" | "mp3" | "ogg" | "opus"
+        ),
+    }
+}
+
+fn infer_temp_ext<'a>(bytes: &[u8], hint_ext: Option<&'a str>) -> &'a str {
+    if let Some(ext) = hint_ext {
+        let trimmed = ext.trim_start_matches('.');
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
+        "m4a"
+    } else {
+        "bin"
+    }
+}
+
+fn load_wav_file(path: &Path) -> Result<AudioBuffer, SculptError> {
+    let file = File::open(path).map_err(|e| SculptError::Io(e.to_string()))?;
+    if let Ok(buf) = decode_wav_reader(BufReader::new(file)) {
+        return normalize_audio_buffer(buf);
+    }
+    let file = File::open(path).map_err(|e| SculptError::Io(e.to_string()))?;
+    decode_with_symphonia(Box::new(file), Some("wav"))
+}
+
+fn decode_via_external_tool(
+    input_path: &Path,
+    original_err: SculptError,
+) -> Result<AudioBuffer, SculptError> {
+    let tmp_wav = TempFileGuard::new("wav");
+
+    if let Ok(output) = Command::new("/usr/bin/afconvert")
+        .args(["-f", "WAVE", "-d", "LEI24"])
+        .arg(input_path)
+        .arg(tmp_wav.path())
+        .output()
+    {
+        if output.status.success() && tmp_wav.path().exists() {
+            if let Ok(buf) = load_wav_file(tmp_wav.path()) {
+                return Ok(buf);
+            }
+        }
+    }
+
+    if let Ok(output) = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i"])
+        .arg(input_path)
+        .args(["-f", "wav"])
+        .arg(tmp_wav.path())
+        .output()
+    {
+        if output.status.success() && tmp_wav.path().exists() {
+            return load_wav_file(tmp_wav.path());
+        }
+    }
+
+    Err(SculptError::Decode(format!(
+        "{original_err}; external fallback (afconvert/ffmpeg) also failed"
+    )))
+}
+
+fn sanitize_sample(x: f64) -> f64 {
+    if x.is_finite() {
+        x
+    } else {
+        0.0
+    }
+}
+
+fn validate_export_audio(audio: &AudioBuffer) -> Result<(), SculptError> {
+    if audio.sample_rate == 0 {
+        return Err(SculptError::InvalidAudio(
+            "sample_rate must be non-zero".to_string(),
+        ));
+    }
+    if audio.channels.is_empty() {
+        return Err(SculptError::InvalidAudio(
+            "cannot export audio with 0 channels".to_string(),
+        ));
+    }
+    if audio.channels.len() > usize::from(u16::MAX) {
+        return Err(SculptError::InvalidAudio(
+            "channel count exceeds WAV limit".to_string(),
+        ));
+    }
+    let expected_len = audio.channels[0].len();
+    if audio.channels.iter().any(|ch| ch.len() != expected_len) {
+        return Err(SculptError::InvalidAudio(
+            "all channels must have equal sample counts".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn decode_wav_reader<R: Read>(reader: R) -> Result<AudioBuffer, SculptError> {
+    let wav = WavReader::new(reader).map_err(|e| SculptError::Decode(e.to_string()))?;
+    let spec = wav.spec();
+    let num_channels = spec.channels as usize;
+    if spec.sample_rate == 0 || num_channels == 0 {
+        return Err(SculptError::InvalidAudio(
+            "WAV header reports invalid sample rate or channel count".to_string(),
+        ));
+    }
+
+    let mut channels = vec![Vec::new(); num_channels];
+    match (spec.sample_format, spec.bits_per_sample) {
+        (SampleFormat::Int, 1..=16) => {
+            let scale = 1.0 / ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f64);
+            for (idx, sample) in wav.into_samples::<i16>().enumerate() {
+                let s = sample.map_err(|e| SculptError::Decode(e.to_string()))?;
+                channels[idx % num_channels].push((s as f64) * scale);
+            }
+        }
+        (SampleFormat::Int, 17..=32) => {
+            let scale = 1.0 / ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f64);
+            for (idx, sample) in wav.into_samples::<i32>().enumerate() {
+                let s = sample.map_err(|e| SculptError::Decode(e.to_string()))?;
+                channels[idx % num_channels].push((s as f64) * scale);
+            }
+        }
+        (SampleFormat::Float, 32) => {
+            for (idx, sample) in wav.into_samples::<f32>().enumerate() {
+                let s = sample.map_err(|e| SculptError::Decode(e.to_string()))?;
+                channels[idx % num_channels].push(sanitize_sample(s as f64));
+            }
+        }
+        (fmt, bits) => {
+            return Err(SculptError::Decode(format!(
+                "unsupported WAV format: {fmt:?} {bits}-bit"
+            )));
+        }
+    }
+
+    Ok(AudioBuffer {
+        sample_rate: spec.sample_rate,
+        channels,
+    })
+}
+
+fn decode_with_symphonia(
+    source: Box<dyn MediaSource>,
+    hint_ext: Option<&str>,
+) -> Result<AudioBuffer, SculptError> {
+    let mss = MediaSourceStream::new(source, Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = hint_ext {
+        let trimmed = ext.trim_start_matches('.');
+        if !trimmed.is_empty() {
+            hint.with_extension(trimmed);
+        }
+    }
+
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| SculptError::Decode(e.to_string()))?;
+
+    let mut format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(|| SculptError::InvalidAudio("no supported audio track found".to_string()))?;
+
+    let track_id = track.id;
+    let mut sample_rate = track.codec_params.sample_rate.unwrap_or(0);
+    let mut num_channels = track
+        .codec_params
+        .channels
+        .map(|c| c.count())
+        .unwrap_or(0);
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| SculptError::Decode(e.to_string()))?;
+
+    let mut channels: Vec<Vec<f64>> = Vec::new();
+    let mut sample_buf: Option<SampleBuffer<f64>> = None;
+
+    loop {
+        let packet = match format.next_packet() {
+            Ok(packet) => packet,
+            Err(SymphoniaError::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => break,
+            Err(SymphoniaError::ResetRequired) => {
+                decoder.reset();
+                continue;
+            }
+            Err(err) => return Err(SculptError::Decode(err.to_string())),
+        };
+
+        if packet.track_id() != track_id {
+            continue;
+        }
+
+        let decoded = match decoder.decode(&packet) {
+            Ok(decoded) => decoded,
+            Err(SymphoniaError::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => break,
+            Err(SymphoniaError::ResetRequired) => {
+                decoder.reset();
+                continue;
+            }
+            Err(err) => return Err(SculptError::Decode(err.to_string())),
+        };
+
+        let spec = *decoded.spec();
+        if spec.rate > 0 {
+            sample_rate = spec.rate;
+        }
+        let pkt_channels = spec.channels.count();
+        if pkt_channels == 0 {
+            return Err(SculptError::InvalidAudio(
+                "decoded packet has 0 channels".to_string(),
+            ));
+        }
+
+        if channels.is_empty() {
+            num_channels = pkt_channels;
+            channels = vec![Vec::new(); num_channels];
+        } else if pkt_channels != num_channels {
+            return Err(SculptError::InvalidAudio(
+                "channel count changed mid-stream".to_string(),
+            ));
+        }
+
+        let capacity = decoded.capacity() as u64;
+        let buf = match sample_buf.as_mut() {
+            Some(buf) if buf.capacity() >= decoded.frames() * pkt_channels => buf,
+            _ => {
+                sample_buf = Some(SampleBuffer::<f64>::new(capacity, spec));
+                sample_buf.as_mut().expect("sample_buf just initialized")
+            }
+        };
+
+        buf.copy_interleaved_ref(decoded);
+        let samples = buf.samples();
+        for frame in samples.chunks_exact(num_channels) {
+            for (ch, &sample) in frame.iter().enumerate() {
+                channels[ch].push(sanitize_sample(sample));
+            }
+        }
+    }
+
+    normalize_audio_buffer(AudioBuffer {
+        sample_rate,
+        channels,
+    })
+}
+
+fn normalize_audio_buffer(mut audio: AudioBuffer) -> Result<AudioBuffer, SculptError> {
+    if audio.sample_rate == 0 {
+        return Err(SculptError::InvalidAudio(
+            "audio has sample_rate = 0".to_string(),
+        ));
+    }
+    if audio.channels.is_empty() {
+        return Err(SculptError::InvalidAudio(
+            "audio has 0 channels".to_string(),
+        ));
+    }
+
+    let min_len = audio
+        .channels
+        .iter()
+        .map(|ch| ch.len())
+        .min()
+        .unwrap_or(0);
+    if min_len == 0 {
+        return Err(SculptError::InvalidAudio("audio buffer is empty".to_string()));
+    }
+
+    for ch in &mut audio.channels {
+        ch.truncate(min_len);
+    }
+
+    if audio.channels.len() <= 2 {
+        return Ok(audio);
+    }
+
+    // Clean energy-normalized downmix for >2 channels to stereo.
+    let n_ch = audio.channels.len();
+    let mut left = vec![0.0_f64; min_len];
+    let mut right = vec![0.0_f64; min_len];
+
+    if n_ch == 6 {
+        // Standard 5.1 layout: [L, R, C, LFE, Ls, Rs]
+        let norm = 1.0 / (1.0 + 0.7071067811865476 + 0.5 + 0.7071067811865476);
+        for i in 0..min_len {
+            let c = audio.channels[2][i] * 0.7071067811865476;
+            let lfe = audio.channels[3][i] * 0.5;
+            left[i] = (audio.channels[0][i] + c + lfe + audio.channels[4][i] * 0.7071067811865476)
+                * norm;
+            right[i] = (audio.channels[1][i] + c + lfe + audio.channels[5][i] * 0.7071067811865476)
+                * norm;
+        }
+    } else if n_ch == 8 {
+        // 7.1 surround layout: [L, R, C, LFE, Ls, Rs, Lrs, Rrs]
+        let s = 0.7071067811865476;
+        let norm = 1.0 / (1.0 + s + 0.5 + s + s);
+        for i in 0..min_len {
+            let c = audio.channels[2][i] * s;
+            let lfe = audio.channels[3][i] * 0.5;
+            left[i] = (audio.channels[0][i]
+                + c
+                + lfe
+                + audio.channels[4][i] * s
+                + audio.channels[6][i] * s)
+                * norm;
+            right[i] = (audio.channels[1][i]
+                + c
+                + lfe
+                + audio.channels[5][i] * s
+                + audio.channels[7][i] * s)
+                * norm;
+        }
+    } else {
+        let extra = n_ch - 2;
+        let extra_weight = 0.5;
+        let norm = 1.0 / (1.0 + (extra as f64) * extra_weight);
+        for i in 0..min_len {
+            let mut center_sum = 0.0;
+            for ch in 2..n_ch {
+                center_sum += audio.channels[ch][i] * extra_weight;
+            }
+            left[i] = (audio.channels[0][i] + center_sum) * norm;
+            right[i] = (audio.channels[1][i] + center_sum) * norm;
+        }
+    }
+
+    Ok(AudioBuffer {
+        sample_rate: audio.sample_rate,
+        channels: vec![left, right],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_pcm16_pcm24_float32_bytes() {
+        let audio = AudioBuffer {
+            sample_rate: 48_000,
+            channels: vec![vec![0.0, 0.5, -0.5, 1.5, -1.5], vec![0.25, -0.25, 0.0, 0.8, -0.8]],
+        };
+
+        let b16 = encode_wav_bytes(&audio, ExportBitDepth::Pcm16).unwrap();
+        let d16 = load_audio_bytes(&b16, Some("wav")).unwrap();
+        assert_eq!(d16.sample_rate, 48_000);
+        assert_eq!(d16.channels.len(), 2);
+        assert!((d16.channels[0][3] - 1.0).abs() < 1e-4);
+        assert!((d16.channels[0][4] + 1.0).abs() < 1e-4);
+
+        let b24 = encode_wav_bytes(&audio, ExportBitDepth::Pcm24).unwrap();
+        let d24 = load_audio_bytes(&b24, Some("wav")).unwrap();
+        assert!((d24.channels[0][1] - 0.5).abs() < 1e-6);
+        assert!((d24.channels[0][3] - 1.0).abs() < 1e-6);
+        assert!((d24.channels[0][4] + 1.0).abs() < 1e-6);
+
+        let bf32 = encode_wav_bytes(&audio, ExportBitDepth::Float32).unwrap();
+        let df32 = load_audio_bytes(&bf32, Some("wav")).unwrap();
+        assert!((df32.channels[0][3] - 1.5).abs() < 1e-6);
+        assert!((df32.channels[0][4] + 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn downmix_multichannel_and_trim() {
+        let raw = AudioBuffer {
+            sample_rate: 44_100,
+            channels: vec![vec![1.0; 100], vec![1.0; 100], vec![1.0; 100], vec![1.0; 100]],
+        };
+        let norm = normalize_audio_buffer(raw).unwrap();
+        assert_eq!(norm.channels.len(), 2);
+        assert!((norm.channels[0][0] - 1.0).abs() < 1e-12);
+
+        let trimmed = trim_audio_seconds(&norm, Some(0.001));
+        assert_eq!(trimmed.channels[0].len(), 44);
+    }
+
+    #[test]
+    fn reject_empty_audio() {
+        let empty = AudioBuffer {
+            sample_rate: 48_000,
+            channels: vec![],
+        };
+        assert!(matches!(
+            encode_wav_bytes(&empty, ExportBitDepth::Pcm24),
+            Err(SculptError::InvalidAudio(_))
+        ));
+        assert!(matches!(
+            load_audio_bytes(&[], Some("wav")),
+            Err(SculptError::InvalidAudio(_))
+        ));
+    }
+
+    #[test]
+    fn external_fallback_error_and_temp_cleanup() {
+        let guarded_path = {
+            let guard = TempFileGuard::new("wav");
+            let p = guard.path().to_path_buf();
+            fs::write(&p, b"temp").unwrap();
+            assert!(p.exists());
+            p
+        };
+        assert!(
+            !guarded_path.exists(),
+            "TempFileGuard must remove temp file on drop: {}",
+            guarded_path.display()
+        );
+
+        let err = load_audio_bytes(b"not valid audio container bytes", Some("m4a"));
+        assert!(matches!(err, Err(SculptError::Decode(_))));
+    }
+
+    #[test]
+    fn decode_real_multichannel_m4a_if_present() {
+        let home = match std::env::var("HOME") {
+            Ok(h) => PathBuf::from(h),
+            Err(_) => return,
+        };
+        let m4a_path = home.join("Music/inspo-clips/chosen/light.m4a");
+        if !m4a_path.exists() {
+            return;
+        }
+
+        let buf_from_path = load_audio(&m4a_path).expect("load_audio should decode 7.1 m4a");
+        assert_eq!(buf_from_path.channels.len(), 2);
+        assert!(buf_from_path.sample_rate > 0);
+        assert!(!buf_from_path.channels[0].is_empty());
+        assert!(buf_from_path.channels[0].iter().all(|s| s.is_finite()));
+
+        let raw_bytes = fs::read(&m4a_path).unwrap();
+        let buf_from_bytes = load_audio_bytes(&raw_bytes, Some("m4a"))
+            .expect("load_audio_bytes should decode 7.1 m4a");
+        assert_eq!(buf_from_bytes.channels.len(), 2);
+        assert_eq!(buf_from_bytes.sample_rate, buf_from_path.sample_rate);
+        assert_eq!(buf_from_bytes.channels[0].len(), buf_from_path.channels[0].len());
+    }
 }
