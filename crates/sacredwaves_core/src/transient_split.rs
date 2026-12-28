@@ -165,7 +165,7 @@ fn extract_band_masked_segment(
 
     let inv_n = 1.0 / n_fft as f64;
     let mut out = vec![0.0; duration_samples];
-    for i in 0..duration_samples {
+    for (i, slot) in out.iter_mut().enumerate() {
         let w = 0.5
             * (1.0
                 - (2.0 * std::f64::consts::PI * i as f64 / (duration_samples - 1).max(1) as f64)
@@ -181,7 +181,7 @@ fn extract_band_masked_segment(
         // Masked reconstruction blended smoothly with Hann window so peak stays exact
         let masked_windowed = buf[i].re * inv_n;
         // Avoid amplifying/dividing by tiny w at window tails; if w > 0.1 recover un-prewindowed masked sample
-        out[i] = if w > 0.05 {
+        *slot = if w > 0.05 {
             (masked_windowed / w).clamp(-raw_s.abs() * 2.0 - 1e-12, raw_s.abs() * 2.0 + 1e-12)
         } else {
             masked_windowed
@@ -281,12 +281,10 @@ pub fn extract_transients(
     for chunk_start in (0..num_frames).step_by(lookahead_frames) {
         let chunk_end = (chunk_start + lookahead_frames).min(num_frames);
         let len = (chunk_end - chunk_start).max(1) as f64;
-        for b in 0..num_bands {
-            let sum: f64 = mid_band_energies[b][chunk_start..chunk_end].iter().sum();
+        for (mid_row, look_row) in mid_band_energies.iter().zip(lookahead_band_mean.iter_mut()) {
+            let sum: f64 = mid_row[chunk_start..chunk_end].iter().sum();
             let mean = sum / len;
-            for f in chunk_start..chunk_end {
-                lookahead_band_mean[b][f] = mean;
-            }
+            look_row[chunk_start..chunk_end].fill(mean);
         }
     }
 

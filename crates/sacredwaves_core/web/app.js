@@ -4,7 +4,19 @@
   const STORAGE_KEY = "sacredwaves_workbench_v3";
   const USER_PRESETS_KEY = "sacredwaves_user_presets_v1";
   const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
-  const ALLOWED_EXTS = new Set(["wav", "m4a", "flac", "aif", "aiff", "mp3"]);
+  const ALLOWED_EXTS = new Set([
+    "wav",
+    "m4a",
+    "flac",
+    "aif",
+    "aiff",
+    "mp3",
+    "caf",
+    "aac",
+    "ogg",
+    "opus",
+    "mp4",
+  ]);
   const PCT_PARAMS = new Set([
     "micro_drift_scale",
     "hit_punch",
@@ -25,11 +37,67 @@
     "transients_from_donor",
     "dust_from_donor",
   ]);
+  const CURVED_PARAMS = {
+    warmth_drive: { type: "pow", exp: 2 },
+    time_stretch: { type: "log" },
+    dispersion_stretch: { type: "log" },
+    squeeze_ratio: { type: "log" },
+  };
+  const INLINE_UNITS = {
+    pitch_shift_erb: () => (state.pitchUnit === "st" ? "st" : "ERB"),
+    dispersion_stretch: () => "x",
+    time_stretch: () => "x",
+    tone_body_tilt: () => "Tilt",
+    squeeze_ratio: () => ":1",
+    warmth_drive: () => "x Drive",
+    warmth_asymmetry: () => "Bias",
+    duck_release_ms: () => "ms",
+    sub_clean_cutoff_hz: () => "Hz",
+    clash_unified: () => "Clash",
+    roughness_boost: () => "x Rough",
+    output_gain_db: () => "dB",
+  };
   const LAYER_SOLO_PRESETS = {
     "05_body_only": "tonal",
     "06_dust_only": "dust",
     "06b_hits_only": "transients",
   };
+  const PRESET_VIBE_GROUPS = [
+    { label: "Reference", slugs: ["01_unedited_rebuild"] },
+    {
+      label: "Lo-Fi & Tape",
+      slugs: [
+        "09_dusty_lofi_cassette",
+        "12_sp404_vinyl_glue",
+        "13_vhs_wobble_pad",
+        "15_mpc12_crunch",
+      ],
+    },
+    {
+      label: "Drums & Bass",
+      slugs: [
+        "03_per_layer_squeeze_warmth",
+        "10_clean_sub_phone_bass",
+        "16_industrial_techno_punch",
+      ],
+    },
+    {
+      label: "Ambient & Bells",
+      slugs: [
+        "02_inharmonic_glass_bell",
+        "11_shimmer_chord_polish",
+        "14_glacial_ambient_drone",
+      ],
+    },
+    {
+      label: "Glitch & Extreme",
+      slugs: [
+        "04_digital_fracture",
+        "07_psycho_dissonance_sublock",
+        "08_extreme_glass_fracture",
+      ],
+    },
+  ];
 
   function erbFromHz(hz) {
     return 21.4 * Math.log10(0.00437 * Math.max(0, hz) + 1);
@@ -53,11 +121,19 @@
   function cleanZero(n, eps = 1e-6) {
     return Math.abs(n) < eps ? 0 : n;
   }
+  function formatClock(sec) {
+    const s = Math.max(0, Number.isFinite(sec) ? sec : 0);
+    const mins = Math.floor(s / 60);
+    const rem = s - mins * 60;
+    return `${mins}:${rem < 10 ? "0" : ""}${rem.toFixed(1)}`;
+  }
 
   const state = {
     mode: "single",
     extremePhysics: false,
     pitchUnit: "st",
+    pitchSecondaryVal: 0,
+    pitchHasBoth: false,
     monitorHpf: false,
     host: null,
     donor: null,
@@ -70,7 +146,7 @@
     ranges: null,
     activePresetSlug: null,
     activeRecipeSlug: null,
-    bypassed: { macros: false, nonlinear: false, psycho: false, chimera: false },
+    bypassed: { macros: false, nonlinear: false, psycho: false, chimera: false, output: false },
     solo: { tonal: false, transients: false, dust: false },
     mute: { tonal: false, transients: false, dust: false },
     locks: {
@@ -88,11 +164,14 @@
     previewTimer: null,
     previewAbort: null,
     activePreviewReqId: 0,
+    instantDemoToken: 0,
     sculptedHistogram: [],
+    sculptedLayerHistograms: null,
     sculptedRatios: null,
     sculptedProfile: null,
     waveformEnvelope: [],
     outputTelemetry: null,
+    gainStripStale: false,
     renderElapsedTimer: null,
     renderStartTimeMs: 0,
     canvasView: "spectrum",
@@ -100,16 +179,20 @@
     hoverIndex: null,
     undoStack: [],
     redoStack: [],
+    bounceUndoHistory: { host: [], donor: [] },
     lastTrackUndoTime: 0,
     lastTrackUndoParam: null,
     gestureUndoBaseLen: 0,
     gestureStartSnap: null,
     snapshots: { A: null, B: null },
     lastFailedAction: null,
+    pendingClipExportDepth: null,
+    isScrubbingPlayhead: false,
     audioCtx: null,
     wetAudioBuffer: null,
     dryAudioBuffer: null,
     donorAudioBuffer: null,
+    instantDemoBuffer: null,
     wetSource: null,
     drySource: null,
     rawSource: null,
@@ -123,7 +206,6 @@
     playbackStartCtxTime: 0,
     playbackOffsetSec: 0,
     playheadRaf: null,
-    gainNodeFallback: null,
   };
 
   const els = {
@@ -134,11 +216,31 @@
     shortcutsBtn: document.getElementById("shortcuts-btn"),
     shortcutsModal: document.getElementById("shortcuts-modal"),
     closeShortcutsBtn: document.getElementById("close-shortcuts-btn"),
+    tabShortcutsBtn: document.getElementById("tab-shortcuts-btn"),
+    tabConceptsBtn: document.getElementById("tab-concepts-btn"),
+    panelShortcutsTab: document.getElementById("panel-shortcuts-tab"),
+    panelConceptsTab: document.getElementById("panel-concepts-tab"),
+
+    userPresetDialog: document.getElementById("user-preset-dialog"),
+    userPresetForm: document.getElementById("user-preset-form"),
+    userPresetNameInput: document.getElementById("user-preset-name-input"),
+    userPresetCancel: document.getElementById("user-preset-cancel"),
+
+    clipWarnDialog: document.getElementById("clip-warn-dialog"),
+    clipWarnMsg: document.getElementById("clip-warn-msg"),
+    clipWarn32fBtn: document.getElementById("clip-warn-32f-btn"),
+    clipWarnProceedBtn: document.getElementById("clip-warn-proceed-btn"),
+    clipWarnCancelBtn: document.getElementById("clip-warn-cancel-btn"),
+
     statusPill: document.getElementById("status-pill"),
     statusDot: document.getElementById("status-dot"),
     statusText: document.getElementById("status-text"),
     stickyPlayBtn: document.getElementById("sticky-play-btn"),
-    stickyAbBtn: document.getElementById("sticky-ab-btn"),
+    stickyAbDryBtn: document.getElementById("sticky-ab-dry-btn"),
+    stickyAbWetBtn: document.getElementById("sticky-ab-wet-btn"),
+    stickyAbNullBtn: document.getElementById("sticky-ab-null-btn"),
+    stickyBounceBadge: document.getElementById("sticky-bounce-badge"),
+    stickyUndoBtn: document.getElementById("sticky-undo-btn"),
     auditioningDryPill: document.getElementById("auditioning-dry-pill"),
     cancelPreviewBtn: document.getElementById("cancel-preview-btn"),
 
@@ -188,11 +290,13 @@
     chimeraSwapBtn: document.getElementById("chimera-swap-btn"),
 
     viewSpectrumBtn: document.getElementById("view-spectrum-btn"),
+    viewLayersBtn: document.getElementById("view-layers-btn"),
     viewDeltaBtn: document.getElementById("view-delta-btn"),
     viewWaveformBtn: document.getElementById("view-waveform-btn"),
     scalePeakBtn: document.getElementById("scale-peak-btn"),
     scaleSharedBtn: document.getElementById("scale-shared-btn"),
     legendSubLabel: document.getElementById("legend-sub-label"),
+    legendLayers: document.querySelector(".leg-layers"),
     canvas: document.getElementById("erb-canvas"),
     canvasHoverReadout: document.getElementById("canvas-hover-readout"),
 
@@ -205,8 +309,11 @@
     mRoughness: document.getElementById("m-roughness"),
     mSubLabel: document.getElementById("m-sub-label"),
     mSub: document.getElementById("m-sub"),
+    mSubCorr: document.getElementById("m-sub-corr"),
     mIdentityNull: document.getElementById("m-identity-null"),
+    mTtCapture: document.getElementById("m-tt-capture"),
 
+    gainStrip: document.getElementById("gain-strip"),
     gsIn: document.getElementById("gs-in"),
     gsOut: document.getElementById("gs-out"),
     gsCrestLr: document.getElementById("gs-crest-lr"),
@@ -217,17 +324,25 @@
     transportEmptyHint: document.getElementById("transport-empty-hint"),
     renderPreviewBtn: document.getElementById("render-preview-btn"),
     playPauseBtn: document.getElementById("play-pause-btn"),
-    abToggleBtn: document.getElementById("ab-toggle-btn"),
+    abDryBtn: document.getElementById("ab-dry-btn"),
+    abWetBtn: document.getElementById("ab-wet-btn"),
+    abNullBtn: document.getElementById("ab-null-btn"),
+    monitorTrimReadout: document.getElementById("monitor-trim-readout"),
     rmsLevelMatch: document.getElementById("rms-level-match"),
     loopToggle: document.getElementById("loop-toggle"),
     autoPreview: document.getElementById("auto-preview"),
     monitorHpfBtn: document.getElementById("monitor-hpf-btn"),
+    playheadWrap: document.getElementById("playhead-wrap"),
+    playheadScrub: document.getElementById("playhead-scrub"),
+    playheadReadout: document.getElementById("playhead-readout"),
     renderMs: document.getElementById("render-ms"),
     previewAudio: document.getElementById("preview-audio"),
 
     clearSmBtn: document.getElementById("clear-sm-btn"),
+    soloPresetButtons: document.getElementById("solo-preset-buttons"),
     stemBitDepth: document.getElementById("stem-bit-depth"),
     exportStemsBtn: document.getElementById("export-stems-btn"),
+    exportStemsZipBtn: document.getElementById("export-stems-zip-btn"),
     bounceHostBtn: document.getElementById("bounce-host-btn"),
     bounceDonorBtn: document.getElementById("bounce-donor-btn"),
     resetAfterBounce: document.getElementById("reset-after-bounce"),
@@ -246,7 +361,9 @@
     saveUserPresetBtn: document.getElementById("save-user-preset-btn"),
 
     mutateBtn: document.getElementById("mutate-btn"),
-    mutateSeedReadout: document.getElementById("mutate-seed-readout"),
+    mutateIntensity: document.getElementById("mutate-intensity"),
+    mutateSeedInput: document.getElementById("mutate-seed-input"),
+    lockAllBtn: document.getElementById("lock-all-btn"),
     undoBtn: document.getElementById("undo-btn"),
     redoBtn: document.getElementById("redo-btn"),
     snapABtn: document.getElementById("snap-a-btn"),
@@ -258,9 +375,11 @@
     importPatchFile: document.getElementById("import-patch-file"),
     resetIdentityBtn: document.getElementById("reset-identity-btn"),
 
+    chambersGrid: document.getElementById("chambers-grid"),
     pitchUnitToggle: document.getElementById("pitch-unit-toggle"),
     pitchUnitLabel: document.getElementById("pitch-unit-label"),
     subMonoFold: document.getElementById("sub-mono-fold"),
+    subBypassExemptBadge: document.getElementById("sub-bypass-exempt-badge"),
     preserveTransientCrest: document.getElementById("preserve-transient-crest"),
     chimeraPanel: document.getElementById("chimera-panel"),
     chimeraControlsBody: document.getElementById("chimera-controls-body"),
@@ -273,6 +392,7 @@
     els.statusPill.classList.toggle("is-busy", kind === "busy");
     els.statusDot.className = "dot" + (kind === "busy" ? " busy" : kind === "err" ? " err" : "");
     els.statusText.textContent = text;
+    els.statusPill.title = text;
     if (els.cancelPreviewBtn) {
       els.cancelPreviewBtn.hidden = kind !== "busy" || !state.previewAbort;
     }
@@ -286,7 +406,6 @@
       els.errorLoadDemoBtn.hidden = !options.offerDemo;
     }
     els.errorBanner.hidden = false;
-    // Keep #status-pill concise so screen readers don't hear double full-alert speech.
     setStatus("err", "Error — see banner");
   }
 
@@ -304,9 +423,91 @@
   }
 
   function rangeKeyForParam(param) {
+    if (param === "pitch_shift_erb") {
+      return state.pitchUnit === "st" ? "pitch_shift_semitones" : "pitch_shift_erb";
+    }
     if (param === "sub_lock_unified") return "sub_clean_strength";
     if (param === "clash_unified") return "dissonance_gravity";
     return param;
+  }
+
+  function getPitchRangeSpec(extreme, unit) {
+    const key = unit === "st" ? "pitch_shift_semitones" : "pitch_shift_erb";
+    const map = extreme ? state.ranges?.extreme : state.ranges?.normal;
+    if (map && Array.isArray(map[key])) return map[key];
+    if (unit === "st") return extreme ? [-48, 48, 0.5] : [-24, 24, 0.5];
+    return extreme ? [-24, 24, 0.01] : [-12, 12, 0.01];
+  }
+
+  function getModelBounds(row) {
+    const input = row.querySelector('input[type="range"]');
+    const min = row.dataset.modelMin !== undefined ? Number(row.dataset.modelMin) : Number(input?.min || 0);
+    const max = row.dataset.modelMax !== undefined ? Number(row.dataset.modelMax) : Number(input?.max || 1);
+    const step = row.dataset.modelStep !== undefined ? Number(row.dataset.modelStep) : Number(input?.step || 0.01) || 0.01;
+    const def = Number(row.dataset.default || "0");
+    return { min, max, step, def };
+  }
+
+  function modelToUi(param, modelVal, min, max) {
+    const curve = CURVED_PARAMS[param];
+    if (!curve) return modelVal;
+    const clamped = Math.min(max, Math.max(min, modelVal));
+    if (curve.type === "log") {
+      const safeMin = Math.max(1e-6, min);
+      const ratio = Math.max(1e-6, max / safeMin);
+      return Math.min(1, Math.max(0, Math.log(Math.max(safeMin, clamped) / safeMin) / Math.log(ratio)));
+    }
+    if (curve.type === "pow") {
+      const norm = Math.min(1, Math.max(0, (clamped - min) / Math.max(1e-9, max - min)));
+      return Math.pow(norm, 1 / curve.exp);
+    }
+    return clamped;
+  }
+
+  function uiToModel(param, uiVal, min, max) {
+    const curve = CURVED_PARAMS[param];
+    if (!curve) return Math.min(max, Math.max(min, uiVal));
+    const u = Math.min(1, Math.max(0, uiVal));
+    if (curve.type === "log") {
+      const safeMin = Math.max(1e-6, min);
+      return safeMin * Math.pow(Math.max(1e-6, max / safeMin), u);
+    }
+    if (curve.type === "pow") {
+      return min + (max - min) * Math.pow(u, curve.exp);
+    }
+    return uiVal;
+  }
+
+  function getSliderModelValue(row) {
+    const param = row.dataset.param;
+    const input = row.querySelector('input[type="range"]');
+    if (!input) return 0;
+    if (row.dataset.exactModelVal !== undefined && row.dataset.exactModelVal !== "") {
+      return Number(row.dataset.exactModelVal);
+    }
+    const { min, max } = getModelBounds(row);
+    return uiToModel(param, Number(input.value), min, max);
+  }
+
+  function setSliderModelValue(row, modelVal, finePrecision = false) {
+    const param = row.dataset.param;
+    const input = row.querySelector('input[type="range"]');
+    if (!input) return;
+    const { min, max, step } = getModelBounds(row);
+    const clamped = Math.min(max, Math.max(min, modelVal));
+    if (CURVED_PARAMS[param]) {
+      input.min = "0";
+      input.max = "1";
+      input.step = finePrecision ? "any" : "0.001";
+      input.value = String(Number(modelToUi(param, clamped, min, max).toFixed(6)));
+      row.dataset.exactModelVal = String(Number(clamped.toFixed(6)));
+    } else {
+      input.min = String(min);
+      input.max = String(max);
+      input.step = finePrecision ? "any" : String(step);
+      input.value = String(Number(clamped.toFixed(6)));
+      delete row.dataset.exactModelVal;
+    }
   }
 
   function formatValue(param, val) {
@@ -314,54 +515,64 @@
     const n = cleanZero(rawN);
     switch (param) {
       case "pitch_shift_erb": {
-        const st = cleanZero(erbDeltaToSemitonesAt1k(n), 0.005);
-        const erbSign = n > 0 ? "+" : "";
-        const stSign = st > 0 ? "+" : "";
         if (state.pitchUnit === "st") {
-          return `${stSign}${st.toFixed(2)} st (${erbSign}${n.toFixed(2)} ERB)`;
+          const st = cleanZero(rawN, 0.005);
+          const erbApprox = cleanZero(semitonesToErbDeltaAt1k(st), 0.005);
+          const stSign = st > 0 ? "+" : "";
+          const erbSign = erbApprox > 0 ? "+" : "";
+          const decimals = Math.abs(st * 10 - Math.round(st * 10)) > 0.02 ? 2 : 1;
+          return `${stSign}${st.toFixed(decimals)} st (${erbSign}${erbApprox.toFixed(2)} ERB)`;
         }
-        return `${erbSign}${n.toFixed(2)} ERB (~${stSign}${st.toFixed(1)} st)`;
+        const erb = cleanZero(rawN, 0.005);
+        const stApprox = cleanZero(erbDeltaToSemitonesAt1k(erb), 0.05);
+        const erbSign = erb > 0 ? "+" : "";
+        const stSign = stApprox > 0 ? "+" : "";
+        return `${erbSign}${erb.toFixed(2)} ERB (~${stSign}${stApprox.toFixed(1)} st)`;
       }
-      case "dispersion_stretch":
-        return `${n.toFixed(2)}x`;
-      case "time_stretch":
-        if (Math.abs(n - 1) < 0.005) return "1.00x";
-        return n > 1 ? `${n.toFixed(2)}x slower` : `${n.toFixed(2)}x faster`;
+      case "dispersion_stretch": {
+        const d = cleanZero(rawN, 0.005);
+        return `${d.toFixed(2)}x`;
+      }
+      case "time_stretch": {
+        const t = cleanZero(rawN, 0.005);
+        if (Math.abs(t - 1) < 0.005) return "1.00x";
+        return t > 1 ? `${t.toFixed(2)}x slower` : `${t.toFixed(2)}x faster`;
+      }
       case "sub_clean_cutoff_hz":
         return `${Math.round(n)} Hz`;
       case "duck_release_ms":
         return `${Math.round(n)} ms`;
       case "squeeze_ratio":
-        return `${n.toFixed(1)}:1`;
+        return `${cleanZero(rawN, 0.05).toFixed(1)}:1`;
       case "output_gain_db": {
-        const g = cleanZero(n, 0.05);
+        const g = cleanZero(rawN, 0.05);
         const sign = g > 0 ? "+" : "";
         return `${sign}${g.toFixed(1)} dB`;
       }
       case "warmth_drive":
-        return `${n.toFixed(2)}x Drive`;
+        return `${cleanZero(rawN, 0.005).toFixed(2)}x Drive`;
       case "roughness_boost":
-        return `${n.toFixed(2)}x Rough`;
+        return `${cleanZero(rawN, 0.005).toFixed(2)}x Rough`;
       case "tone_body_tilt": {
-        const t = cleanZero(n, 0.005);
+        const t = cleanZero(rawN, 0.005);
         if (t === 0) return "0.00 Flat";
         return t > 0 ? `+${t.toFixed(2)} Air` : `${t.toFixed(2)} Warm`;
       }
       case "warmth_asymmetry": {
-        const a = cleanZero(n, 0.005);
+        const a = cleanZero(rawN, 0.005);
         if (a === 0) return "0.00 Balanced";
         return a > 0 ? `+${a.toFixed(2)} Tube` : `${a.toFixed(2)} Tape`;
       }
       case "clash_unified": {
-        const c = cleanZero(n, 0.005);
+        const c = cleanZero(rawN, 0.005);
         if (c === 0) return "0.00 Neutral";
-        return c > 0 ? `+${c.toFixed(2)} Clash` : `${c.toFixed(2)} Smooth`;
+        return c > 0 ? `+${c.toFixed(2)} Grit` : `${c.toFixed(2)} Smooth`;
       }
       default:
         if (PCT_PARAMS.has(param)) {
           return `${Math.round(n * 100)}%`;
         }
-        return n.toFixed(2);
+        return cleanZero(rawN, 0.005).toFixed(2);
     }
   }
 
@@ -377,18 +588,17 @@
   }
 
   function updateGatedSliderStates() {
-    const squeezeEl = document.getElementById("s-squeeze_amount");
-    const warmthEl = document.getElementById("s-warmth_drive");
-    const fractureEl = document.getElementById("s-fracture_steps");
-    const duckTonalEl = document.getElementById("s-transient_duck_tonal");
-    const duckDustEl = document.getElementById("s-duck_dust");
-    const subLockEl = document.getElementById("s-sub_lock_unified");
+    const getVal = (id) => {
+      const el = document.getElementById(id);
+      const row = el?.closest(".slider-row");
+      return row ? getSliderModelValue(row) : el ? Number(el.value) : 0;
+    };
 
-    const squeezeAmt = squeezeEl ? Number(squeezeEl.value) : 0;
-    const warmthAmt = warmthEl ? Number(warmthEl.value) : 0;
-    const fractureAmt = fractureEl ? Number(fractureEl.value) : 0;
-    const duckAny = (duckTonalEl ? Number(duckTonalEl.value) : 0) > 0 || (duckDustEl ? Number(duckDustEl.value) : 0) > 0;
-    const subAny = (subLockEl ? Number(subLockEl.value) : 0) > 0;
+    const squeezeAmt = getVal("s-squeeze_amount");
+    const warmthAmt = getVal("s-warmth_drive");
+    const fractureAmt = getVal("s-fracture_steps");
+    const duckAny = getVal("s-transient_duck_tonal") > 0 || getVal("s-duck_dust") > 0;
+    const subAny = getVal("s-sub_lock_unified") > 0;
     const anyNonlinear = squeezeAmt > 0 || warmthAmt > 0 || fractureAmt > 0;
 
     const gated = {
@@ -409,24 +619,32 @@
 
   function updateSliderDisplay(row) {
     const param = row.dataset.param;
-    const defVal = Number(row.dataset.default || "0");
+    const { min, max, step, def } = getModelBounds(row);
     const input = row.querySelector('input[type="range"]');
     const readout = row.querySelector(".s-val");
     if (!input) return;
 
-    const min = Number(input.min);
-    const max = Number(input.max);
-    const step = Number(input.step) || 0.01;
-    const val = Number(input.value);
-    const span = Math.max(1e-9, max - min);
-    const ratio = Math.min(1, Math.max(0, (val - min) / span));
-    const defRatio = Math.min(1, Math.max(0, (defVal - min) / span));
-    const modified = Math.abs(val - defVal) > step * 0.15;
+    const modelVal = getSliderModelValue(row);
+    let ratio;
+    let defRatio;
+    if (CURVED_PARAMS[param]) {
+      ratio = Math.min(1, Math.max(0, Number(input.value)));
+      defRatio = modelToUi(param, def, min, max);
+    } else {
+      const span = Math.max(1e-9, max - min);
+      ratio = Math.min(1, Math.max(0, (modelVal - min) / span));
+      defRatio = Math.min(1, Math.max(0, (def - min) / span));
+    }
+
+    const tol = param === "pitch_shift_erb" && state.pitchUnit === "st" ? 0.02 : step * 0.15;
+    const modified = Math.abs(modelVal - def) > tol;
 
     row.classList.toggle("is-modified", modified);
-    const formatted = formatValue(param, val);
+    const formatted = formatValue(param, modelVal);
     if (readout) {
-      readout.textContent = formatted;
+      const textSpan = readout.querySelector(".s-val-text");
+      if (textSpan) textSpan.textContent = formatted;
+      else readout.textContent = formatted;
     }
     input.setAttribute("aria-valuetext", formatted);
 
@@ -440,9 +658,68 @@
     if (modified) {
       const loStop = `calc(7.5px + (100% - 15px) * ${loRatio.toFixed(6)})`;
       const hiStop = `calc(7.5px + (100% - 15px) * ${hiRatio.toFixed(6)})`;
-      input.style.background = `linear-gradient(to right, #54698a 0%, #54698a ${loStop}, #f59e0b ${loStop}, #f59e0b ${hiStop}, #54698a ${hiStop}, #54698a 100%)`;
+      input.style.background = `linear-gradient(to right, #4c6182 0%, #4c6182 ${loStop}, #f59e0b ${loStop}, #f59e0b ${hiStop}, #4c6182 ${hiStop}, #4c6182 100%)`;
     } else {
-      input.style.background = "#54698a";
+      input.style.background = "#4c6182";
+    }
+  }
+
+  function markGainStripStale() {
+    if (!state.outputTelemetry || els.autoPreview.checked) return;
+    state.gainStripStale = true;
+    updateGainStagingStrip(false);
+  }
+
+  function updateStageBreadcrumb() {
+    const groupHasMod = (grp) =>
+      sliderRows().some((r) => r.dataset.group === grp && r.classList.contains("is-modified"));
+
+    const stages = [
+      {
+        key: "chimera",
+        bypassed: state.bypassed.chimera,
+        standby: state.mode !== "chimera",
+        modified:
+          state.mode === "chimera" &&
+          (groupHasMod("chimera") || (els.chimeraAlignment?.value || "loop") !== "loop"),
+      },
+      {
+        key: "macros",
+        bypassed: state.bypassed.macros,
+        standby: false,
+        modified: groupHasMod("macros"),
+      },
+      {
+        key: "psycho",
+        bypassed: state.bypassed.psycho,
+        standby: false,
+        modified: groupHasMod("psycho") || Boolean(els.subMonoFold?.checked),
+      },
+      {
+        key: "nonlinear",
+        bypassed: state.bypassed.nonlinear,
+        standby: false,
+        modified: groupHasMod("nonlinear") || Boolean(els.preserveTransientCrest?.checked),
+      },
+      {
+        key: "output",
+        bypassed: state.bypassed.output,
+        standby: false,
+        modified: groupHasMod("output") || Boolean(els.bypassCeiling?.checked),
+      },
+    ];
+
+    for (const s of stages) {
+      const stepBtn = document.querySelector(`.bc-step[data-stage-key="${s.key}"]`);
+      const stateEl = document.getElementById(`bc-state-${s.key}`);
+      if (!stepBtn || !stateEl) continue;
+      stepBtn.classList.toggle("is-bypassed", s.bypassed);
+      stepBtn.classList.toggle("is-standby", s.standby && !s.bypassed);
+      stepBtn.classList.toggle("is-modified", s.modified && !s.bypassed && !s.standby);
+      if (s.bypassed) stateEl.textContent = "Bypassed";
+      else if (s.standby) stateEl.textContent = "Standby";
+      else if (s.modified) stateEl.textContent = "Modified";
+      else stateEl.textContent = "Active";
     }
   }
 
@@ -450,6 +727,7 @@
     const { triggerRender = true, persist = true, editingInDry = true } = opts;
     updateSliderDisplay(row);
     updateGatedSliderStates();
+    updateStageBreadcrumb();
     if (row.dataset.param === "sub_clean_cutoff_hz" || row.dataset.param === "sub_lock_unified") {
       updateSubLegendLabel();
       updateSubTelemetryLabel();
@@ -459,6 +737,7 @@
       updateAuditioningDryIndicator(true);
     }
     refreshPresetModifiedBadges();
+    markGainStripStale();
     if (triggerRender) scheduleAutoPreview();
     if (persist) saveLocalState();
   }
@@ -470,19 +749,40 @@
     updateGatedSliderStates();
     updateSubLegendLabel();
     updateSubTelemetryLabel();
+    updateStageBreadcrumb();
   }
 
   function updateSubLegendLabel() {
-    const cutoffEl = document.getElementById("s-sub_clean_cutoff_hz");
-    const hz = cutoffEl ? Math.round(Number(cutoffEl.value)) : 100;
+    const row = document.querySelector('.slider-row[data-param="sub_clean_cutoff_hz"]');
+    const hz = row ? Math.round(getSliderModelValue(row)) : 100;
     els.legendSubLabel.textContent = `<${hz} Hz Sub-Lock Zone`;
   }
 
   function updateSubTelemetryLabel() {
     if (!els.mSubLabel) return;
-    const cutoffEl = document.getElementById("s-sub_clean_cutoff_hz");
-    const hz = cutoffEl ? Math.round(Number(cutoffEl.value)) : 100;
+    const row = document.querySelector('.slider-row[data-param="sub_clean_cutoff_hz"]');
+    const hz = row ? Math.round(getSliderModelValue(row)) : 100;
     els.mSubLabel.textContent = `Sub-Bass (<${hz} Hz)`;
+  }
+
+  function resetSingleSliderRow(row, labelOverride = null) {
+    const input = row.querySelector('input[type="range"]');
+    if (!input || input.disabled) return;
+    const param = row.dataset.param;
+    const defVal = Number(row.dataset.default || "0");
+    const before = JSON.stringify(collectRawState());
+    if (param === "pitch_shift_erb") {
+      state.pitchHasBoth = false;
+      state.pitchSecondaryVal = 0;
+    }
+    setSliderModelValue(row, defVal, false);
+    const after = JSON.stringify(collectRawState());
+    if (before !== after) {
+      pushUndoSnapshot(before);
+    }
+    syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
+    const labelTxt = labelOverride || row.querySelector("label")?.textContent?.trim() || param;
+    setStatus("ok", `Reset ${labelTxt}`);
   }
 
   function enhanceSliders() {
@@ -490,6 +790,14 @@
       const input = row.querySelector('input[type="range"]');
       if (!input || input.parentElement.classList.contains("range-wrap")) continue;
       const param = row.dataset.param;
+      const baseStep = input.step || "0.01";
+      input.dataset.baseStep = baseStep;
+      row.dataset.modelMin = input.min;
+      row.dataset.modelMax = input.max;
+      row.dataset.modelStep = baseStep;
+      if (CURVED_PARAMS[param]) {
+        setSliderModelValue(row, Number(input.value), false);
+      }
 
       const wrap = document.createElement("div");
       wrap.className = "range-wrap";
@@ -500,12 +808,14 @@
       wrap.appendChild(tick);
       wrap.appendChild(input);
 
-      // Shift+Drag fine control (with preventDefault + setPointerCapture + step/10 precision)
+      // Shift+Drag fine control (with input.step = "any" so sub-step precision is preserved)
       let shiftDragState = null;
       input.addEventListener("pointerdown", (ev) => {
         if (input.disabled) return;
+        if (ev.altKey) return;
         if (ev.shiftKey) {
           ev.preventDefault();
+          input.step = "any";
           try {
             input.setPointerCapture(ev.pointerId);
           } catch {
@@ -514,22 +824,27 @@
           shiftDragState = {
             pointerId: ev.pointerId,
             startX: ev.clientX,
-            startVal: Number(input.value),
+            startUiVal: Number(input.value),
             beforeSnap: JSON.stringify(collectRawState()),
           };
+        } else {
+          input.step = CURVED_PARAMS[param] ? "0.001" : row.dataset.modelStep || baseStep;
         }
       });
 
       input.addEventListener("pointermove", (ev) => {
         if (!shiftDragState) return;
-        const min = Number(input.min);
-        const max = Number(input.max);
-        const fineStep = (Number(input.step) || 0.01) / 10;
+        const uiMin = Number(input.min);
+        const uiMax = Number(input.max);
         const width = Math.max(120, input.clientWidth);
-        const delta = ((ev.clientX - shiftDragState.startX) / width) * (max - min) * 0.15;
-        const snapped = Math.round((shiftDragState.startVal + delta) / fineStep) * fineStep;
-        const clamped = Math.min(max, Math.max(min, snapped));
-        input.value = String(Number(clamped.toFixed(6)));
+        const delta = ((ev.clientX - shiftDragState.startX) / width) * (uiMax - uiMin) * 0.15;
+        const nextUi = Math.min(uiMax, Math.max(uiMin, shiftDragState.startUiVal + delta));
+        input.step = "any";
+        input.value = String(Number(nextUi.toFixed(6)));
+        if (CURVED_PARAMS[param]) {
+          const { min, max } = getModelBounds(row);
+          row.dataset.exactModelVal = String(Number(uiToModel(param, nextUi, min, max).toFixed(6)));
+        }
         syncSliderChange(row, { triggerRender: false, persist: false, editingInDry: true });
       });
 
@@ -550,7 +865,7 @@
       input.addEventListener("pointerup", finishShiftDrag);
       input.addEventListener("pointercancel", finishShiftDrag);
 
-      // Keyboard Arrow/Page/Home/End undo gesture + unmodified single-slider R reset
+      // Keyboard Arrow/Page/Home/End undo gesture + unmodified R reset
       let kbSnapBefore = null;
       let kbUndoTimer = null;
       const flushKbUndo = () => {
@@ -575,17 +890,8 @@
         if ((ev.key === "r" || ev.key === "R") && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
           ev.preventDefault();
           ev.stopPropagation();
-          const defStr = row.dataset.default || "0";
-          const before = JSON.stringify(collectRawState());
-          input.value = defStr;
-          const after = JSON.stringify(collectRawState());
-          if (before !== after) {
-            pushUndoSnapshot(before);
-          }
-          kbSnapBefore = after;
-          syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
-          const labelTxt = row.querySelector("label")?.textContent?.trim() || param;
-          setStatus("ok", `Reset ${labelTxt}`);
+          resetSingleSliderRow(row);
+          kbSnapBefore = JSON.stringify(collectRawState());
           return;
         }
 
@@ -595,12 +901,16 @@
           }
           if (ev.shiftKey) {
             ev.preventDefault();
-            const step = (Number(input.step) || 0.01) * 10;
+            const uiMin = Number(input.min);
+            const uiMax = Number(input.max);
+            const step = CURVED_PARAMS[param] ? 0.01 : (Number(row.dataset.modelStep) || 0.01) * 10;
             const dir = ev.key === "ArrowRight" || ev.key === "ArrowUp" || ev.key === "PageUp" ? 1 : -1;
-            const min = Number(input.min);
-            const max = Number(input.max);
-            const next = ev.key === "Home" ? min : ev.key === "End" ? max : Math.min(max, Math.max(min, Number(input.value) + dir * step));
+            const next = ev.key === "Home" ? uiMin : ev.key === "End" ? uiMax : Math.min(uiMax, Math.max(uiMin, Number(input.value) + dir * step));
             input.value = String(Number(next.toFixed(6)));
+            if (CURVED_PARAMS[param]) {
+              const { min, max } = getModelBounds(row);
+              row.dataset.exactModelVal = String(Number(uiToModel(param, next, min, max).toFixed(6)));
+            }
             syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
           }
           clearTimeout(kbUndoTimer);
@@ -608,12 +918,20 @@
         }
       });
 
-      // Double-click bound ONLY on .range-wrap (never .slider-row, avoiding .s-val-input / .s-help)
+      // Alt+Click reset on .range-wrap
+      wrap.addEventListener("click", (ev) => {
+        if (input.disabled || !ev.altKey) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        resetSingleSliderRow(row);
+      });
+
+      // Double-click reset bound ONLY on .range-wrap
       wrap.addEventListener("dblclick", (ev) => {
         if (input.disabled) return;
         ev.preventDefault();
         ev.stopPropagation();
-        const defStr = row.dataset.default || "0";
+        const defVal = Number(row.dataset.default || "0");
         const isSameRecentGesture =
           state.lastTrackUndoParam === param &&
           Date.now() - state.lastTrackUndoTime < 500 &&
@@ -621,7 +939,7 @@
 
         if (isSameRecentGesture) {
           state.undoStack.length = Math.min(state.undoStack.length, state.gestureUndoBaseLen);
-          input.value = defStr;
+          setSliderModelValue(row, defVal, false);
           const after = JSON.stringify(collectRawState());
           if (state.gestureStartSnap !== after) {
             pushUndoSnapshot(state.gestureStartSnap);
@@ -630,18 +948,26 @@
           }
           state.gestureStartSnap = null;
         } else {
-          const before = JSON.stringify(collectRawState());
-          input.value = defStr;
-          const after = JSON.stringify(collectRawState());
-          if (before !== after) {
-            pushUndoSnapshot(before);
-          }
+          resetSingleSliderRow(row);
+          return;
         }
         syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
       });
 
+      // Bind R on .s-val and .slider-row (skipping inline numeric editor)
+      const handleRowResetKey = (ev) => {
+        if (ev.target?.classList?.contains("s-val-input")) return;
+        if ((ev.key === "r" || ev.key === "R") && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          resetSingleSliderRow(row);
+        }
+      };
+      row.addEventListener("keydown", handleRowResetKey);
+
       const readout = row.querySelector(".s-val");
       if (readout) {
+        readout.addEventListener("keydown", handleRowResetKey);
         readout.addEventListener("click", () => startInlineEdit(row, input, readout));
       }
     }
@@ -651,9 +977,8 @@
     if (input.disabled) return;
     const param = row.dataset.param;
     const isPct = PCT_PARAMS.has(param);
-    const isPitchSt = param === "pitch_shift_erb" && state.pitchUnit === "st";
-    const min = Number(input.min);
-    const max = Number(input.max);
+    const { min, max } = getModelBounds(row);
+    const curModelVal = getSliderModelValue(row);
 
     const wrap = document.createElement("span");
     wrap.className = "s-val-edit-wrap";
@@ -669,23 +994,14 @@
     if (isPct) {
       editor.min = String(Number((min * 100).toFixed(4)));
       editor.max = String(Number((max * 100).toFixed(4)));
-      editor.value = String(Number((Number(input.value) * 100).toFixed(2)));
+      editor.value = String(Number((curModelVal * 100).toFixed(2)));
       unitSuffix = "%";
-    } else if (isPitchSt) {
-      const minSt = erbDeltaToSemitonesAt1k(min);
-      const maxSt = erbDeltaToSemitonesAt1k(max);
-      editor.min = String(Number(minSt.toFixed(2)));
-      editor.max = String(Number(maxSt.toFixed(2)));
-      editor.value = String(Number(erbDeltaToSemitonesAt1k(Number(input.value)).toFixed(2)));
-      unitSuffix = "st";
     } else {
-      editor.min = input.min;
-      editor.max = input.max;
-      editor.value = String(Number(Number(input.value).toFixed(4)));
-      if (param === "sub_clean_cutoff_hz") unitSuffix = "Hz";
-      else if (param === "duck_release_ms") unitSuffix = "ms";
-      else if (param === "output_gain_db") unitSuffix = "dB";
-      else if (param === "pitch_shift_erb") unitSuffix = "ERB";
+      editor.min = String(min);
+      editor.max = String(max);
+      editor.value = String(Number(curModelVal.toFixed(4)));
+      const unitGetter = INLINE_UNITS[param];
+      unitSuffix = typeof unitGetter === "function" ? unitGetter() : "";
     }
 
     wrap.appendChild(editor);
@@ -707,24 +1023,26 @@
       if (commit) {
         const parsed = Number(editor.value);
         if (Number.isFinite(parsed)) {
-          let rawVal = parsed;
-          if (isPct) rawVal = parsed / 100;
-          else if (isPitchSt) rawVal = semitonesToErbDeltaAt1k(parsed);
-
+          const rawVal = isPct ? parsed / 100 : parsed;
           const clamped = Math.min(max, Math.max(min, rawVal));
           const wasClamped = Math.abs(clamped - rawVal) > 1e-4;
           const before = JSON.stringify(collectRawState());
-          input.value = String(Number(clamped.toFixed(6)));
+          setSliderModelValue(row, clamped, true);
           const after = JSON.stringify(collectRawState());
           if (before !== after) {
             pushUndoSnapshot(before);
           }
           syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
           if (wasClamped && !state.extremePhysics) {
-            const extSpec = state.ranges?.extreme?.[rangeKeyForParam(param)];
-            const extHint = extSpec
-              ? ` (enable Extreme Physics for up to ${extSpec[1]})`
-              : " (enable Extreme Physics for extended limits)";
+            const rk = rangeKeyForParam(param);
+            const normSpec = state.ranges?.normal?.[rk];
+            const extSpec = state.ranges?.extreme?.[rk];
+            const boundIdx = rawVal > max ? 1 : 0;
+            const boundExpands =
+              normSpec && extSpec && Math.abs(extSpec[boundIdx] - normSpec[boundIdx]) > 1e-6;
+            const extHint = boundExpands
+              ? ` (enable Extreme Physics for ${formatValue(param, extSpec[boundIdx])})`
+              : "";
             setStatus("ok", `Clamped ${labelTxt} to ${formatValue(param, clamped)}${extHint}`);
           }
         }
@@ -751,23 +1069,25 @@
   }
 
   function applySliderRanges(extreme) {
-    if (!state.ranges) return;
-    const specMap = extreme ? state.ranges.extreme : state.ranges.normal;
-    if (!specMap) return;
+    const specMap = extreme ? state.ranges?.extreme : state.ranges?.normal;
 
     for (const row of sliderRows()) {
       const param = row.dataset.param;
-      const spec = specMap[rangeKeyForParam(param)];
+      const spec =
+        param === "pitch_shift_erb"
+          ? getPitchRangeSpec(extreme, state.pitchUnit)
+          : specMap?.[rangeKeyForParam(param)];
       if (!spec) continue;
       const input = row.querySelector('input[type="range"]');
       if (!input) continue;
-      input.min = String(spec[0]);
-      input.max = String(spec[1]);
-      // Keep pitch_shift_erb at fine 0.01 ERB step for accurate musical tuning.
-      input.step = param === "pitch_shift_erb" ? "0.01" : String(spec[2]);
-      const cur = Number(input.value);
-      if (cur < spec[0]) input.value = String(spec[0]);
-      if (cur > spec[1]) input.value = String(spec[1]);
+
+      const curModelVal = getSliderModelValue(row);
+      row.dataset.modelMin = String(spec[0]);
+      row.dataset.modelMax = String(spec[1]);
+      row.dataset.modelStep = String(spec[2]);
+      input.dataset.baseStep = String(spec[2]);
+      const clamped = Math.min(spec[1], Math.max(spec[0], curModelVal));
+      setSliderModelValue(row, clamped, false);
       updateSliderDisplay(row);
     }
   }
@@ -820,6 +1140,7 @@
     }
 
     updateActionButtonsState();
+    updateStageBreadcrumb();
     drawHistogram();
     saveLocalState();
   }
@@ -832,10 +1153,22 @@
       btn.textContent = state.bypassed[chamber] ? "Bypassed" : "Bypass";
       btn.closest(".chamber-panel")?.classList.toggle("is-bypassed", state.bypassed[chamber]);
     }
+    if (chamber === "psycho") {
+      const subZone = document.getElementById("sub-lock-zone");
+      if (subZone) {
+        for (const r of subZone.querySelectorAll(".slider-row")) {
+          r.classList.toggle("is-bypass-exempt", state.bypassed.psycho);
+        }
+      }
+      if (els.subBypassExemptBadge) {
+        els.subBypassExemptBadge.hidden = !state.bypassed.psycho;
+      }
+    }
+    updateStageBreadcrumb();
   }
 
   function applyAllBypassUi(map) {
-    for (const ch of ["macros", "nonlinear", "psycho", "chimera"]) {
+    for (const ch of ["macros", "nonlinear", "psycho", "chimera", "output"]) {
       applyChamberBypassUi(ch, Boolean(map && map[ch]));
     }
   }
@@ -858,6 +1191,18 @@
     const macros = params.macros || {};
     const nonlinear = params.nonlinear || {};
     const psycho = params.psycho || {};
+
+    const stVal = typeof macros.pitch_shift_semitones === "number" ? macros.pitch_shift_semitones : 0;
+    const erbVal = typeof macros.pitch_shift_erb === "number" ? macros.pitch_shift_erb : 0;
+    if (Math.abs(erbVal) > 1e-6 && Math.abs(stVal) <= 1e-6) {
+      setPitchUnit("erb", false);
+      state.pitchHasBoth = false;
+      state.pitchSecondaryVal = 0;
+    } else {
+      setPitchUnit("st", false);
+      state.pitchHasBoth = Math.abs(erbVal) > 1e-6 && Math.abs(stVal) > 1e-6;
+      state.pitchSecondaryVal = state.pitchHasBoth ? erbVal : 0;
+    }
 
     const subUnified = Math.max(macros.sub_lock ?? 0, psycho.sub_clean_strength ?? 0);
     const clashUnified =
@@ -884,7 +1229,9 @@
       if (!input) continue;
 
       let val = null;
-      if (param === "sub_lock_unified") {
+      if (param === "pitch_shift_erb") {
+        val = state.pitchUnit === "st" ? stVal : erbVal;
+      } else if (param === "sub_lock_unified") {
         val = subUnified;
       } else if (param === "clash_unified") {
         val = clashUnified;
@@ -899,9 +1246,7 @@
       }
 
       if (val !== null) {
-        const min = Number(input.min);
-        const max = Number(input.max);
-        input.value = String(Math.min(max, Math.max(min, val)));
+        setSliderModelValue(row, val, false);
       }
     }
     updateAllSliderDisplays();
@@ -914,9 +1259,8 @@
     for (const row of sliderRows()) {
       if (row.dataset.group !== "chimera") continue;
       const param = row.dataset.param;
-      const input = row.querySelector('input[type="range"]');
-      if (!input || typeof chimera[param] !== "number") continue;
-      input.value = String(chimera[param]);
+      if (typeof chimera[param] !== "number") continue;
+      setSliderModelValue(row, chimera[param], false);
     }
     updateAllSliderDisplays();
     refreshPresetModifiedBadges();
@@ -926,9 +1270,7 @@
     els.chimeraAlignment.value = "loop";
     for (const row of sliderRows()) {
       if (row.dataset.group !== "chimera") continue;
-      const input = row.querySelector('input[type="range"]');
-      if (!input) continue;
-      input.value = row.dataset.default || "0";
+      setSliderModelValue(row, Number(row.dataset.default || "0"), false);
     }
     updateAllSliderDisplays();
   }
@@ -939,6 +1281,8 @@
       output_gain_db: 0,
       bypass_ceiling: els.bypassCeiling.checked,
       macros: {
+        pitch_shift_erb: 0,
+        pitch_shift_semitones: 0,
         sub_lock: 0,
         blend_clash: 0,
       },
@@ -957,12 +1301,18 @@
     for (const row of sliderRows()) {
       const group = row.dataset.group;
       const param = row.dataset.param;
-      const input = row.querySelector('input[type="range"]');
-      if (!input) continue;
-      const val = Number(input.value);
+      const val = getSliderModelValue(row);
 
       if (group === "chimera") {
         chimera[param] = val;
+      } else if (param === "pitch_shift_erb") {
+        if (state.pitchUnit === "st") {
+          params.macros.pitch_shift_semitones = val;
+          params.macros.pitch_shift_erb = state.pitchHasBoth ? state.pitchSecondaryVal : 0;
+        } else {
+          params.macros.pitch_shift_erb = val;
+          params.macros.pitch_shift_semitones = state.pitchHasBoth ? state.pitchSecondaryVal : 0;
+        }
       } else if (param === "output_gain_db") {
         params.output_gain_db = val;
       } else if (param === "sub_lock_unified") {
@@ -999,8 +1349,8 @@
 
     const params = {
       extreme_physics: state.extremePhysics,
-      output_gain_db: raw.params.output_gain_db,
-      bypass_ceiling: raw.params.bypass_ceiling,
+      output_gain_db: state.bypassed.output ? 0 : raw.params.output_gain_db,
+      bypass_ceiling: state.bypassed.output ? false : raw.params.bypass_ceiling,
       macros: state.bypassed.macros && def.macros ? { ...def.macros } : { ...raw.params.macros },
       nonlinear:
         state.bypassed.nonlinear && def.nonlinear ? { ...def.nonlinear } : { ...raw.params.nonlinear },
@@ -1089,6 +1439,7 @@
         if (ignoreLayerMix && grp === "macros" && ["tonal_mix", "hit_punch", "dust_mix"].includes(k)) {
           continue;
         }
+        if (typeof gb[k] !== "number") continue;
         if (Math.abs((ga[k] ?? 0) - (gb[k] ?? 0)) > 0.02) return true;
       }
     }
@@ -1108,7 +1459,12 @@
     const raw = collectRawState();
     let activeDesc = null;
 
-    for (const btn of els.presetButtons.querySelectorAll(".preset-btn")) {
+    const allPresetBtns = [
+      ...(els.presetButtons ? els.presetButtons.querySelectorAll(".preset-btn") : []),
+      ...(els.soloPresetButtons ? els.soloPresetButtons.querySelectorAll(".preset-btn") : []),
+    ];
+
+    for (const btn of allPresetBtns) {
       const slug = btn.dataset.slug;
       const baseName = btn.dataset.baseName || btn.textContent;
       const isActive = slug === state.activePresetSlug;
@@ -1130,13 +1486,15 @@
               paramsDiffer(raw.params, preset.params, { ignoreLayerMix: true }) ||
               state.bypassed.macros ||
               state.bypassed.nonlinear ||
-              state.bypassed.psycho;
+              state.bypassed.psycho ||
+              state.bypassed.output;
           } else {
             mod =
               paramsDiffer(raw.params, preset.params) ||
               state.bypassed.macros ||
               state.bypassed.nonlinear ||
-              state.bypassed.psycho;
+              state.bypassed.psycho ||
+              state.bypassed.output;
           }
         }
         btn.classList.add("active");
@@ -1157,7 +1515,9 @@
       if (isActive) {
         const recipe = state.chimeraRecipes.find((r) => r.slug === slug);
         const mod = recipe
-          ? paramsDiffer(raw.params, recipe.params) || chimeraDiffers(raw.chimera, recipe.chimera) || state.bypassed.chimera
+          ? paramsDiffer(raw.params, recipe.params) ||
+            chimeraDiffers(raw.chimera, recipe.chimera) ||
+            state.bypassed.chimera
           : false;
         btn.classList.add("active");
         if (labelSpan) labelSpan.textContent = mod ? `${baseName} (modified)` : baseName;
@@ -1190,8 +1550,13 @@
   }
 
   function updateHistoryButtons() {
-    els.undoBtn.disabled = state.undoStack.length === 0;
+    const canUndo = state.undoStack.length > 0;
+    els.undoBtn.disabled = !canUndo;
     els.redoBtn.disabled = state.redoStack.length === 0;
+    if (els.stickyUndoBtn) {
+      els.stickyUndoBtn.hidden = !canUndo;
+      els.stickyUndoBtn.disabled = !canUndo;
+    }
   }
 
   function restoreFullSnapshotObj(obj) {
@@ -1212,6 +1577,7 @@
     const prev = JSON.parse(state.undoStack.pop());
     restoreFullSnapshotObj(prev);
     updateHistoryButtons();
+    markGainStripStale();
     scheduleAutoPreview();
     saveLocalState();
     setStatus("ok", "Undid parameter edit");
@@ -1223,6 +1589,7 @@
     const next = JSON.parse(state.redoStack.pop());
     restoreFullSnapshotObj(next);
     updateHistoryButtons();
+    markGainStripStale();
     scheduleAutoPreview();
     saveLocalState();
     setStatus("ok", "Redid parameter edit");
@@ -1230,8 +1597,8 @@
 
   function computeSubRatioFromHist(hist) {
     if (!Array.isArray(hist) || hist.length === 0) return null;
-    const cutoffEl = document.getElementById("s-sub_clean_cutoff_hz");
-    const cutoffHz = cutoffEl ? Number(cutoffEl.value) : 100;
+    const cutoffRow = document.querySelector('.slider-row[data-param="sub_clean_cutoff_hz"]');
+    const cutoffHz = cutoffRow ? getSliderModelValue(cutoffRow) : 100;
     const hzArr = state.host?.band_center_hz;
     let total = 0;
     let sub = 0;
@@ -1295,6 +1662,20 @@
       els.mSub.textContent = subBase;
     }
 
+    if (els.mSubCorr) {
+      const inCorr = typeof p.sub_lr_correlation === "number" ? p.sub_lr_correlation : null;
+      const outCorr = sp && typeof sp.subLrCorr === "number" ? sp.subLrCorr : null;
+      if (slotData.channels === 1) {
+        els.mSubCorr.textContent = "Mono (+1.00)";
+      } else if (inCorr !== null && outCorr !== null) {
+        els.mSubCorr.textContent = `${inCorr.toFixed(2)} → ${outCorr.toFixed(2)}`;
+      } else if (inCorr !== null) {
+        els.mSubCorr.textContent = `${inCorr.toFixed(2)}`;
+      } else {
+        els.mSubCorr.textContent = "--";
+      }
+    }
+
     if (els.mIdentityNull) {
       const nullDb = typeof slotData.identity_null_db === "number"
         ? `${slotData.identity_null_db.toFixed(1)} dB`
@@ -1303,6 +1684,13 @@
         ? `${slotData.significant_partial_count} sig / ${slotData.tonal_tracks}`
         : `${slotData.tonal_tracks} tracks`;
       els.mIdentityNull.textContent = `${nullDb} · ${sigPartials}`;
+    }
+
+    if (els.mTtCapture) {
+      const capDb = typeof slotData.tonal_plus_transient_capture_db === "number"
+        ? `${slotData.tonal_plus_transient_capture_db.toFixed(1)} dB null`
+        : "--";
+      els.mTtCapture.textContent = capDb;
     }
   }
 
@@ -1314,9 +1702,15 @@
     }
 
     if (pending) {
+      state.gainStripStale = false;
+      if (els.gainStrip) els.gainStrip.classList.remove("is-stale");
       els.gsCeiling.textContent = "Rendering...";
       els.gsCeiling.className = "gs-badge is-pending";
       return;
+    }
+
+    if (els.gainStrip) {
+      els.gainStrip.classList.toggle("is-stale", state.gainStripStale);
     }
 
     if (state.outputTelemetry) {
@@ -1328,12 +1722,23 @@
         const crestTxt = typeof o.crestDb === "number" && Number.isFinite(o.crestDb)
           ? `${o.crestDb.toFixed(1)} dB`
           : `${Math.max(0, o.peakDbfs - o.rmsDbfs).toFixed(1)} dB`;
-        const lrTxt = o.channelPeaks && o.channelPeaks.length >= 2
+        const pkTxt = o.channelPeaks && o.channelPeaks.length >= 2
           ? `L ${o.channelPeaks[0]} / R ${o.channelPeaks[1]}`
           : o.channelPeaks && o.channelPeaks.length === 1
           ? `Mono ${o.channelPeaks[0]}`
           : `${o.peakDbfs.toFixed(1)} dBFS`;
-        els.gsCrestLr.textContent = `${crestTxt} · ${lrTxt}`;
+        const rmsTxt = o.channelRms && o.channelRms.length >= 2
+          ? ` · RMS ${o.channelRms[0]} / ${o.channelRms[1]}`
+          : o.channelRms && o.channelRms.length === 1
+          ? ` · RMS ${o.channelRms[0]}`
+          : "";
+        els.gsCrestLr.textContent = `${crestTxt} · Pk ${pkTxt}${rmsTxt}`;
+      }
+
+      if (state.gainStripStale) {
+        els.gsCeiling.textContent = "Stale — re-render required";
+        els.gsCeiling.className = "gs-badge is-stale";
+        return;
       }
 
       if (els.bypassCeiling.checked) {
@@ -1367,8 +1772,8 @@
   }
 
   function subZoneRatio() {
-    const cutoffEl = document.getElementById("s-sub_clean_cutoff_hz");
-    const cutoffHz = cutoffEl ? Number(cutoffEl.value) : 100;
+    const cutoffRow = document.querySelector('.slider-row[data-param="sub_clean_cutoff_hz"]');
+    const cutoffHz = cutoffRow ? getSliderModelValue(cutoffRow) : 100;
     const hzArr = state.host?.band_center_hz;
     if (Array.isArray(hzArr) && hzArr.length > 0) {
       let count = 0;
@@ -1386,7 +1791,6 @@
     if (!val || val <= 0 || !refMax || refMax <= 0) return -60;
     const ratio = val / refMax;
     if (ratio <= 1e-6) return -60;
-    // Energy (power) spectrum uses 10 * log10(E / E_ref).
     return Math.max(-60, Math.min(0, 10 * Math.log10(ratio)));
   }
 
@@ -1395,7 +1799,7 @@
     if (!state.host && !state.donor) {
       els.canvas.setAttribute(
         "aria-label",
-        "48-band ERB perceptual spectrum. No audio loaded yet. Load Host or Donor audio to inspect."
+        "48-band inner-ear spectrum. No audio loaded yet. Load Host or Donor audio to inspect."
       );
       return;
     }
@@ -1403,8 +1807,10 @@
       state.canvasView === "waveform"
         ? "Waveform envelope"
         : state.canvasView === "delta"
-        ? "Delta dB spectrum difference"
-        : "48-band ERB perceptual spectrum";
+        ? "Boosts and cuts spectrum difference"
+        : state.canvasView === "layers"
+        ? "3-Layer split ERB spectrum"
+        : "48-band inner-ear ERB spectrum";
     const hostDesc = state.host
       ? `Host ${state.host.path}, ${state.host.duration_sec.toFixed(2)}s`
       : "Host unloaded";
@@ -1432,7 +1838,7 @@
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
 
-    const padL = 42;
+    const padL = 44;
     const padR = 12;
     const padT = 16;
     const padB = 24;
@@ -1453,10 +1859,16 @@
       return;
     }
 
-    // Background grid + Y-axis dB ticks (WCAG >=3.0:1 contrast #4f6384 on #090c12)
+    if (state.canvasView === "layers") {
+      drawLayersSpectrumView(ctx, padL, padT, w, h, cssWidth, cssHeight);
+      ctx.restore();
+      updateCanvasAriaLabel();
+      return;
+    }
+
     const dbTicks = [0, -12, -24, -36, -48];
     ctx.strokeStyle = "#4f6384";
-    ctx.fillStyle = "#9aa9c0";
+    ctx.fillStyle = "#a6b7d0";
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "right";
     ctx.lineWidth = 1;
@@ -1548,26 +1960,102 @@
     drawFreqTicks(ctx, padL, w, cssWidth, cssHeight, numBands);
 
     if (hostHist.length === 0 && donorHist.length === 0) {
-      ctx.fillStyle = "#9aa9c0";
+      ctx.fillStyle = "#a6b7d0";
       ctx.font = "12px ui-monospace, monospace";
       ctx.textAlign = "center";
-      ctx.fillText("Load Host or Donor audio to inspect the 48-band ERB energy profile", padL + w / 2, padT + h / 2);
+      ctx.fillText("Load Host or Donor audio to inspect the 48-band inner-ear spectrum", padL + w / 2, padT + h / 2);
     }
 
     ctx.restore();
     updateCanvasAriaLabel();
   }
 
-  function drawDeltaSpectrumView(ctx, padL, padT, w, h, cssWidth, cssHeight) {
-    const ticks = ["+24dB", "+12dB", "0dB", "-12dB", "-24dB"];
+  function getActiveLayerHistograms() {
+    if (state.sculptedLayerHistograms) return state.sculptedLayerHistograms;
+    if (state.host?.layer_histograms) return state.host.layer_histograms;
+    return null;
+  }
+
+  function drawLayersSpectrumView(ctx, padL, padT, w, h, cssWidth, cssHeight) {
+    const dbTicks = [0, -12, -24, -36, -48];
     ctx.strokeStyle = "#4f6384";
-    ctx.fillStyle = "#9aa9c0";
+    ctx.fillStyle = "#a6b7d0";
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "right";
     ctx.lineWidth = 1;
     for (let i = 0; i <= 4; i++) {
       const y = padT + (h * i) / 4;
-      ctx.strokeStyle = i === 2 ? "#6b83a8" : "#4f6384";
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + w, y);
+      ctx.stroke();
+      ctx.fillText(`${dbTicks[i]}dB`, padL - 5, y + 3);
+    }
+
+    const subWidth = subZoneRatio() * w;
+    ctx.fillStyle = "rgba(16, 185, 129, 0.10)";
+    ctx.fillRect(padL, padT, subWidth, h);
+
+    const lh = getActiveLayerHistograms();
+    const tonal = lh?.tonal || [];
+    const hits = lh?.transients || lh?.hits || [];
+    const dust = lh?.dust || [];
+    const numBands = Math.max(tonal.length, hits.length, dust.length, 48);
+
+    if (tonal.length > 0 || hits.length > 0 || dust.length > 0) {
+      const maxT = tonal.reduce((m, v) => Math.max(m, v), 1e-9);
+      const maxH = hits.reduce((m, v) => Math.max(m, v), 1e-9);
+      const maxD = dust.reduce((m, v) => Math.max(m, v), 1e-9);
+      const sharedMax = Math.max(maxT, maxH, maxD, 1e-9);
+
+      const drawCurve = (arr, color, refMax) => {
+        if (!arr || arr.length === 0) return;
+        const step = w / numBands;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.1;
+        ctx.beginPath();
+        for (let i = 0; i < arr.length; i++) {
+          const db = bandToDb(arr[i], refMax);
+          const norm = Math.max(0, Math.min(1, (db + 48) / 48));
+          const x = padL + i * step + step * 0.5;
+          const y = padT + h - norm * h;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      };
+
+      const isShared = state.scaleMode === "shared";
+      drawCurve(tonal, "#38bdf8", isShared ? sharedMax : maxT);
+      drawCurve(hits, "#fbbf24", isShared ? sharedMax : maxH);
+      drawCurve(dust, "#34d399", isShared ? sharedMax : maxD);
+    } else {
+      ctx.fillStyle = "#a6b7d0";
+      ctx.font = "12px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        state.host
+          ? "3-Layer Split histogram awaiting telemetry render..."
+          : "Load audio to inspect Body, Hits, and Dust frequency shapes simultaneously",
+        padL + w / 2,
+        padT + h / 2
+      );
+    }
+
+    drawCanvasBadgesAndHover(ctx, padL, padT, w, h, cssWidth, numBands);
+    drawFreqTicks(ctx, padL, w, cssWidth, cssHeight, numBands);
+  }
+
+  function drawDeltaSpectrumView(ctx, padL, padT, w, h, cssWidth, cssHeight) {
+    const ticks = ["+24dB", "+12dB", "0dB", "-12dB", "-24dB"];
+    ctx.strokeStyle = "#4f6384";
+    ctx.fillStyle = "#a6b7d0";
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.textAlign = "right";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + (h * i) / 4;
+      ctx.strokeStyle = i === 2 ? "#738cb3" : "#4f6384";
       ctx.beginPath();
       ctx.moveTo(padL, y);
       ctx.lineTo(padL + w, y);
@@ -1604,10 +2092,10 @@
         else ctx.fillRect(x, midY, barW, bh);
       }
     } else {
-      ctx.fillStyle = "#9aa9c0";
+      ctx.fillStyle = "#a6b7d0";
       ctx.font = "12px ui-monospace, monospace";
       ctx.textAlign = "center";
-      ctx.fillText("Render a preview to inspect Sculpted − Input Delta dB per ERB band", padL + w / 2, padT + h / 2);
+      ctx.fillText("Render a preview to inspect Sculpted − Input boosts and cuts (dB)", padL + w / 2, padT + h / 2);
     }
 
     drawCanvasBadgesAndHover(ctx, padL, padT, w, h, cssWidth, numBands);
@@ -1626,14 +2114,13 @@
       ctx.stroke();
     }
 
-    // Active scale & layer-mask canvas badges
     const mask = currentLayerMask();
     const activeLayers = [];
     if (mask.tonal) activeLayers.push("Body");
     if (mask.transients) activeLayers.push("Hits");
     if (mask.dust) activeLayers.push("Dust");
     const layerTag = activeLayers.length === 3 ? "" : `Layers: ${activeLayers.join("+") || "None (Muted)"}`;
-    const scaleTag = state.scaleMode === "shared" ? "Shared-Scale" : "Peak-Norm (0dB = curve peak)";
+    const scaleTag = state.scaleMode === "shared" ? "True Level Scale" : "Matched Curve Peak (0dB = peak)";
 
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "10px ui-monospace, monospace";
@@ -1642,39 +2129,111 @@
   }
 
   function drawFreqTicks(ctx, padL, w, cssWidth, cssHeight, numBands) {
-    const ticks = [
-      { band: 0, label: "20Hz" },
-      { band: 4, label: "100Hz" },
-      { band: 13, label: "400Hz" },
-      { band: 22, label: "1.2kHz" },
-      { band: 33, label: "4.0kHz" },
-      { band: 45, label: "14kHz" },
+    const hzArr = state.host?.band_center_hz;
+    const targets = [
+      { hz: 50, label: "50Hz" },
+      { hz: 100, label: "100Hz" },
+      { hz: 250, label: "250Hz" },
+      { hz: 500, label: "500Hz" },
+      { hz: 1000, label: "1kHz" },
+      { hz: 2500, label: "2.5kHz" },
+      { hz: 6000, label: "6kHz" },
+      { hz: 14000, label: "14kHz" },
     ];
-    ctx.fillStyle = "#9aa9c0";
+    let ticks;
+    if (Array.isArray(hzArr) && hzArr.length > 0) {
+      ticks = targets.map((t) => {
+        let bestIdx = 0;
+        let bestDiff = Infinity;
+        for (let i = 0; i < hzArr.length; i++) {
+          const d = Math.abs(hzArr[i] - t.hz);
+          if (d < bestDiff) {
+            bestDiff = d;
+            bestIdx = i;
+          }
+        }
+        return { band: bestIdx, label: t.label };
+      });
+    } else {
+      const eMin = erbFromHz(20);
+      const eMax = erbFromHz(22050);
+      ticks = targets.map((t) => {
+        const frac = (erbFromHz(t.hz) - eMin) / Math.max(1e-6, eMax - eMin);
+        return { band: Math.round(frac * (numBands - 1)), label: t.label };
+      });
+    }
+
+    ctx.fillStyle = "#a6b7d0";
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "center";
+    let lastX = -100;
     for (const t of ticks) {
-      const x = padL + ((t.band + 0.5) / numBands) * w;
-      ctx.fillText(t.label, Math.min(cssWidth - 18, Math.max(padL + 16, x)), cssHeight - 7);
+      const x = Math.min(cssWidth - 20, Math.max(padL + 16, padL + ((t.band + 0.5) / numBands) * w));
+      if (x - lastX >= 36) {
+        ctx.fillText(t.label, x, cssHeight - 7);
+        lastX = x;
+      }
     }
   }
 
+  function buildDryEnvelopeFromBuffer(audioBuffer, binCount = 128) {
+    if (!audioBuffer) return [];
+    const numCh = audioBuffer.numberOfChannels || 1;
+    const len = audioBuffer.length || 0;
+    if (len === 0) return [];
+    const channels = [];
+    for (let c = 0; c < numCh; c++) channels.push(audioBuffer.getChannelData(c));
+    const bins = [];
+    for (let b = 0; b < binCount; b++) {
+      const start = Math.floor((b * len) / binCount);
+      const end = Math.max(start + 1, Math.min(len, Math.floor(((b + 1) * len) / binCount)));
+      let pk = 0;
+      let sumSq = 0;
+      let cnt = 0;
+      const stride = Math.max(1, Math.floor((end - start) / 128));
+      for (let c = 0; c < numCh; c++) {
+        const ch = channels[c];
+        for (let k = start; k < end; k += stride) {
+          const s = ch[k];
+          const a = Math.abs(s);
+          if (a > pk) pk = a;
+          sumSq += s * s;
+          cnt += 1;
+        }
+      }
+      const rms = cnt > 0 ? Math.sqrt(sumSq / cnt) : 0;
+      bins.push({ inPeak: pk, outPeak: 0, inRms: rms, outRms: 0 });
+    }
+    return bins;
+  }
+
   function drawWaveformView(ctx, padL, padT, w, h, cssWidth, cssHeight) {
-    // Linear +-1.0 / 0.0 Y-axis ticks for waveform view
+    const bins =
+      state.waveformEnvelope && state.waveformEnvelope.length > 0
+        ? state.waveformEnvelope
+        : buildDryEnvelopeFromBuffer(state.dryAudioBuffer, 128);
+
+    const maxIn = bins.reduce((m, b) => Math.max(m, b.inPeak), 1e-6);
+    const maxOut = bins.reduce((m, b) => Math.max(m, b.outPeak), 1e-6);
+    const shared = Math.max(maxIn, maxOut, 1.0);
+    const refIn = state.scaleMode === "shared" ? shared : maxIn;
+    const refOut = state.scaleMode === "shared" ? shared : Math.max(maxOut, state.waveformEnvelope.length ? 1e-6 : maxIn);
+    const axisRef = state.waveformEnvelope.length > 0 ? refOut : refIn;
+
     const yTicks = [
-      { norm: 0, label: "+1.0" },
-      { norm: 0.25, label: "+0.5" },
+      { norm: 0, label: `+${axisRef.toFixed(axisRef > 1.05 ? 2 : 1)}` },
+      { norm: 0.25, label: `+${(axisRef * 0.5).toFixed(2)}` },
       { norm: 0.5, label: "0.0" },
-      { norm: 0.75, label: "-0.5" },
-      { norm: 1, label: "-1.0" },
+      { norm: 0.75, label: `-${(axisRef * 0.5).toFixed(2)}` },
+      { norm: 1, label: `-${axisRef.toFixed(axisRef > 1.05 ? 2 : 1)}` },
     ];
-    ctx.fillStyle = "#9aa9c0";
+    ctx.fillStyle = "#a6b7d0";
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "right";
     ctx.lineWidth = 1;
     for (const t of yTicks) {
       const y = padT + h * t.norm;
-      ctx.strokeStyle = t.norm === 0.5 ? "#6b83a8" : "#4f6384";
+      ctx.strokeStyle = t.norm === 0.5 ? "#738cb3" : "#4f6384";
       ctx.beginPath();
       ctx.moveTo(padL, y);
       ctx.lineTo(padL + w, y);
@@ -1682,34 +2241,53 @@
       ctx.fillText(t.label, padL - 5, y + 3);
     }
 
-    const bins = state.waveformEnvelope || [];
     if (bins.length === 0) {
-      ctx.fillStyle = "#9aa9c0";
+      ctx.fillStyle = "#a6b7d0";
       ctx.font = "12px ui-monospace, monospace";
       ctx.textAlign = "center";
-      ctx.fillText("Render a preview to inspect the 64-bin Input vs Sculpted waveform envelope", padL + w / 2, padT + h / 2);
+      ctx.fillText("Load Host audio to inspect the Input vs Sculpted Peak & RMS waveform", padL + w / 2, padT + h / 2);
       return;
     }
 
-    const maxIn = bins.reduce((m, b) => Math.max(m, b.inPeak), 1e-6);
-    const maxOut = bins.reduce((m, b) => Math.max(m, b.outPeak), 1e-6);
-    const shared = Math.max(maxIn, maxOut, 1.0);
-    const refIn = state.scaleMode === "shared" ? shared : maxIn;
-    const refOut = state.scaleMode === "shared" ? shared : maxOut;
-
     const midY = padT + h * 0.5;
     const step = w / bins.length;
-    const barW = Math.max(2, step - 2);
+    const barW = Math.max(1.5, step - 1.5);
 
-    // Input Host symmetric bars
-    ctx.fillStyle = "rgba(56, 189, 248, 0.45)";
+    // 0 dBFS threshold line when refOut > 1.0 (e.g. 32-bit Float headroom > 0 dBFS)
+    if (axisRef > 1.005) {
+      const thrFrac = 1.0 / axisRef;
+      const yHi = midY - thrFrac * (h * 0.48);
+      const yLo = midY + thrFrac * (h * 0.48);
+      ctx.strokeStyle = "rgba(251, 113, 133, 0.8)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(padL, yHi);
+      ctx.lineTo(padL + w, yHi);
+      ctx.moveTo(padL, yLo);
+      ctx.lineTo(padL + w, yLo);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#fda4af";
+      ctx.textAlign = "left";
+      ctx.fillText("0 dBFS", padL + 4, Math.max(padT + 9, yHi - 3));
+    }
+
+    // Input Host Peak bars + inner RMS core
+    ctx.fillStyle = "rgba(56, 189, 248, 0.30)";
     for (let i = 0; i < bins.length; i++) {
       const amp = Math.min(1, bins[i].inPeak / refIn);
       const bh = amp * (h * 0.48);
-      ctx.fillRect(padL + i * step + 1, midY - bh, barW, bh * 2);
+      ctx.fillRect(padL + i * step + 0.75, midY - bh, barW, bh * 2);
+    }
+    ctx.fillStyle = "rgba(56, 189, 248, 0.65)";
+    for (let i = 0; i < bins.length; i++) {
+      const rmsAmp = Math.min(1, (bins[i].inRms ?? bins[i].inPeak * 0.55) / refIn);
+      const bh = rmsAmp * (h * 0.48);
+      ctx.fillRect(padL + i * step + 0.75, midY - bh, barW, bh * 2);
     }
 
-    // Donor dashed amber overlay in Chimera mode when waveform buffer exists
+    // Donor dashed amber overlay in Chimera mode
     if (state.mode === "chimera" && state.donorAudioBuffer) {
       const ch0 = state.donorAudioBuffer.getChannelData(0);
       ctx.strokeStyle = "#f59e0b";
@@ -1733,34 +2311,44 @@
       ctx.setLineDash([]);
     }
 
-    // Symmetric Sculpted envelope (+ and -)
-    ctx.strokeStyle = "#f43f5e";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    for (let i = 0; i < bins.length; i++) {
-      const amp = Math.min(1, bins[i].outPeak / refOut);
-      const x = padL + i * step + step * 0.5;
-      const y = midY - amp * (h * 0.48);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
+    if (state.waveformEnvelope.length > 0) {
+      // Sculpted RMS inner band
+      ctx.fillStyle = "rgba(244, 63, 94, 0.28)";
+      for (let i = 0; i < bins.length; i++) {
+        const rmsAmp = Math.min(1, (bins[i].outRms ?? bins[i].outPeak * 0.55) / refOut);
+        const bh = rmsAmp * (h * 0.48);
+        ctx.fillRect(padL + i * step + 0.75, midY - bh, barW, bh * 2);
+      }
 
-    ctx.beginPath();
-    for (let i = 0; i < bins.length; i++) {
-      const amp = Math.min(1, bins[i].outPeak / refOut);
-      const x = padL + i * step + step * 0.5;
-      const y = midY + amp * (h * 0.48);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
+      // Symmetric Sculpted Peak envelope (+ and -)
+      ctx.strokeStyle = "#f43f5e";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      for (let i = 0; i < bins.length; i++) {
+        const amp = Math.min(1, bins[i].outPeak / refOut);
+        const x = padL + i * step + step * 0.5;
+        const y = midY - amp * (h * 0.48);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
 
-    // Red ceiling markers on bins >= 0.9999
-    ctx.fillStyle = "#fb7185";
-    for (let i = 0; i < bins.length; i++) {
-      if (bins[i].outPeak >= 0.9999) {
-        ctx.fillRect(padL + i * step + 1, padT, barW, 4);
+      ctx.beginPath();
+      for (let i = 0; i < bins.length; i++) {
+        const amp = Math.min(1, bins[i].outPeak / refOut);
+        const x = padL + i * step + step * 0.5;
+        const y = midY + amp * (h * 0.48);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Red ceiling markers on bins >= 0.9999
+      ctx.fillStyle = "#fb7185";
+      for (let i = 0; i < bins.length; i++) {
+        if (bins[i].outPeak >= 0.9999) {
+          ctx.fillRect(padL + i * step + 0.75, padT, barW, 4);
+        }
       }
     }
 
@@ -1780,9 +2368,8 @@
 
     drawCanvasBadgesAndHover(ctx, padL, padT, w, h, cssWidth, bins.length);
 
-    // Seconds X-axis
     const totalSec = state.outputTelemetry?.durationSec || state.host?.duration_sec || 0;
-    ctx.fillStyle = "#9aa9c0";
+    ctx.fillStyle = "#a6b7d0";
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "center";
     ctx.fillText("0.00s", padL + 16, cssHeight - 7);
@@ -1792,23 +2379,47 @@
 
   function updateReadoutForIndex(idx) {
     if (state.canvasView === "waveform") {
-      const bins = state.waveformEnvelope || [];
-      if (bins.length === 0) return;
+      const bins =
+        state.waveformEnvelope && state.waveformEnvelope.length > 0
+          ? state.waveformEnvelope
+          : buildDryEnvelopeFromBuffer(state.dryAudioBuffer, 128);
+      if (bins.length === 0 || idx >= bins.length) return;
       const b = bins[idx];
       const dur = state.outputTelemetry?.durationSec || state.host?.duration_sec || 0;
       const tSec = ((idx + 0.5) / bins.length) * dur;
-      const inDb = b.inPeak > 1e-6 ? (20 * Math.log10(b.inPeak)).toFixed(1) : "-120.0";
-      const outDb = b.outPeak > 1e-6 ? (20 * Math.log10(b.outPeak)).toFixed(1) : "-120.0";
-      const ceilMark = b.outPeak >= 0.9999 ? " [CEILING]" : "";
-      els.canvasHoverReadout.textContent = `Bin ${idx + 1}/64 (${tSec.toFixed(2)}s) · Input Peak: ${inDb} dBFS · Sculpted Peak: ${outDb} dBFS${ceilMark}`;
+      const toDb = (a) => (a > 1e-6 ? (20 * Math.log10(a)).toFixed(1) : "-120.0");
+      const inDb = toDb(b.inPeak);
+      const outDb = state.waveformEnvelope.length > 0 ? toDb(b.outPeak) : "--";
+      const ceilMark = b.outPeak >= 0.9999 ? " [>=0 dBFS]" : "";
+      els.canvasHoverReadout.textContent = `Bin ${idx + 1}/${bins.length} (${tSec.toFixed(2)}s) · Input Peak: ${inDb} dBFS · Sculpted Peak: ${outDb} dBFS${ceilMark}`;
+      return;
+    }
+
+    const hz = state.host?.band_center_hz?.[idx];
+    const erb = state.host?.band_center_erb?.[idx];
+    const hzTxt = typeof hz === "number" ? `${hz.toFixed(0)} Hz` : `Band ${idx + 1}`;
+    const erbTxt = typeof erb === "number" ? `${erb.toFixed(2)} ERB` : "-- ERB";
+
+    if (state.canvasView === "layers") {
+      const lh = getActiveLayerHistograms();
+      const tonal = lh?.tonal || [];
+      const hits = lh?.transients || lh?.hits || [];
+      const dust = lh?.dust || [];
+      const maxT = tonal.reduce((m, v) => Math.max(m, v), 1e-9);
+      const maxH = hits.reduce((m, v) => Math.max(m, v), 1e-9);
+      const maxD = dust.reduce((m, v) => Math.max(m, v), 1e-9);
+      const shared = Math.max(maxT, maxH, maxD, 1e-9);
+      const isShared = state.scaleMode === "shared";
+      const tDb = tonal.length > idx ? bandToDb(tonal[idx], isShared ? shared : maxT).toFixed(1) : "--";
+      const hDb = hits.length > idx ? bandToDb(hits[idx], isShared ? shared : maxH).toFixed(1) : "--";
+      const dDb = dust.length > idx ? bandToDb(dust[idx], isShared ? shared : maxD).toFixed(1) : "--";
+      els.canvasHoverReadout.textContent = `${hzTxt} (${erbTxt}) · Body: ${tDb} dB · Hits: ${hDb} dB · Dust: ${dDb} dB`;
       return;
     }
 
     const hostHist = state.host?.profile?.band_energy_histogram || [];
     const sculptedHist = state.sculptedHistogram || [];
     const donorHist = state.donor?.profile?.band_energy_histogram || [];
-    const hz = state.host?.band_center_hz?.[idx];
-    const erb = state.host?.band_center_erb?.[idx];
 
     const maxHost = hostHist.reduce((m, v) => Math.max(m, v), 1e-9);
     const maxSculpted = sculptedHist.reduce((m, v) => Math.max(m, v), 1e-9);
@@ -1821,8 +2432,6 @@
     const inDb = hostHist.length > idx ? bandToDb(hostHist[idx], refHost).toFixed(1) : "--";
     const outDb = sculptedHist.length > idx ? bandToDb(sculptedHist[idx], refSculpted).toFixed(1) : "--";
     const donorDb = donorHist.length > idx ? bandToDb(donorHist[idx], refDonor).toFixed(1) : null;
-    const hzTxt = typeof hz === "number" ? `${hz.toFixed(0)} Hz` : `Band ${idx + 1}`;
-    const erbTxt = typeof erb === "number" ? `${erb.toFixed(2)} ERB` : "-- ERB";
     const deltaTxt = inDb !== "--" && outDb !== "--" ? ` · Δ ${(Number(outDb) - Number(inDb)).toFixed(1)} dB` : "";
     const donorTxt = donorDb !== null && state.mode === "chimera" ? ` · Donor: ${donorDb} dB` : "";
     els.canvasHoverReadout.textContent = `${hzTxt} (${erbTxt}) · Input: ${inDb} dB · Sculpted: ${outDb} dB${deltaTxt}${donorTxt}`;
@@ -1830,20 +2439,24 @@
 
   function handleCanvasHover(ev) {
     const rect = els.canvas.getBoundingClientRect();
-    const padL = 42;
+    const padL = 44;
     const padR = 12;
     const w = Math.max(1, rect.width - padL - padR);
     const relX = ev.clientX - rect.left - padL;
     if (relX < 0 || relX > w) {
       state.hoverIndex = null;
-      els.canvasHoverReadout.textContent = "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect band Hz, ERB, and Input vs Sculpted dB.";
+      els.canvasHoverReadout.textContent = "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency Hz, ERB band, and Input vs Sculpted dB.";
       drawHistogram();
       return;
     }
 
+    const wfBins =
+      state.waveformEnvelope && state.waveformEnvelope.length > 0
+        ? state.waveformEnvelope
+        : buildDryEnvelopeFromBuffer(state.dryAudioBuffer, 128);
     const count =
       state.canvasView === "waveform"
-        ? (state.waveformEnvelope || []).length || 64
+        ? wfBins.length || 128
         : Math.max(
             state.host?.profile?.band_energy_histogram?.length || 0,
             state.sculptedHistogram?.length || 0,
@@ -1862,12 +2475,15 @@
     if (els.transportPanel) {
       els.transportPanel.classList.toggle("is-unloaded", !hasHost);
     }
+    if (els.chambersGrid) {
+      els.chambersGrid.classList.toggle("is-unloaded", !hasHost);
+    }
     if (els.transportEmptyHint) {
       els.transportEmptyHint.hidden = readyToRender;
       if (hasHost && state.mode === "chimera" && !state.donor) {
         els.transportEmptyHint.textContent = "Load a Donor sound in Slot B (or click a Chimera Recipe) to render Chimera Graft.";
       } else {
-        els.transportEmptyHint.textContent = "Load a built-in demo or drop audio into Slot A to unlock playback, layer solo/mute, bouncing, and WAV export.";
+        els.transportEmptyHint.textContent = "Click Play / Render Preview to auto-load the built-in percussion demo, or drop your own sound into Slot A.";
       }
     }
 
@@ -1878,13 +2494,31 @@
       els.chimeraSwapBtn.disabled = state.mode !== "chimera" || !(hasHost || Boolean(state.donor));
     }
 
-    els.renderPreviewBtn.disabled = !readyToRender;
-    const hasPlayableAudio = Boolean(state.wetAudioBuffer || state.dryAudioBuffer || els.previewAudio.src);
-    els.playPauseBtn.disabled = !readyToRender && !hasPlayableAudio;
-    els.abToggleBtn.disabled = !hasHost || (!state.wetAudioBuffer && !state.previewBlobUrl);
-    if (els.stickyPlayBtn) els.stickyPlayBtn.disabled = els.playPauseBtn.disabled;
-    if (els.stickyAbBtn) els.stickyAbBtn.disabled = els.abToggleBtn.disabled;
+    // Keep Render Preview & Play active when unloaded so clicking auto-loads demo:corner1_percussive!
+    const waitingDonorOnly = hasHost && state.mode === "chimera" && !state.donor;
+    els.renderPreviewBtn.disabled = waitingDonorOnly;
+    els.playPauseBtn.disabled = waitingDonorOnly;
+    if (els.stickyPlayBtn) els.stickyPlayBtn.disabled = waitingDonorOnly;
+
+    const abEnabled = hasHost && Boolean(state.wetAudioBuffer || state.previewBlobUrl);
+    for (const btn of [
+      els.abDryBtn,
+      els.abWetBtn,
+      els.abNullBtn,
+      els.stickyAbDryBtn,
+      els.stickyAbWetBtn,
+      els.stickyAbNullBtn,
+    ]) {
+      if (btn) btn.disabled = !abEnabled;
+    }
+
+    if (els.playheadScrub) {
+      const canScrub = Boolean(getActiveDurationSec() > 0);
+      els.playheadScrub.disabled = !canScrub;
+    }
+
     els.exportStemsBtn.disabled = !readyToRender;
+    if (els.exportStemsZipBtn) els.exportStemsZipBtn.disabled = !readyToRender;
     els.bounceHostBtn.disabled = !readyToRender;
     els.bounceDonorBtn.disabled = !readyToRender;
     els.export16Btn.disabled = !readyToRender;
@@ -1899,6 +2533,15 @@
       : donorDepth > 0
       ? `Undo Donor (${donorDepth}/3)`
       : "Undo Bounce";
+
+    if (els.stickyBounceBadge) {
+      if (state.host?.lineage) {
+        els.stickyBounceBadge.hidden = false;
+        els.stickyBounceBadge.textContent = `Host: ${state.host.lineage}`;
+      } else {
+        els.stickyBounceBadge.hidden = true;
+      }
+    }
 
     if (els.hostUndoBounceBtn) {
       els.hostUndoBounceBtn.hidden = hostDepth === 0;
@@ -1917,6 +2560,7 @@
     if (els.donorReanalyzeFullBtn) {
       els.donorReanalyzeFullBtn.hidden = !(state.donor?.was_trimmed && (state.cachedFiles.donor || state.donor?.path));
     }
+    updateHistoryButtons();
   }
 
   function updateSlotUi(slot, data) {
@@ -1934,16 +2578,22 @@
         : "Optional in Single mode; required for Chimera Layer Blend.";
       if (slot === "host") {
         stopPlayback();
+        if (state.previewBlobUrl && state.previewBlobUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(state.previewBlobUrl);
+        }
+        state.previewBlobUrl = null;
         state.dryPlayUrl = null;
         state.dryBufferUrl = null;
         state.dryBufferPromise = null;
         state.dryAudioBuffer = null;
         state.wetAudioBuffer = null;
         state.sculptedHistogram = [];
+        state.sculptedLayerHistograms = null;
         state.sculptedRatios = null;
         state.sculptedProfile = null;
         state.waveformEnvelope = [];
         state.outputTelemetry = null;
+        state.gainStripStale = false;
       } else {
         state.donorAudioBuffer = null;
         if (els.donorTelemetrySummary) els.donorTelemetrySummary.hidden = true;
@@ -1951,6 +2601,7 @@
       updateActionButtonsState();
       updateGainStagingStrip();
       updateAuditioningDryIndicator(false);
+      updatePlayheadUi();
       drawHistogram();
       return;
     }
@@ -1988,30 +2639,38 @@
     if (slot === "host") {
       const needs32f = typeof data.peak_dbfs === "number" && data.peak_dbfs > 0;
       const stamp = Date.now();
-      // Keep dryPlayUrl strictly Pcm16 for fallback <audio>; dryBufferUrl may use 32f for WebAudio decode.
+      if (state.previewBlobUrl && state.previewBlobUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(state.previewBlobUrl);
+      }
+      state.previewBlobUrl = null;
+      state.wetAudioBuffer = null;
       state.dryPlayUrl = `/api/original?slot=host&t=${stamp}`;
       state.dryBufferUrl = `/api/original?slot=host${needs32f ? "&bit_depth=32" : ""}&t=${stamp}`;
       state.dryAudioBuffer = null;
       state.sculptedHistogram = [];
+      state.sculptedLayerHistograms = data.layer_histograms || null;
       state.sculptedRatios = null;
       state.sculptedProfile = null;
       state.waveformEnvelope = [];
       state.outputTelemetry = null;
+      state.gainStripStale = false;
       state.dryBufferPromise = fetchDryAudioBuffer(state.dryBufferUrl);
-      if (state.abMode === "dry" && state.isPlaying) {
-        // Reload dry playback when Host changes (e.g. bounce -> host) while in Dry mode
-        Promise.resolve(state.dryBufferPromise).then(() => {
-          if (state.abMode === "dry" && state.dryAudioBuffer) {
+      Promise.resolve(state.dryBufferPromise).then((decoded) => {
+        if (decoded) {
+          drawHistogram();
+          updatePlayheadUi();
+          if (state.abMode === "dry" && state.isPlaying) {
             startWebAudioPlayback(0);
           }
-        });
-      }
+        }
+      });
       renderTelemetry(data);
     } else if (!state.host) {
       renderTelemetry(data);
     }
     updateGainStagingStrip();
     updateActionButtonsState();
+    updatePlayheadUi();
     drawHistogram();
   }
 
@@ -2034,8 +2693,25 @@
     return null;
   }
 
+  async function startInstantDemoStream(demoSlug, token) {
+    const ctx = ensureAudioContext();
+    if (!ctx) return;
+    try {
+      const res = await fetch(`/api/original?demo=${encodeURIComponent(demoSlug)}`);
+      if (!res.ok) return;
+      const bytes = await res.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(bytes.slice(0));
+      if (state.instantDemoToken !== token || state.wetAudioBuffer) return;
+      state.instantDemoBuffer = decoded;
+      await startWebAudioBufferOnly(decoded, 0);
+      setStatus("ok", "Playing instant demo while sculpting...");
+    } catch {
+      // If server doesn't expose ?demo= or decode fails, /api/analyze + /api/preview completes normally.
+    }
+  }
+
   async function analyzeFixture(slot, pathOverride = null, recMaxSec = null, opts = {}) {
-    const { skipAutoPreview = false, autoPlay = false } = opts;
+    const { skipAutoPreview = false, autoPlay = false, demoToken = null } = opts;
     clearError();
     const selectEl = slot === "host" ? els.hostFixture : els.donorFixture;
     const maxSecEl = slot === "host" ? els.hostMaxSec : els.donorMaxSec;
@@ -2080,7 +2756,9 @@
         (state.mode === "single" || state.donor) &&
         !(slot === "donor" && state.mode === "single");
       if (shouldRender || autoPlay) {
-        await renderPreview({ autoPlay });
+        const resumeFromInstant = Boolean(autoPlay && demoToken && state.instantDemoToken === demoToken && state.isPlaying);
+        const curOff = resumeFromInstant ? getPlayheadSec() : 0;
+        await renderPreview({ autoPlay, resumeOffsetOverride: resumeFromInstant ? curOff : null, demoToken });
       }
     } catch (err) {
       showError(`Analyze failed: ${err.message}`, () => analyzeFixture(slot, pathOverride, recMaxSec, opts));
@@ -2094,9 +2772,10 @@
     clearError();
     const parts = file.name.split(".");
     const ext = parts.length > 1 ? parts.pop().toLowerCase() : "";
-    // Allow extensionless audio files; backend sniffs/decodes bytes.
     if (ext && !ALLOWED_EXTS.has(ext)) {
-      showError(`Unsupported file type '.${ext}'. Supported: .wav, .m4a, .flac, .aif, .aiff, .mp3`);
+      showError(
+        `Unsupported file type '.${ext}'. Supported: .wav, .m4a, .flac, .aif, .aiff, .mp3, .caf, .aac, .ogg, .opus, .mp4`
+      );
       return;
     }
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -2185,6 +2864,10 @@
     }
   }
 
+  function hasAudioContextSupport() {
+    return Boolean(window.AudioContext || window.webkitAudioContext);
+  }
+
   function ensureAudioContext() {
     if (state.audioCtx) return state.audioCtx;
     const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
@@ -2218,6 +2901,15 @@
     }
   }
 
+  // Must be called synchronously on line 1 of click handlers before any await!
+  function unlockAudioContextSync() {
+    const ctx = ensureAudioContext();
+    if (ctx && ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+    return ctx;
+  }
+
   function updateAudioMonitorRouting() {
     if (!state.audioCtx || !state.sumGainNode || !state.masterGainNode) return;
     try {
@@ -2244,11 +2936,20 @@
       state.outputTelemetry?.peakDbfs ??
       0;
     const preCeilingPeak = prePeakDbfs > -299 ? Math.pow(10, prePeakDbfs / 20) : 0;
-    // Attenuate >0 dBFS 32f audio so WebAudio never clips OS DAC.
     const wetHeadroomGain = els.bypassCeiling.checked ? 1.0 / Math.max(1.0, preCeilingPeak) : 1.0;
     const dryPeakDbfs = state.host?.peak_dbfs ?? 0;
     const dryPeak = dryPeakDbfs > -299 ? Math.pow(10, dryPeakDbfs / 20) : 0;
     const dryHeadroomGain = 1.0 / Math.max(1.0, dryPeak);
+
+    if (state.abMode === "null") {
+      const sharedSafe = Math.min(wetHeadroomGain, dryHeadroomGain);
+      return {
+        wetGain: sharedSafe,
+        dryGain: -sharedSafe,
+        wetAbs: sharedSafe,
+        dryAbs: sharedSafe,
+      };
+    }
 
     let wetMatch = 1.0;
     let dryMatch = 1.0;
@@ -2264,29 +2965,57 @@
       }
     }
 
+    const wetGain = Math.min(1.0, wetHeadroomGain * wetMatch);
+    const dryGain = Math.min(1.0, dryHeadroomGain * dryMatch);
     return {
-      wetGain: Math.min(1.0, wetHeadroomGain * wetMatch),
-      dryGain: Math.min(1.0, dryHeadroomGain * dryMatch),
+      wetGain,
+      dryGain,
+      wetAbs: wetGain,
+      dryAbs: dryGain,
     };
+  }
+
+  function gainToDbStr(g) {
+    if (g <= 1e-6) return "-inf";
+    const db = cleanZero(20 * Math.log10(g), 0.05);
+    return `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
   }
 
   function applyPlaybackGainMatch() {
     const gains = computeAttenuatingGains();
-    const isDry = state.abMode === "dry";
+    if (els.monitorTrimReadout) {
+      if (state.abMode === "null") {
+        els.monitorTrimReadout.textContent = `Null (Wet − Dry · ${gainToDbStr(gains.wetAbs)})`;
+      } else {
+        els.monitorTrimReadout.textContent = `Dry ${gainToDbStr(gains.dryAbs)} · Wet ${gainToDbStr(gains.wetAbs)}`;
+      }
+    }
+
+    const mode = state.abMode;
     if (state.audioCtx && state.wetGainNode && state.dryGainNode) {
       const now = state.audioCtx.currentTime;
-      state.wetGainNode.gain.setTargetAtTime(isDry ? 0.0 : gains.wetGain, now, 0.008);
-      state.dryGainNode.gain.setTargetAtTime(isDry ? gains.dryGain : 0.0, now, 0.008);
+      if (mode === "null") {
+        state.wetGainNode.gain.setTargetAtTime(gains.wetGain, now, 0.008);
+        state.dryGainNode.gain.setTargetAtTime(gains.dryGain, now, 0.008);
+      } else if (mode === "dry") {
+        state.wetGainNode.gain.setTargetAtTime(0.0, now, 0.008);
+        state.dryGainNode.gain.setTargetAtTime(gains.dryGain, now, 0.008);
+      } else {
+        state.wetGainNode.gain.setTargetAtTime(gains.wetGain, now, 0.008);
+        state.dryGainNode.gain.setTargetAtTime(0.0, now, 0.008);
+      }
       state.masterGainNode.gain.setTargetAtTime(1.0, now, 0.008);
     } else if (!els.bypassCeiling.checked) {
-      // Fallback <audio> ONLY for Pcm16: never boost > 1.0, attenuate louder side only.
-      els.previewAudio.volume = Math.min(1.0, isDry ? gains.dryGain : gains.wetGain);
+      els.previewAudio.volume = Math.min(1.0, mode === "dry" ? gains.dryAbs : gains.wetAbs);
     }
   }
 
   function getActiveDurationSec() {
     if (state.playingRawSlot === "donor" && state.donorAudioBuffer) {
       return state.donorAudioBuffer.duration || 0;
+    }
+    if (state.playingRawSlot === "instant" && state.instantDemoBuffer) {
+      return state.instantDemoBuffer.duration || 0;
     }
     const buf = state.abMode === "dry"
       ? state.dryAudioBuffer || state.wetAudioBuffer
@@ -2306,6 +3035,18 @@
       return els.previewAudio.currentTime || 0;
     }
     return state.playbackOffsetSec || 0;
+  }
+
+  function updatePlayheadUi() {
+    const dur = getActiveDurationSec();
+    const pos = getPlayheadSec();
+    if (els.playheadReadout) {
+      els.playheadReadout.textContent = `${formatClock(pos)} / ${formatClock(dur)}`;
+    }
+    if (els.playheadScrub && !state.isScrubbingPlayhead) {
+      const frac = dur > 1e-6 ? Math.min(1, Math.max(0, pos / dur)) : 0;
+      els.playheadScrub.value = String(Math.round(frac * 1000));
+    }
   }
 
   function stopSourcesOnly() {
@@ -2354,6 +3095,7 @@
       state.playheadRaf = null;
     }
     syncPlayButtonLabels(false);
+    updatePlayheadUi();
     if (state.canvasView === "waveform") drawHistogram();
   }
 
@@ -2364,12 +3106,49 @@
         state.playheadRaf = null;
         return;
       }
+      updatePlayheadUi();
       if (state.canvasView === "waveform") {
         drawHistogram();
       }
       state.playheadRaf = requestAnimationFrame(tick);
     };
     state.playheadRaf = requestAnimationFrame(tick);
+  }
+
+  async function startWebAudioBufferOnly(buffer, offsetSec = 0) {
+    const ctx = ensureAudioContext();
+    if (!ctx || !buffer) return false;
+    if (ctx.state === "suspended") {
+      try {
+        await ctx.resume();
+      } catch {
+        return false;
+      }
+    }
+    stopSourcesOnly();
+    state.playingRawSlot = "instant";
+    const loop = els.loopToggle.checked;
+    const now = ctx.currentTime + 0.01;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = loop;
+    state.dryGainNode.gain.setValueAtTime(1.0, ctx.currentTime);
+    state.wetGainNode.gain.setValueAtTime(0.0, ctx.currentTime);
+    src.connect(state.dryGainNode);
+    const dur = Math.max(0.01, buffer.duration);
+    const startOff = loop ? offsetSec % dur : Math.min(offsetSec, Math.max(0, dur - 0.01));
+    src.start(now, startOff);
+    state.rawSource = src;
+    state.isPlaying = true;
+    state.playbackStartCtxTime = now;
+    state.playbackOffsetSec = startOff;
+    src.onended = () => {
+      if (!loop && state.rawSource === src) stopPlayback(true);
+    };
+    syncPlayButtonLabels(true);
+    updatePlayheadUi();
+    schedulePlayheadAnimation();
+    return true;
   }
 
   async function startWebAudioPlayback(offsetSec = 0, rawDonorBuffer = null) {
@@ -2412,6 +3191,7 @@
         }
       };
       syncPlayButtonLabels(true);
+      updatePlayheadUi();
       schedulePlayheadAnimation();
       return true;
     }
@@ -2427,30 +3207,35 @@
     const dryBuf = state.dryAudioBuffer;
     if (!wetBuf && !dryBuf) return false;
 
-    const refDur = Math.max(0.01, (state.abMode === "dry" ? dryBuf || wetBuf : wetBuf || dryBuf).duration);
+    const activeBuf = state.abMode === "dry" ? dryBuf || wetBuf : wetBuf || dryBuf;
+    const refDur = Math.max(0.01, activeBuf.duration);
     const startOff = loop ? offsetSec % refDur : Math.min(offsetSec, Math.max(0, refDur - 0.01));
+    const stretchMismatch = Boolean(wetBuf && dryBuf && Math.abs(wetBuf.duration - dryBuf.duration) > 0.02);
+
     applyPlaybackGainMatch();
 
-    if (wetBuf) {
+    if (wetBuf && (!stretchMismatch || state.abMode !== "dry")) {
       const ws = ctx.createBufferSource();
       ws.buffer = wetBuf;
       ws.loop = loop;
       ws.connect(state.wetGainNode);
-      ws.start(now, Math.min(startOff, Math.max(0, wetBuf.duration - 0.005)));
+      const wOff = stretchMismatch && state.abMode === "dry" ? (startOff / refDur) * wetBuf.duration : startOff;
+      ws.start(now, Math.min(wOff, Math.max(0, wetBuf.duration - 0.005)));
       state.wetSource = ws;
       ws.onended = () => {
-        if (!loop && state.abMode === "wet" && state.wetSource === ws) {
+        if (!loop && state.abMode !== "dry" && state.wetSource === ws) {
           stopPlayback(true);
         }
       };
     }
 
-    if (dryBuf) {
+    if (dryBuf && (!stretchMismatch || state.abMode === "dry")) {
       const ds = ctx.createBufferSource();
       ds.buffer = dryBuf;
       ds.loop = loop;
       ds.connect(state.dryGainNode);
-      ds.start(now, Math.min(startOff, Math.max(0, dryBuf.duration - 0.005)));
+      const dOff = stretchMismatch && state.abMode !== "dry" ? (startOff / refDur) * dryBuf.duration : startOff;
+      ds.start(now, Math.min(dOff, Math.max(0, dryBuf.duration - 0.005)));
       state.drySource = ds;
       ds.onended = () => {
         if (!loop && state.abMode === "dry" && state.drySource === ds) {
@@ -2463,12 +3248,12 @@
     state.playbackStartCtxTime = now;
     state.playbackOffsetSec = startOff;
     syncPlayButtonLabels(true);
+    updatePlayheadUi();
     schedulePlayheadAnimation();
     return true;
   }
 
   function syncFallbackAudioElement(url) {
-    // CRITICAL: Never feed a 32-bit Float WAV blob URL to <audio> (Safari/WebKit rejects/distorts Float32).
     if (!url || els.bypassCeiling.checked || url.includes("bit_depth=32")) {
       els.previewAudio.removeAttribute("src");
       els.previewAudio.load();
@@ -2479,18 +3264,54 @@
   }
 
   function setAbMode(nextMode) {
-    state.abMode = nextMode === "dry" ? "dry" : "wet";
+    const prevMode = state.abMode;
+    state.abMode = nextMode === "dry" ? "dry" : nextMode === "null" ? "null" : "wet";
     const isDry = state.abMode === "dry";
-    const label = isDry ? "Dry (Original)" : "Wet (Sculpted)";
-    els.abToggleBtn.setAttribute("aria-pressed", String(isDry));
-    els.abToggleBtn.textContent = label;
-    if (els.stickyAbBtn) {
-      els.stickyAbBtn.setAttribute("aria-pressed", String(isDry));
-      els.stickyAbBtn.textContent = label;
-    }
+    const isWet = state.abMode === "wet";
+    const isNull = state.abMode === "null";
+
+    const syncGroup = (dryBtn, wetBtn, nullBtn) => {
+      if (dryBtn) {
+        dryBtn.classList.toggle("active", isDry);
+        dryBtn.setAttribute("aria-pressed", String(isDry));
+      }
+      if (wetBtn) {
+        wetBtn.classList.toggle("active", isWet);
+        wetBtn.setAttribute("aria-pressed", String(isWet));
+      }
+      if (nullBtn) {
+        nullBtn.classList.toggle("active", isNull);
+        nullBtn.setAttribute("aria-pressed", String(isNull));
+      }
+    };
+    syncGroup(els.abDryBtn, els.abWetBtn, els.abNullBtn);
+    syncGroup(els.stickyAbDryBtn, els.stickyAbWetBtn, els.stickyAbNullBtn);
     updateAuditioningDryIndicator(false);
 
+    if (isNull) {
+      const tsRow = document.querySelector('.slider-row[data-param="time_stretch"]');
+      const tsVal = tsRow ? getSliderModelValue(tsRow) : 1;
+      if (Math.abs(tsVal - 1.0) > 0.01) {
+        setStatus("ok", "Null audition (note: exact sample cancellation requires 1.00x Time Stretch)");
+      }
+    }
+
     if (state.audioCtx && (state.wetAudioBuffer || state.dryAudioBuffer)) {
+      const wetBuf = state.wetAudioBuffer;
+      const dryBuf = state.dryAudioBuffer;
+      const stretchMismatch = Boolean(wetBuf && dryBuf && Math.abs(wetBuf.duration - dryBuf.duration) > 0.02);
+      if (stretchMismatch && prevMode !== state.abMode) {
+        const prevDur = Math.max(1e-6, prevMode === "dry" ? dryBuf.duration : wetBuf.duration);
+        const nextDur = Math.max(1e-6, isDry ? dryBuf.duration : wetBuf.duration);
+        const frac = Math.min(1, Math.max(0, getPlayheadSec() / prevDur));
+        const mappedOff = frac * nextDur;
+        state.playbackOffsetSec = mappedOff;
+        if (state.isPlaying || state.playingRawSlot === "donor") {
+          startWebAudioPlayback(mappedOff);
+          return;
+        }
+        updatePlayheadUi();
+      }
       applyPlaybackGainMatch();
       if (state.playingRawSlot === "donor" && state.host) {
         startWebAudioPlayback(0);
@@ -2498,17 +3319,22 @@
       return;
     }
 
-    // Fallback Pcm16 <audio> path if WebAudio is unavailable (strictly never pass 32f URL)
+    if (isNull) {
+      showError("Null audition requires WebAudio (AudioContext) support in this browser.");
+      return;
+    }
+
     const targetUrl = isDry ? state.dryPlayUrl : state.previewBlobUrl;
     if (targetUrl && !els.bypassCeiling.checked && !targetUrl.includes("bit_depth=32") && !targetUrl.startsWith("webaudio:")) {
       const wasPlaying = !els.previewAudio.paused;
-      const prevTime = els.previewAudio.currentTime || 0;
+      const prevDur = Math.max(1e-6, Number.isFinite(els.previewAudio.duration) ? els.previewAudio.duration : 1);
+      const frac = Math.min(1, Math.max(0, (els.previewAudio.currentTime || 0) / prevDur));
       els.previewAudio.src = targetUrl;
       els.previewAudio.addEventListener(
         "loadedmetadata",
         () => {
           if (Number.isFinite(els.previewAudio.duration) && els.previewAudio.duration > 0) {
-            els.previewAudio.currentTime = Math.min(prevTime, Math.max(0, els.previewAudio.duration - 0.02));
+            els.previewAudio.currentTime = Math.min(frac * els.previewAudio.duration, Math.max(0, els.previewAudio.duration - 0.02));
           }
           applyPlaybackGainMatch();
           if (wasPlaying) els.previewAudio.play().catch((err) => showError(`Playback failed: ${err.message}`));
@@ -2530,8 +3356,26 @@
     }, 180);
   }
 
+  async function fetchLayerHistogramsTelemetry(payload) {
+    try {
+      const res = await fetch("/api/preview?telemetry=json", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json.layer_histograms) {
+        state.sculptedLayerHistograms = json.layer_histograms;
+        drawHistogram();
+      }
+    } catch {
+      // Optional telemetry fallback.
+    }
+  }
+
   async function renderPreview(opts = {}) {
-    const { autoPlay = false } = opts;
+    const { autoPlay = false, resumeOffsetOverride = null, demoToken = null } = opts;
     if (!state.host) {
       showError("Load Host audio first", null, { offerDemo: true });
       return;
@@ -2561,26 +3405,31 @@
     updateGainStagingStrip(true);
     setStatus("busy", "Rendering preview...");
 
+    let outcome = "ok";
     try {
       const bitDepth = els.bypassCeiling.checked ? 32 : 16;
+      const payload = collectPayload({ bit_depth: bitDepth });
       const res = await fetch("/api/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(collectPayload({ bit_depth: bitDepth })),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
 
       if (res.status === 499) {
+        outcome = "cancelled";
         if (reqId === state.activePreviewReqId) {
           state.previewAbort = null;
           clearInterval(state.renderElapsedTimer);
           els.renderPreviewBtn.classList.remove("is-busy-btn");
+          els.renderMs.textContent = "Render: Cancelled";
           updateGainStagingStrip(false);
           setStatus("ok", "Preview cancelled");
         }
         return;
       }
       if (!res.ok) {
+        outcome = "error";
         const errJson = await res.json().catch(() => ({}));
         const retry = res.status >= 500 ? () => renderPreview(opts) : null;
         throw Object.assign(new Error(errJson.error || `HTTP ${res.status}`), { retry });
@@ -2595,12 +3444,25 @@
       const crestDb = crestHeader !== null ? Number(crestHeader) : null;
       const channelPeaksRaw = res.headers.get("X-Output-Channel-Peaks") || "";
       const channelPeaks = channelPeaksRaw ? channelPeaksRaw.split(",").map((s) => s.trim()) : null;
+      const channelRmsRaw = res.headers.get("X-Output-Channel-Rms") || "";
+      const channelRms = channelRmsRaw ? channelRmsRaw.split(",").map((s) => s.trim()) : null;
       const ceilingSamples = Number(res.headers.get("X-Ceiling-Samples") || "0");
       const limitedSamples = Number(res.headers.get("X-Limited-Samples") || String(ceilingSamples));
       const over0dbfsSamples = Number(res.headers.get("X-Over-0dbfs-Samples") || "0");
 
       const histRaw = res.headers.get("X-Sculpted-Histogram") || "";
       state.sculptedHistogram = histRaw ? histRaw.split(",").map((s) => Number(s) || 0) : [];
+
+      const layerHistRaw = res.headers.get("X-Layer-Histograms");
+      if (layerHistRaw) {
+        try {
+          state.sculptedLayerHistograms = JSON.parse(layerHistRaw);
+        } catch {
+          // Ignore malformed optional header.
+        }
+      } else if (state.canvasView === "layers") {
+        fetchLayerHistogramsTelemetry(payload);
+      }
 
       const ratiosRaw = res.headers.get("X-Sculpted-Ratios") || "";
       state.sculptedRatios = ratiosRaw ? ratiosRaw.split(",").map((s) => Number(s) || 0) : null;
@@ -2615,6 +3477,7 @@
               driftVolatility: parts[2],
               subBassRatio: parts[3],
               transientDensityHz: parts[4],
+              subLrCorr: parts.length >= 6 ? parts[5] : null,
             }
           : null;
       } else {
@@ -2623,9 +3486,14 @@
 
       const wfRaw = res.headers.get("X-Waveform-Envelope") || "";
       state.waveformEnvelope = wfRaw
-        ? wfRaw.split(",").map((pair) => {
-            const [a, b] = pair.split(":");
-            return { inPeak: Number(a) || 0, outPeak: Number(b) || 0 };
+        ? wfRaw.split(",").map((tuple) => {
+            const [a, b, c, d] = tuple.split(":");
+            return {
+              inPeak: Number(a) || 0,
+              outPeak: Number(b) || 0,
+              inRms: c !== undefined ? Number(c) || 0 : undefined,
+              outRms: d !== undefined ? Number(d) || 0 : undefined,
+            };
           })
         : [];
 
@@ -2636,13 +3504,15 @@
         preCeilingPeakDbfs,
         crestDb,
         channelPeaks,
+        channelRms,
         ceilingSamples,
         limitedSamples,
         over0dbfsSamples,
       };
+      state.gainStripStale = false;
 
       const wavBytes = await res.arrayBuffer();
-      if (state.previewBlobUrl) {
+      if (state.previewBlobUrl && state.previewBlobUrl.startsWith("blob:")) {
         URL.revokeObjectURL(state.previewBlobUrl);
       }
       if (bitDepth === 16) {
@@ -2659,11 +3529,18 @@
       }
 
       const wasPlaying = state.isPlaying || !els.previewAudio.paused;
-      const resumeOffset = getPlayheadSec();
+      const isMatchingInstant = Boolean(demoToken && state.instantDemoToken === demoToken);
+      const resumeOffset = resumeOffsetOverride !== null ? resumeOffsetOverride : getPlayheadSec();
 
-      if (autoPlay || wasPlaying) {
+      if (autoPlay || wasPlaying || isMatchingInstant) {
         if (ctx) {
-          await startWebAudioPlayback(autoPlay ? 0 : resumeOffset);
+          const targetOff =
+            resumeOffsetOverride !== null
+              ? resumeOffsetOverride
+              : autoPlay && !wasPlaying
+              ? 0
+              : resumeOffset;
+          await startWebAudioPlayback(targetOff);
         } else if (bitDepth === 16 && els.previewAudio.src) {
           els.previewAudio.currentTime = autoPlay ? 0 : Math.min(resumeOffset, durSec);
           els.previewAudio.play().catch((err) => showError(`Playback failed: ${err.message}`));
@@ -2676,10 +3553,19 @@
       renderTelemetry(state.host);
       updateGainStagingStrip(false);
       updateActionButtonsState();
+      updatePlayheadUi();
       drawHistogram();
       setStatus("ok", "Preview ready");
     } catch (err) {
-      if (err.name === "AbortError") return;
+      if (err.name === "AbortError") {
+        outcome = "cancelled";
+        if (reqId === state.activePreviewReqId) {
+          els.renderMs.textContent = "Render: Cancelled";
+        }
+        return;
+      }
+      outcome = "error";
+      els.renderMs.textContent = "Render: Error";
       updateGainStagingStrip(false);
       showError(`Preview failed: ${err.message}`, err.retry || null);
     } finally {
@@ -2688,6 +3574,9 @@
         clearInterval(state.renderElapsedTimer);
         els.renderPreviewBtn.classList.remove("is-busy-btn");
         if (els.cancelPreviewBtn) els.cancelPreviewBtn.hidden = true;
+        if (outcome === "cancelled" && els.renderMs.textContent.startsWith("Rendering")) {
+          els.renderMs.textContent = "Render: Cancelled";
+        }
       }
     }
   }
@@ -2702,13 +3591,46 @@
     a.remove();
   }
 
-  async function exportWav(bitDepth) {
+  function appendCopyDiskPathButton(container, diskPath) {
+    if (!diskPath) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-ghost btn-compact";
+    btn.textContent = "Copy Disk Path";
+    btn.title = diskPath;
+    btn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(diskPath);
+        setStatus("ok", `Copied disk path: ${diskPath}`);
+      } catch {
+        setStatus("ok", diskPath);
+      }
+    });
+    container.appendChild(btn);
+  }
+
+  async function exportWav(bitDepth, bypassGuard = false) {
     if (!state.host) {
       showError("Load Host audio first", null, { offerDemo: true });
       return;
     }
     if (state.mode === "chimera" && !state.donor) {
       showError("Load Donor audio for Chimera mode");
+      return;
+    }
+
+    const overCount = state.outputTelemetry?.over0dbfsSamples || 0;
+    const peakDb = state.outputTelemetry?.peakDbfs ?? -300;
+    if (
+      !bypassGuard &&
+      (bitDepth === 16 || bitDepth === 24) &&
+      els.bypassCeiling.checked &&
+      (overCount > 0 || peakDb > 0) &&
+      els.clipWarnDialog
+    ) {
+      state.pendingClipExportDepth = bitDepth;
+      els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} samples over 0 dBFS). Exporting ${bitDepth}-bit integer PCM will hard-clip those peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
+      els.clipWarnDialog.showModal();
       return;
     }
 
@@ -2732,7 +3654,7 @@
       });
       const json = await res.json();
       if (!res.ok) {
-        const retry = res.status >= 500 ? () => exportWav(bitDepth) : null;
+        const retry = res.status >= 500 ? () => exportWav(bitDepth, true) : null;
         showError(`Export failed: ${json.error || `HTTP ${res.status}`}`, retry);
         return;
       }
@@ -2744,10 +3666,13 @@
       els.exportStatus.innerHTML = "";
       const summary = document.createElement("span");
       const rmsTxt = typeof json.rms_dbfs === "number" ? `, ${json.rms_dbfs.toFixed(1)} dBFS RMS` : "";
+      const clipTxt = typeof json.clipped_samples === "number" && json.clipped_samples > 0
+        ? `, ${json.clipped_samples} clipped`
+        : "";
       const ceilTxt = typeof json.limited_samples === "number" && json.limited_samples > 0
         ? `, ${json.limited_samples} limited`
         : "";
-      summary.textContent = `Exported (${json.bit_depth}-bit, ${(json.bytes / 1024).toFixed(1)} KB, ${json.duration_sec.toFixed(2)}s, ${json.peak_dbfs.toFixed(1)} dBFS peak${rmsTxt}${ceilTxt}):`;
+      summary.textContent = `Exported (${json.bit_depth}-bit, ${(json.bytes / 1024).toFixed(1)} KB, ${json.duration_sec.toFixed(2)}s, ${json.peak_dbfs.toFixed(1)} dBFS peak${rmsTxt}${clipTxt}${ceilTxt}):`;
       els.exportStatus.appendChild(summary);
 
       if (json.download_url) {
@@ -2764,11 +3689,12 @@
         jsonLink.textContent = "Patch JSON";
         els.exportStatus.appendChild(jsonLink);
       }
+      appendCopyDiskPathButton(els.exportStatus, json.exported_path);
 
       setStatus("ok", `Exported ${json.filename}`);
       loadFixtures().catch(() => {});
     } catch (err) {
-      showError(`Export failed: ${err.message}`, () => exportWav(bitDepth));
+      showError(`Export failed: ${err.message}`, () => exportWav(bitDepth, true));
     } finally {
       btns.forEach((b) => b.classList.remove("is-busy-btn"));
       updateActionButtonsState();
@@ -2801,7 +3727,6 @@
       }
 
       const stems = json.stems || [];
-      // Render clickable per-stem links directly in #export-status (avoids popup blockers from staggered timers).
       els.exportStatus.innerHTML = "";
       const lbl = document.createElement("span");
       lbl.textContent = `Exported 3 stems (${depth === 32 ? "32-bit Float" : `${depth}-bit`}) — click to download:`;
@@ -2814,6 +3739,11 @@
         link.textContent = `${stem.layer.toUpperCase()} (${(stem.bytes / 1024).toFixed(0)} KB${pk})`;
         els.exportStatus.appendChild(link);
       }
+      if (stems[0]?.exported_path) {
+        const sepIdx = Math.max(stems[0].exported_path.lastIndexOf("/"), stems[0].exported_path.lastIndexOf("\\"));
+        const dirPath = sepIdx > 0 ? stems[0].exported_path.slice(0, sepIdx) : stems[0].exported_path;
+        appendCopyDiskPathButton(els.exportStatus, dirPath);
+      }
       setStatus("ok", "Exported 3 stems (links ready below)");
       loadFixtures().catch(() => {});
     } catch (err) {
@@ -2824,14 +3754,70 @@
     }
   }
 
+  async function exportThreeStemsZip() {
+    if (!state.host) return;
+    clearError();
+    const depth = Number(els.stemBitDepth?.value) || (els.bypassCeiling.checked ? 32 : 24);
+    els.exportStemsZipBtn.disabled = true;
+    els.exportStemsZipBtn.classList.add("is-busy-btn");
+    setStatus("busy", `Bundling 3 ${depth}-bit stems into .zip...`);
+    els.exportStatus.textContent = "";
+    try {
+      const payload = collectPayload({
+        bit_depth: depth,
+        base_name: els.exportFilename.value.trim(),
+      });
+      const res = await fetch("/api/export-stems-zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        const retry = res.status >= 500 ? exportThreeStemsZip : null;
+        showError(`Stems ZIP export failed: ${json.error || `HTTP ${res.status}`}`, retry);
+        return;
+      }
+
+      if (json.download_url) {
+        triggerBrowserDownload(json.download_url, json.filename);
+      }
+      els.exportStatus.innerHTML = "";
+      const summary = document.createElement("span");
+      summary.textContent = `Exported 3-stem ZIP (${(json.bytes / 1024).toFixed(1)} KB):`;
+      els.exportStatus.appendChild(summary);
+      if (json.download_url) {
+        const zipLink = document.createElement("a");
+        zipLink.href = json.download_url;
+        zipLink.download = json.filename;
+        zipLink.textContent = json.filename;
+        els.exportStatus.appendChild(zipLink);
+      }
+      appendCopyDiskPathButton(els.exportStatus, json.exported_path || json.zip_path);
+      setStatus("ok", `Exported ${json.filename}`);
+    } catch (err) {
+      showError(`Stems ZIP export failed: ${err.message}`, exportThreeStemsZip);
+    } finally {
+      els.exportStemsZipBtn.classList.remove("is-busy-btn");
+      updateActionButtonsState();
+    }
+  }
+
   async function bounceToSlot(targetSlot) {
     if (!state.host) return;
     if (state.mode === "chimera" && !state.donor) return;
     clearError();
+    const bounceBtns = [els.bounceHostBtn, els.bounceDonorBtn];
+    bounceBtns.forEach((b) => {
+      b.disabled = true;
+      b.classList.add("is-busy-btn");
+    });
     setStatus("busy", `Bouncing into ${targetSlot}...`);
     try {
-      const baseLabel = state.activePresetSlug || state.activeRecipeSlug || (state.mode === "chimera" ? "Chimera" : "Sculpt");
+      const wasChimera = state.mode === "chimera";
+      const baseLabel = state.activePresetSlug || state.activeRecipeSlug || (wasChimera ? "Chimera" : "Sculpt");
       const label = `${baseLabel}`;
+      const preBounceSnap = JSON.stringify(collectRawState());
       const payload = collectPayload({ target_slot: targetSlot, label });
       const res = await fetch("/api/bounce", {
         method: "POST",
@@ -2846,13 +3832,22 @@
       }
 
       state.cachedFiles[targetSlot] = null;
-      if (targetSlot === "donor" && state.mode !== "chimera") {
+      if (targetSlot === "donor" && !wasChimera) {
         setMode("chimera");
       }
       updateSlotUi(targetSlot, json);
-      // Only reset sliders when bouncing to Host (or in Chimera mode), preserving Host sliders if bouncing to Donor from Single mode.
-      if (els.resetAfterBounce.checked && (targetSlot === "host" || state.mode === "chimera")) {
-        pushUndoSnapshot();
+
+      const shouldReset = els.resetAfterBounce.checked && (targetSlot === "host" || wasChimera);
+      state.bounceUndoHistory[targetSlot].push({
+        didReset: shouldReset,
+        prevSnap: preBounceSnap,
+      });
+      if (state.bounceUndoHistory[targetSlot].length > 3) {
+        state.bounceUndoHistory[targetSlot].shift();
+      }
+
+      if (shouldReset) {
+        pushUndoSnapshot(preBounceSnap);
         resetAllParameters(false, { keepExtreme: true, keepMask: false });
       }
       setStatus("ok", `Bounced to ${targetSlot.toUpperCase()}`);
@@ -2861,6 +3856,9 @@
       }
     } catch (err) {
       showError(`Bounce failed: ${err.message}`, () => bounceToSlot(targetSlot));
+    } finally {
+      bounceBtns.forEach((b) => b.classList.remove("is-busy-btn"));
+      updateActionButtonsState();
     }
   }
 
@@ -2881,6 +3879,10 @@
         return;
       }
       updateSlotUi(slot, json);
+      const bounceRec = state.bounceUndoHistory[slot]?.pop();
+      if (bounceRec?.didReset && bounceRec.prevSnap) {
+        restoreFullSnapshotObj(JSON.parse(bounceRec.prevSnap));
+      }
       setStatus("ok", `Restored previous ${slot.toUpperCase()}`);
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
         await renderPreview();
@@ -2901,12 +3903,15 @@
       if (chamber === "psycho" && grp !== "psycho") continue;
       if (chamber === "chimera" && grp !== "chimera") continue;
       if (chamber === "output" && grp !== "output") continue;
-      const input = row.querySelector('input[type="range"]');
-      if (!input) continue;
-      input.value = row.dataset.default || "0";
-      if (chamber === "macros" && def.macros && typeof def.macros[param] === "number") {
-        input.value = String(def.macros[param]);
+      if (chamber === "macros" && param === "pitch_shift_erb") {
+        state.pitchHasBoth = false;
+        state.pitchSecondaryVal = 0;
       }
+      let targetVal = Number(row.dataset.default || "0");
+      if (chamber === "macros" && def.macros && typeof def.macros[param] === "number") {
+        targetVal = def.macros[param];
+      }
+      setSliderModelValue(row, targetVal, false);
     }
     if (chamber === "chimera") els.chimeraAlignment.value = "loop";
     if (chamber === "nonlinear" && els.preserveTransientCrest) els.preserveTransientCrest.checked = false;
@@ -2923,6 +3928,7 @@
     }
     updateAllSliderDisplays();
     refreshPresetModifiedBadges();
+    markGainStripStale();
     drawHistogram();
     scheduleAutoPreview();
     saveLocalState();
@@ -2934,12 +3940,14 @@
     const prevExtreme = state.extremePhysics;
     state.activePresetSlug = null;
     state.activeRecipeSlug = null;
+    state.pitchHasBoth = false;
+    state.pitchSecondaryVal = 0;
     if (state.defaults) {
       applySculptParams(state.defaults, { stickyExtreme: keepExtreme });
     }
     if (keepExtreme && prevExtreme) setExtremePhysics(true);
     resetChimeraDefaults();
-    applyAllBypassUi({ macros: false, nonlinear: false, psycho: false, chimera: false });
+    applyAllBypassUi({ macros: false, nonlinear: false, psycho: false, chimera: false, output: false });
     if (!keepMask) {
       state.solo = { tonal: false, transients: false, dust: false };
       state.mute = { tonal: false, transients: false, dust: false };
@@ -2950,6 +3958,7 @@
       pushUndoSnapshot(before);
     }
     refreshPresetModifiedBadges();
+    markGainStripStale();
     drawHistogram();
     if (recordUndo) scheduleAutoPreview();
     saveLocalState();
@@ -2967,12 +3976,15 @@
   }
 
   function mutateParameters(chamberScope = null) {
-    const seed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+    const rawSeed = els.mutateSeedInput?.value.trim() || "";
+    const parsedSeed = rawSeed !== "" && /^\d+$/.test(rawSeed) ? Number(rawSeed) >>> 0 : null;
+    const seed = parsedSeed !== null ? parsedSeed : (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
     const rng = seededRandom(seed);
     state.lastMutateSeed = seed;
-    if (els.mutateSeedReadout) {
-      els.mutateSeedReadout.textContent = `Seed: ${seed}`;
+    if (els.mutateSeedInput) {
+      els.mutateSeedInput.value = String(seed);
     }
+    const intensity = Math.max(0.01, Math.min(1, Number(els.mutateIntensity?.value) || 0.1));
 
     const before = JSON.stringify(collectRawState());
     for (const row of sliderRows()) {
@@ -2984,13 +3996,11 @@
       if (state.locks[param]) continue;
       const input = row.querySelector('input[type="range"]');
       if (!input || input.disabled) continue;
-      const min = Number(input.min);
-      const max = Number(input.max);
-      const step = Number(input.step) || 0.01;
-      const cur = Number(input.value);
-      const jitter = (rng() * 2 - 1) * 0.1 * (max - min);
+      const { min, max, step } = getModelBounds(row);
+      const cur = getSliderModelValue(row);
+      const jitter = (rng() * 2 - 1) * intensity * (max - min);
       const next = Math.min(max, Math.max(min, Math.round((cur + jitter) / step) * step));
-      input.value = String(Number(next.toFixed(4)));
+      setSliderModelValue(row, next, false);
     }
     const after = JSON.stringify(collectRawState());
     if (before !== after) {
@@ -2998,10 +4008,11 @@
     }
     updateAllSliderDisplays();
     refreshPresetModifiedBadges();
+    markGainStripStale();
     drawHistogram();
     scheduleAutoPreview();
     saveLocalState();
-    setStatus("ok", `Mutated ±10% (seed ${seed}) · Cmd/Ctrl+Z to undo`);
+    setStatus("ok", `Mutated ±${Math.round(intensity * 100)}% (seed ${seed}) · Cmd/Ctrl+Z to undo`);
   }
 
   function handleSnapshot(slotKey, btn) {
@@ -3016,6 +4027,7 @@
     pushUndoSnapshot();
     const parsed = JSON.parse(existing);
     restoreFullSnapshotObj(parsed);
+    markGainStripStale();
     scheduleAutoPreview();
     saveLocalState();
     setStatus("ok", `Recalled Snapshot ${slotKey}`);
@@ -3035,8 +4047,8 @@
     const n = p.nonlinear;
     const y = p.psycho;
 
-    const hostPath = state.host?.cli_path || state.host?.path || "demo:corner1_percussive";
-    const donorPath = state.donor?.cli_path || state.donor?.path || "demo:corner2_polyphonic";
+    const hostPath = state.host?.cli_path || "<path/to/host.wav>";
+    const donorPath = state.donor?.cli_path || "<path/to/donor.wav>";
     const parts = ["sacredwaves"];
     if (state.mode === "chimera") {
       parts.push("chimera", shellQuote(hostPath), shellQuote(donorPath));
@@ -3058,7 +4070,12 @@
       : "out.wav";
     parts.push("-o", shellQuote(outName));
 
-    if (Math.abs(m.pitch_shift_erb) > 1e-4) parts.push("--pitch-erb", String(Number(m.pitch_shift_erb.toFixed(6))));
+    if (Math.abs(m.pitch_shift_semitones || 0) > 1e-4) {
+      parts.push("--pitch-semitones", String(Number(m.pitch_shift_semitones.toFixed(6))));
+    }
+    if (Math.abs(m.pitch_shift_erb || 0) > 1e-4) {
+      parts.push("--pitch-erb", String(Number(m.pitch_shift_erb.toFixed(6))));
+    }
     if (Math.abs(m.dispersion_stretch - 1) > 1e-4) parts.push("--dispersion", String(Number(m.dispersion_stretch.toFixed(6))));
     if (Math.abs(m.time_stretch - 1) > 1e-4) parts.push("--time-stretch", String(Number(m.time_stretch.toFixed(6))));
     if (Math.abs(m.tone_body_tilt) > 1e-4) parts.push("--tone-tilt", String(Number(m.tone_body_tilt.toFixed(6))));
@@ -3068,7 +4085,10 @@
 
     const subStr = Math.max(m.sub_lock ?? 0, y.sub_clean_strength ?? 0);
     if (subStr > 1e-4) {
-      parts.push("--sub-clean", String(Number(subStr.toFixed(6))), "--sub-clean-cutoff", String(Number(y.sub_clean_cutoff_hz.toFixed(3))));
+      parts.push("--sub-clean", String(Number(subStr.toFixed(6))));
+    }
+    if (subStr > 1e-4 || y.sub_mono_fold) {
+      parts.push("--sub-clean-cutoff", String(Number(y.sub_clean_cutoff_hz.toFixed(3))));
     }
     if (y.sub_mono_fold) parts.push("--sub-mono");
     if (Math.abs(y.dissonance_gravity) > 1e-4) parts.push("--dissonance", String(Number(y.dissonance_gravity.toFixed(6))));
@@ -3083,7 +4103,7 @@
     if (Math.abs(n.dust_nonlinear - 1) > 1e-4) parts.push("--dust-nl", String(Number(n.dust_nonlinear.toFixed(6))));
     if (n.duck_dust > 1e-4) parts.push("--duck-dust", String(Number(n.duck_dust.toFixed(6))));
     if (Math.abs((n.duck_release_ms ?? 120) - 120) > 0.1) parts.push("--duck-release-ms", String(Number(n.duck_release_ms.toFixed(2))));
-    if (n.preserve_transient_crest) parts.push("--preserve-transient-crest");
+    if (n.preserve_transient_crest) parts.push("--bypass-hits-squeeze");
 
     if (y.roughness_boost > 1e-4) parts.push("--roughness", String(Number(y.roughness_boost.toFixed(6))));
     if (y.missing_fundamental > 1e-4) parts.push("--missing-fund", String(Number(y.missing_fundamental.toFixed(6))));
@@ -3098,12 +4118,13 @@
     if (state.mute.transients) parts.push("--mute", "hits");
     if (state.mute.dust) parts.push("--mute", "dust");
 
-    const fftSize = Number(els.hostFftSize?.value) || 2048;
+    const fftSize = state.host?.fft_size || Number(els.hostFftSize?.value) || 2048;
     if (fftSize === 4096) parts.push("--fft-size", "4096");
     if (state.host?.was_trimmed) {
       parts.push("--max-seconds", String(Number(state.host.duration_sec.toFixed(3))));
     }
-    if (p.bypass_ceiling) parts.push("--bit-depth", "32f");
+    const chosenDepth = p.bypass_ceiling ? "32f" : (els.stemBitDepth?.value === "32" ? "32f" : els.stemBitDepth?.value || "24");
+    parts.push("--bit-depth", chosenDepth);
 
     return parts.join(" ");
   }
@@ -3155,6 +4176,17 @@
     }
   }
 
+  function applyLayerMaskFromPatch(mask) {
+    if (!mask || typeof mask !== "object") return;
+    state.solo = { tonal: false, transients: false, dust: false };
+    state.mute = {
+      tonal: mask.tonal === false,
+      transients: mask.transients === false,
+      dust: mask.dust === false,
+    };
+    updateSoloMuteUi();
+  }
+
   async function importJsonPatchFile(file) {
     if (!file) return;
     clearError();
@@ -3189,20 +4221,13 @@
       if (parsed.bypassed && typeof parsed.bypassed === "object") {
         applyAllBypassUi(parsed.bypassed);
       }
-      if (parsed.layer_mask && typeof parsed.layer_mask === "object") {
-        state.solo = { tonal: false, transients: false, dust: false };
-        state.mute = {
-          tonal: parsed.layer_mask.tonal === false,
-          transients: parsed.layer_mask.transients === false,
-          dust: parsed.layer_mask.dust === false,
-        };
-        updateSoloMuteUi();
-      }
+      applyLayerMaskFromPatch(parsed.layer_mask);
       if (parsed.chimera && typeof parsed.chimera === "object") {
         applyChimeraParams(parsed.chimera);
       }
       setMode(parsed.mode === "chimera" ? "chimera" : "single");
       refreshPresetModifiedBadges();
+      markGainStripStale();
       scheduleAutoPreview();
       saveLocalState();
       setStatus("ok", `Imported ${file.name}`);
@@ -3222,11 +4247,18 @@
     renderUserPresets();
   }
 
-  function saveUserPreset() {
+  function openUserPresetDialog() {
+    if (!els.userPresetDialog) return;
     const defaultName = els.exportFilename.value.trim() || `User Patch ${state.userPresets.length + 1}`;
-    const name = window.prompt("Name for User Preset:", defaultName);
-    if (!name || !name.trim()) return;
-    const cleanName = name.trim();
+    els.userPresetNameInput.value = defaultName;
+    els.userPresetDialog.showModal();
+    els.userPresetNameInput.focus();
+    els.userPresetNameInput.select();
+  }
+
+  function commitUserPresetSave(name) {
+    const cleanName = String(name || "").trim();
+    if (!cleanName) return;
     const patch = buildJsonPatchObject();
     const idx = state.userPresets.findIndex((p) => p.name.toLowerCase() === cleanName.toLowerCase());
     const entry = { name: cleanName, patch };
@@ -3263,10 +4295,19 @@
         state.activePresetSlug = null;
         state.activeRecipeSlug = null;
         const p = entry.patch;
-        if (p.params) applySculptParams(p.params, { stickyExtreme: true });
-        if (p.bypassed) applyAllBypassUi(p.bypassed);
+        applyAllBypassUi(p.bypassed || {});
+        if (p.params) applySculptParams(p.params, { stickyExtreme: false });
+        if (p.layer_mask) {
+          applyLayerMaskFromPatch(p.layer_mask);
+        } else {
+          state.solo = { tonal: false, transients: false, dust: false };
+          state.mute = { tonal: false, transients: false, dust: false };
+          updateSoloMuteUi();
+        }
         if (p.chimera) applyChimeraParams(p.chimera);
         setMode(p.mode === "chimera" ? "chimera" : "single");
+        refreshPresetModifiedBadges();
+        markGainStripStale();
         scheduleAutoPreview();
         saveLocalState();
         setStatus("ok", `Loaded user preset '${entry.name}'`);
@@ -3323,9 +4364,6 @@
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (saved.onboardingDismissed) els.onboardingBanner.hidden = true;
-      if (saved.pitchUnit === "erb" || saved.pitchUnit === "st") {
-        setPitchUnit(saved.pitchUnit, false);
-      }
       if (typeof saved.monitorHpf === "boolean") {
         setMonitorHpf(saved.monitorHpf, false);
       }
@@ -3336,13 +4374,16 @@
       if (typeof saved.autoPreview === "boolean") els.autoPreview.checked = saved.autoPreview;
       if (typeof saved.rmsMatch === "boolean") els.rmsLevelMatch.checked = saved.rmsMatch;
       if (typeof saved.loop === "boolean") els.loopToggle.checked = saved.loop;
-      if (["waveform", "spectrum", "delta"].includes(saved.canvasView)) {
+      if (["waveform", "spectrum", "delta", "layers"].includes(saved.canvasView)) {
         setCanvasView(saved.canvasView, false);
       }
       if (saved.scaleMode === "shared" || saved.scaleMode === "peak") {
         setScaleMode(saved.scaleMode, false);
       }
       if (saved.params) applySculptParams(saved.params);
+      if (saved.pitchUnit === "erb" || saved.pitchUnit === "st") {
+        setPitchUnit(saved.pitchUnit, false);
+      }
       if (saved.chimera) applyChimeraParams(saved.chimera);
       if (saved.bypassed) applyAllBypassUi(saved.bypassed);
       if (saved.solo) state.solo = { ...saved.solo };
@@ -3355,18 +4396,29 @@
   }
 
   function setCanvasView(view, persist = true) {
-    state.canvasView = ["waveform", "delta", "spectrum"].includes(view) ? view : "spectrum";
+    state.canvasView = ["waveform", "delta", "layers", "spectrum"].includes(view) ? view : "spectrum";
     const isSpec = state.canvasView === "spectrum";
+    const isLayers = state.canvasView === "layers";
     const isDelta = state.canvasView === "delta";
     const isWave = state.canvasView === "waveform";
     els.viewSpectrumBtn.classList.toggle("active", isSpec);
     els.viewSpectrumBtn.setAttribute("aria-pressed", String(isSpec));
+    if (els.viewLayersBtn) {
+      els.viewLayersBtn.classList.toggle("active", isLayers);
+      els.viewLayersBtn.setAttribute("aria-pressed", String(isLayers));
+    }
     if (els.viewDeltaBtn) {
       els.viewDeltaBtn.classList.toggle("active", isDelta);
       els.viewDeltaBtn.setAttribute("aria-pressed", String(isDelta));
     }
     els.viewWaveformBtn.classList.toggle("active", isWave);
     els.viewWaveformBtn.setAttribute("aria-pressed", String(isWave));
+    if (els.legendLayers) {
+      els.legendLayers.hidden = !isLayers;
+    }
+    if (isLayers && state.host && !state.sculptedLayerHistograms) {
+      fetchLayerHistogramsTelemetry(collectPayload({ bit_depth: 16 }));
+    }
     state.hoverIndex = null;
     drawHistogram();
     if (persist) saveLocalState();
@@ -3388,14 +4440,49 @@
     const isSt = state.pitchUnit === "st";
     if (els.pitchUnitToggle) {
       els.pitchUnitToggle.setAttribute("aria-pressed", String(isSt));
-      els.pitchUnitToggle.textContent = isSt ? "st / ERB" : "ERB / st";
+      els.pitchUnitToggle.textContent = isSt ? "Semitones" : "ERB Warp";
     }
     if (els.pitchUnitLabel) {
-      els.pitchUnitLabel.textContent = isSt ? "(Semitones)" : "(ERB)";
+      els.pitchUnitLabel.textContent = isSt ? "(Semitones)" : "(ERB Warp)";
     }
     const pitchRow = document.querySelector('.slider-row[data-param="pitch_shift_erb"]');
-    if (pitchRow) updateSliderDisplay(pitchRow);
+    if (pitchRow) {
+      const spec = getPitchRangeSpec(state.extremePhysics, state.pitchUnit);
+      const input = pitchRow.querySelector('input[type="range"]');
+      pitchRow.dataset.modelMin = String(spec[0]);
+      pitchRow.dataset.modelMax = String(spec[1]);
+      pitchRow.dataset.modelStep = String(spec[2]);
+      if (input) {
+        input.min = String(spec[0]);
+        input.max = String(spec[1]);
+        input.step = String(spec[2]);
+        input.dataset.baseStep = String(spec[2]);
+      }
+      updateSliderDisplay(pitchRow);
+    }
     if (persist) saveLocalState();
+  }
+
+  function togglePitchUnitFromUser() {
+    const pitchRow = document.querySelector('.slider-row[data-param="pitch_shift_erb"]');
+    if (!pitchRow) return;
+    pushUndoSnapshot();
+    const curVal = getSliderModelValue(pitchRow);
+    const nextUnit = state.pitchUnit === "st" ? "erb" : "st";
+    let nextVal;
+    if (state.pitchHasBoth) {
+      nextVal = state.pitchSecondaryVal;
+      state.pitchSecondaryVal = curVal;
+    } else {
+      nextVal = nextUnit === "erb" ? semitonesToErbDeltaAt1k(curVal) : erbDeltaToSemitonesAt1k(curVal);
+      state.pitchSecondaryVal = 0;
+    }
+    setPitchUnit(nextUnit, false);
+    const spec = getPitchRangeSpec(state.extremePhysics, nextUnit);
+    const clamped = Math.min(spec[1], Math.max(spec[0], nextVal));
+    setSliderModelValue(pitchRow, clamped, false);
+    syncSliderChange(pitchRow, { triggerRender: true, persist: true, editingInDry: true });
+    setStatus("ok", `Pitch unit: ${nextUnit === "st" ? "Semitones" : "ERB Warp"}`);
   }
 
   function setMonitorHpf(enabled, persist = true) {
@@ -3408,19 +4495,85 @@
   }
 
   function syncLockPinsUi() {
-    for (const btn of document.querySelectorAll(".lock-pin")) {
+    const pins = Array.from(document.querySelectorAll(".lock-pin"));
+    let allLocked = pins.length > 0;
+    for (const btn of pins) {
       const p = btn.dataset.lockParam;
       const locked = Boolean(state.locks[p]);
+      if (!locked) allLocked = false;
       btn.setAttribute("aria-pressed", String(locked));
       btn.textContent = locked ? "Locked" : "Lock";
+    }
+    if (els.lockAllBtn) {
+      els.lockAllBtn.textContent = allLocked ? "Unlock All" : "Lock All";
+      els.lockAllBtn.setAttribute("aria-pressed", String(allLocked));
     }
   }
 
   async function loadBuiltInDemo() {
-    // Load & play demo:corner1_percussive in Single mode immediately without redundant Donor render or wiping #host-max-sec.
-    if (state.mode !== "single") setMode("single");
-    await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true });
-    saveLocalState();
+    unlockAudioContextSync();
+    const token = ++state.instantDemoToken;
+    if (els.loadDemoCta) {
+      els.loadDemoCta.disabled = true;
+      els.loadDemoCta.textContent = "Loading Demo...";
+      els.loadDemoCta.classList.add("is-busy-btn");
+    }
+    try {
+      if (state.mode !== "single") setMode("single");
+      startInstantDemoStream("corner1_percussive", token);
+      await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true, demoToken: token });
+      saveLocalState();
+    } finally {
+      if (els.loadDemoCta) {
+        els.loadDemoCta.disabled = false;
+        els.loadDemoCta.textContent = "Load & Play Built-in Demo";
+        els.loadDemoCta.classList.remove("is-busy-btn");
+      }
+    }
+  }
+
+  function makePresetButton(preset) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "preset-btn";
+    btn.textContent = preset.name;
+    btn.dataset.baseName = preset.name;
+    btn.title = preset.description;
+    btn.dataset.slug = preset.slug;
+    btn.setAttribute("aria-pressed", "false");
+    btn.addEventListener("click", async () => {
+      const needsLoad = !state.host;
+      if (needsLoad) unlockAudioContextSync();
+      pushUndoSnapshot();
+      state.activePresetSlug = preset.slug;
+      state.activeRecipeSlug = null;
+
+      const soloLayer = LAYER_SOLO_PRESETS[preset.slug];
+      if (soloLayer) {
+        state.solo = {
+          tonal: soloLayer === "tonal",
+          transients: soloLayer === "transients",
+          dust: soloLayer === "dust",
+        };
+        state.mute = { tonal: false, transients: false, dust: false };
+        updateSoloMuteUi();
+      } else {
+        state.solo = { tonal: false, transients: false, dust: false };
+        state.mute = { tonal: false, transients: false, dust: false };
+        updateSoloMuteUi();
+        applySculptParams(preset.params, { stickyExtreme: true });
+      }
+
+      if (needsLoad) {
+        await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true });
+      } else {
+        markGainStripStale();
+        scheduleAutoPreview();
+      }
+      refreshPresetModifiedBadges();
+      saveLocalState();
+    });
+    return btn;
   }
 
   async function loadPresets() {
@@ -3436,39 +4589,46 @@
     applySliderRanges(state.extremePhysics);
 
     els.presetButtons.innerHTML = "";
+    if (els.soloPresetButtons) els.soloPresetButtons.innerHTML = "";
+
+    const placedSlugs = new Set();
+    for (const grp of PRESET_VIBE_GROUPS) {
+      const items = grp.slugs
+        .map((s) => state.presets.find((p) => p.slug === s))
+        .filter(Boolean);
+      if (items.length === 0) continue;
+      const groupRow = document.createElement("div");
+      groupRow.className = "preset-group";
+      const lbl = document.createElement("span");
+      lbl.className = "preset-group-lbl";
+      lbl.textContent = grp.label;
+      groupRow.appendChild(lbl);
+      for (const preset of items) {
+        placedSlugs.add(preset.slug);
+        groupRow.appendChild(makePresetButton(preset));
+      }
+      els.presetButtons.appendChild(groupRow);
+    }
+
+    const extraPresets = [];
     for (const preset of state.presets) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "preset-btn";
-      btn.textContent = preset.name;
-      btn.dataset.baseName = preset.name;
-      btn.title = preset.description;
-      btn.dataset.slug = preset.slug;
-      btn.setAttribute("aria-pressed", "false");
-      btn.addEventListener("click", async () => {
-        pushUndoSnapshot();
-        state.activePresetSlug = preset.slug;
-        state.activeRecipeSlug = null;
-
-        const soloLayer = LAYER_SOLO_PRESETS[preset.slug];
-        if (soloLayer) {
-          // Non-destructive layer isolation without wiping time_stretch / nonlinear knobs
-          state.solo = { tonal: soloLayer === "tonal", transients: soloLayer === "transients", dust: soloLayer === "dust" };
-          state.mute = { tonal: false, transients: false, dust: false };
-          updateSoloMuteUi();
-        } else {
-          applySculptParams(preset.params, { stickyExtreme: true });
+      if (LAYER_SOLO_PRESETS[preset.slug]) {
+        if (els.soloPresetButtons) {
+          els.soloPresetButtons.appendChild(makePresetButton(preset));
         }
-
-        if (!state.host) {
-          await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: false });
-        } else {
-          scheduleAutoPreview();
-        }
-        refreshPresetModifiedBadges();
-        saveLocalState();
-      });
-      els.presetButtons.appendChild(btn);
+      } else if (!placedSlugs.has(preset.slug)) {
+        extraPresets.push(preset);
+      }
+    }
+    if (extraPresets.length > 0) {
+      const groupRow = document.createElement("div");
+      groupRow.className = "preset-group";
+      const lbl = document.createElement("span");
+      lbl.className = "preset-group-lbl";
+      lbl.textContent = "Other";
+      groupRow.appendChild(lbl);
+      for (const p of extraPresets) groupRow.appendChild(makePresetButton(p));
+      els.presetButtons.appendChild(groupRow);
     }
 
     els.recipeButtons.innerHTML = "";
@@ -3491,9 +4651,14 @@
       btn.appendChild(tag);
 
       btn.addEventListener("click", async () => {
+        const needsLoad = !state.host || !state.donor;
+        if (needsLoad) unlockAudioContextSync();
         pushUndoSnapshot();
         state.activeRecipeSlug = recipe.slug;
         state.activePresetSlug = null;
+        state.solo = { tonal: false, transients: false, dust: false };
+        state.mute = { tonal: false, transients: false, dust: false };
+        updateSoloMuteUi();
         if (state.mode !== "chimera") setMode("chimera");
         applySculptParams(recipe.params, { stickyExtreme: true });
         applyChimeraParams(recipe.chimera);
@@ -3514,8 +4679,9 @@
           loadedAny = true;
         }
         refreshPresetModifiedBadges();
+        markGainStripStale();
         if (loadedAny) {
-          if (els.autoPreview.checked) await renderPreview();
+          if (els.autoPreview.checked) await renderPreview({ autoPlay: needsLoad });
         } else {
           scheduleAutoPreview();
         }
@@ -3553,9 +4719,17 @@
           chip.className = "corner-chip";
           chip.textContent = f.label;
           chip.title = f.description || f.label;
-          chip.addEventListener("click", () => {
+          chip.addEventListener("click", async () => {
+            unlockAudioContextSync();
             selectEl.value = f.path;
-            analyzeFixture(slot, f.path, null);
+            const unloadedHost = slot === "host" && !state.host;
+            if (unloadedHost) {
+              const token = ++state.instantDemoToken;
+              startInstantDemoStream(f.slug || f.path.replace(/^demo:/, ""), token);
+              await analyzeFixture(slot, f.path, null, { autoPlay: true, demoToken: token });
+            } else {
+              await analyzeFixture(slot, f.path, null);
+            }
           });
           quickEl.appendChild(chip);
         } else {
@@ -3631,17 +4805,18 @@
   }
 
   async function togglePlayPause() {
-    const ctx = ensureAudioContext();
+    const ctx = unlockAudioContextSync();
     if (state.isPlaying || !els.previewAudio.paused) {
       stopPlayback(false);
       return;
     }
 
+    if (!state.host) {
+      await loadBuiltInDemo();
+      return;
+    }
+
     if (!state.wetAudioBuffer && !els.previewAudio.src) {
-      if (!state.host) {
-        showError("Load Host audio first", null, { offerDemo: true });
-        return;
-      }
       await renderPreview({ autoPlay: true });
       return;
     }
@@ -3674,6 +4849,7 @@
   function toggleSolo(layer) {
     state.solo[layer] = !state.solo[layer];
     updateSoloMuteUi();
+    markGainStripStale();
     saveLocalState();
     scheduleAutoPreview();
     setStatus("ok", `${layer} Solo ${state.solo[layer] ? "On" : "Off"}`);
@@ -3682,6 +4858,7 @@
   function toggleMute(layer) {
     state.mute[layer] = !state.mute[layer];
     updateSoloMuteUi();
+    markGainStripStale();
     saveLocalState();
     scheduleAutoPreview();
     setStatus("ok", `${layer} Mute ${state.mute[layer] ? "On" : "Off"}`);
@@ -3691,13 +4868,27 @@
     state.solo = { tonal: false, transients: false, dust: false };
     state.mute = { tonal: false, transients: false, dust: false };
     updateSoloMuteUi();
+    markGainStripStale();
     saveLocalState();
     scheduleAutoPreview();
     setStatus("ok", "All layers active");
   }
 
+  function switchHelpModalTab(tabName) {
+    const isConcepts = tabName === "concepts";
+    if (els.tabShortcutsBtn) {
+      els.tabShortcutsBtn.classList.toggle("active", !isConcepts);
+      els.tabShortcutsBtn.setAttribute("aria-selected", String(!isConcepts));
+    }
+    if (els.tabConceptsBtn) {
+      els.tabConceptsBtn.classList.toggle("active", isConcepts);
+      els.tabConceptsBtn.setAttribute("aria-selected", String(isConcepts));
+    }
+    if (els.panelShortcutsTab) els.panelShortcutsTab.hidden = isConcepts;
+    if (els.panelConceptsTab) els.panelConceptsTab.hidden = !isConcepts;
+  }
+
   function bindEvents() {
-    // Window-level dragover/drop guard preventing accidental navigation
     window.addEventListener("dragover", (ev) => {
       ev.preventDefault();
       if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
@@ -3712,6 +4903,20 @@
         setStatus("ok", `Drop '${file.name}' onto Slot A (Host) or Slot B (Donor) to analyze`);
       }
     });
+
+    for (const stepBtn of document.querySelectorAll(".bc-step[data-stage-target]")) {
+      stepBtn.addEventListener("click", () => {
+        const target = document.getElementById(stepBtn.dataset.stageTarget);
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+          const heading = target.querySelector("h2");
+          if (heading) {
+            heading.setAttribute("tabindex", "-1");
+            heading.focus({ preventScroll: true });
+          }
+        }
+      });
+    }
 
     els.modeSingle.addEventListener("click", () => {
       setMode("single");
@@ -3737,6 +4942,7 @@
       pushUndoSnapshot();
       setExtremePhysics(els.extremeCheck.checked);
       refreshPresetModifiedBadges();
+      markGainStripStale();
       scheduleAutoPreview();
       saveLocalState();
     });
@@ -3761,6 +4967,7 @@
           state.previewAbort = null;
           clearInterval(state.renderElapsedTimer);
           els.renderPreviewBtn.classList.remove("is-busy-btn");
+          els.renderMs.textContent = "Render: Cancelled";
           updateGainStagingStrip(false);
           setStatus("ok", "Render cancelled");
         }
@@ -3780,7 +4987,7 @@
 
     els.playHostRawBtn.addEventListener("click", async () => {
       if (!state.host) return;
-      ensureAudioContext();
+      unlockAudioContextSync();
       setAbMode("dry");
       if (!state.dryAudioBuffer && state.dryBufferPromise) {
         await state.dryBufferPromise;
@@ -3799,7 +5006,7 @@
 
     els.playDonorRawBtn.addEventListener("click", async () => {
       if (!state.donor) return;
-      const ctx = ensureAudioContext();
+      const ctx = unlockAudioContextSync();
       const needs32f = typeof state.donor.peak_dbfs === "number" && state.donor.peak_dbfs > 0;
       const url = `/api/original?slot=donor${needs32f ? "&bit_depth=32" : ""}&t=${Date.now()}`;
       try {
@@ -3836,6 +5043,9 @@
     setupDropZone(els.panelDonor, els.donorDropZone, "donor");
 
     els.viewSpectrumBtn.addEventListener("click", () => setCanvasView("spectrum"));
+    if (els.viewLayersBtn) {
+      els.viewLayersBtn.addEventListener("click", () => setCanvasView("layers"));
+    }
     if (els.viewDeltaBtn) {
       els.viewDeltaBtn.addEventListener("click", () => setCanvasView("delta"));
     }
@@ -3846,15 +5056,19 @@
     els.canvas.addEventListener("mousemove", handleCanvasHover);
     els.canvas.addEventListener("mouseleave", () => {
       state.hoverIndex = null;
-      els.canvasHoverReadout.textContent = "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect band Hz, ERB, and Input vs Sculpted dB.";
+      els.canvasHoverReadout.textContent = "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency Hz, ERB band, and Input vs Sculpted dB.";
       drawHistogram();
     });
     els.canvas.addEventListener("keydown", (ev) => {
       if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
       ev.preventDefault();
+      const wfBins =
+        state.waveformEnvelope && state.waveformEnvelope.length > 0
+          ? state.waveformEnvelope
+          : buildDryEnvelopeFromBuffer(state.dryAudioBuffer, 128);
       const count =
         state.canvasView === "waveform"
-          ? (state.waveformEnvelope || []).length || 64
+          ? wfBins.length || 128
           : Math.max(
               state.host?.profile?.band_energy_histogram?.length || 0,
               state.sculptedHistogram?.length || 0,
@@ -3868,20 +5082,68 @@
       drawHistogram();
     });
 
-    els.renderPreviewBtn.addEventListener("click", () => renderPreview());
+    els.renderPreviewBtn.addEventListener("click", async () => {
+      unlockAudioContextSync();
+      if (!state.host) {
+        await loadBuiltInDemo();
+      } else {
+        await renderPreview();
+      }
+    });
     els.playPauseBtn.addEventListener("click", togglePlayPause);
     if (els.stickyPlayBtn) {
       els.stickyPlayBtn.addEventListener("click", togglePlayPause);
     }
-    const handleAbClick = () => {
-      const next = state.abMode === "wet" ? "dry" : "wet";
-      setAbMode(next);
-      setStatus("ok", `Audition: ${next === "dry" ? "Dry (Original)" : "Wet (Sculpted)"}`);
-    };
-    els.abToggleBtn.addEventListener("click", handleAbClick);
-    if (els.stickyAbBtn) {
-      els.stickyAbBtn.addEventListener("click", handleAbClick);
+
+    for (const btn of [
+      els.abDryBtn,
+      els.abWetBtn,
+      els.abNullBtn,
+      els.stickyAbDryBtn,
+      els.stickyAbWetBtn,
+      els.stickyAbNullBtn,
+    ]) {
+      if (!btn) continue;
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.ab || "wet";
+        setAbMode(next);
+        const label =
+          next === "dry" ? "Dry (Original)" : next === "null" ? "Null (Wet − Dry)" : "Wet (Sculpted)";
+        setStatus("ok", `Audition: ${label}`);
+      });
     }
+
+    if (els.playheadScrub) {
+      els.playheadScrub.addEventListener("pointerdown", () => {
+        state.isScrubbingPlayhead = true;
+      });
+      els.playheadScrub.addEventListener("input", () => {
+        const dur = getActiveDurationSec();
+        if (dur <= 0) return;
+        const target = (Number(els.playheadScrub.value) / 1000) * dur;
+        state.playbackOffsetSec = target;
+        if (els.playheadReadout) {
+          els.playheadReadout.textContent = `${formatClock(target)} / ${formatClock(dur)}`;
+        }
+        if (state.canvasView === "waveform") drawHistogram();
+      });
+      const finishScrub = () => {
+        if (!state.isScrubbingPlayhead) return;
+        state.isScrubbingPlayhead = false;
+        const dur = getActiveDurationSec();
+        if (dur <= 0) return;
+        const target = (Number(els.playheadScrub.value) / 1000) * dur;
+        state.playbackOffsetSec = target;
+        if (state.isPlaying && state.audioCtx) {
+          startWebAudioPlayback(target);
+        } else if (!els.previewAudio.paused && els.previewAudio.src) {
+          els.previewAudio.currentTime = target;
+        }
+      };
+      els.playheadScrub.addEventListener("change", finishScrub);
+      els.playheadScrub.addEventListener("pointerup", finishScrub);
+    }
+
     els.rmsLevelMatch.addEventListener("change", () => {
       applyPlaybackGainMatch();
       saveLocalState();
@@ -3925,6 +5187,9 @@
     }
 
     els.exportStemsBtn.addEventListener("click", exportThreeStems);
+    if (els.exportStemsZipBtn) {
+      els.exportStemsZipBtn.addEventListener("click", exportThreeStemsZip);
+    }
     els.bounceHostBtn.addEventListener("click", () => bounceToSlot("host"));
     els.bounceDonorBtn.addEventListener("click", () => bounceToSlot("donor"));
     els.undoBounceBtn.addEventListener("click", () => undoBounce());
@@ -3939,14 +5204,47 @@
     els.export24Btn.addEventListener("click", () => exportWav(24));
     els.export32Btn.addEventListener("click", () => exportWav(32));
 
+    if (els.clipWarnCancelBtn) {
+      els.clipWarnCancelBtn.addEventListener("click", () => {
+        state.pendingClipExportDepth = null;
+        els.clipWarnDialog.close();
+      });
+    }
+    if (els.clipWarn32fBtn) {
+      els.clipWarn32fBtn.addEventListener("click", () => {
+        state.pendingClipExportDepth = null;
+        els.clipWarnDialog.close();
+        exportWav(32, true);
+      });
+    }
+    if (els.clipWarnProceedBtn) {
+      els.clipWarnProceedBtn.addEventListener("click", () => {
+        const d = state.pendingClipExportDepth || 24;
+        state.pendingClipExportDepth = null;
+        els.clipWarnDialog.close();
+        exportWav(d, true);
+      });
+    }
+
     els.mutateBtn.addEventListener("click", () => mutateParameters(null));
     for (const btn of document.querySelectorAll(".chamber-mutate")) {
       btn.addEventListener("click", () => mutateParameters(btn.dataset.chamber));
     }
-    if (els.pitchUnitToggle) {
-      els.pitchUnitToggle.addEventListener("click", () => {
-        setPitchUnit(state.pitchUnit === "st" ? "erb" : "st");
+    if (els.lockAllBtn) {
+      els.lockAllBtn.addEventListener("click", () => {
+        const pins = Array.from(document.querySelectorAll(".lock-pin"));
+        const allCurrentlyLocked = pins.every((b) => Boolean(state.locks[b.dataset.lockParam]));
+        const nextVal = !allCurrentlyLocked;
+        for (const b of pins) {
+          state.locks[b.dataset.lockParam] = nextVal;
+        }
+        syncLockPinsUi();
+        saveLocalState();
+        setStatus("ok", nextVal ? "Locked all sliders for Mutate" : "Unlocked all sliders for Mutate");
       });
+    }
+    if (els.pitchUnitToggle) {
+      els.pitchUnitToggle.addEventListener("click", togglePitchUnitFromUser);
     }
     for (const btn of document.querySelectorAll(".lock-pin")) {
       btn.addEventListener("click", () => {
@@ -3957,10 +5255,24 @@
       });
     }
     if (els.saveUserPresetBtn) {
-      els.saveUserPresetBtn.addEventListener("click", saveUserPreset);
+      els.saveUserPresetBtn.addEventListener("click", openUserPresetDialog);
+    }
+    if (els.userPresetCancel) {
+      els.userPresetCancel.addEventListener("click", () => els.userPresetDialog.close());
+    }
+    if (els.userPresetForm) {
+      els.userPresetForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const name = els.userPresetNameInput.value;
+        els.userPresetDialog.close();
+        commitUserPresetSave(name);
+      });
     }
 
     els.undoBtn.addEventListener("click", undoParamEdit);
+    if (els.stickyUndoBtn) {
+      els.stickyUndoBtn.addEventListener("click", undoParamEdit);
+    }
     els.redoBtn.addEventListener("click", redoParamEdit);
     els.snapABtn.addEventListener("click", (ev) => {
       if (ev.shiftKey) state.snapshots.A = null;
@@ -3989,6 +5301,7 @@
         pushUndoSnapshot();
         applyChamberBypassUi(ch, !state.bypassed[ch]);
         refreshPresetModifiedBadges();
+        markGainStripStale();
         scheduleAutoPreview();
         saveLocalState();
         setStatus("ok", `${ch} ${state.bypassed[ch] ? "Bypassed" : "Active"}`);
@@ -4002,7 +5315,9 @@
       pushUndoSnapshot();
       syncStemDepthWithCeiling();
       refreshPresetModifiedBadges();
+      markGainStripStale();
       updateGainStagingStrip(false);
+      updateStageBreadcrumb();
       scheduleAutoPreview();
       saveLocalState();
     });
@@ -4011,6 +5326,8 @@
         pushUndoSnapshot();
         updateGatedSliderStates();
         refreshPresetModifiedBadges();
+        markGainStripStale();
+        updateStageBreadcrumb();
         scheduleAutoPreview();
         saveLocalState();
       });
@@ -4019,6 +5336,8 @@
       els.preserveTransientCrest.addEventListener("change", () => {
         pushUndoSnapshot();
         refreshPresetModifiedBadges();
+        markGainStripStale();
+        updateStageBreadcrumb();
         scheduleAutoPreview();
         saveLocalState();
       });
@@ -4026,6 +5345,8 @@
     els.chimeraAlignment.addEventListener("change", () => {
       pushUndoSnapshot();
       refreshPresetModifiedBadges();
+      markGainStripStale();
+      updateStageBreadcrumb();
       scheduleAutoPreview();
       saveLocalState();
     });
@@ -4060,12 +5381,22 @@
       });
 
       input.addEventListener("input", () => {
+        delete row.dataset.exactModelVal;
         syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
       });
     }
 
-    els.shortcutsBtn.addEventListener("click", () => els.shortcutsModal.showModal());
+    els.shortcutsBtn.addEventListener("click", () => {
+      switchHelpModalTab("shortcuts");
+      els.shortcutsModal.showModal();
+    });
     els.closeShortcutsBtn.addEventListener("click", () => els.shortcutsModal.close());
+    if (els.tabShortcutsBtn) {
+      els.tabShortcutsBtn.addEventListener("click", () => switchHelpModalTab("shortcuts"));
+    }
+    if (els.tabConceptsBtn) {
+      els.tabConceptsBtn.addEventListener("click", () => switchHelpModalTab("concepts"));
+    }
 
     document.addEventListener("keydown", (ev) => {
       if (els.shortcutsModal.open) {
@@ -4073,6 +5404,9 @@
           ev.preventDefault();
           els.shortcutsModal.close();
         }
+        return;
+      }
+      if (els.userPresetDialog?.open || els.clipWarnDialog?.open) {
         return;
       }
 
@@ -4090,23 +5424,23 @@
         return;
       }
 
-      // Guard single-key shortcuts against Ctrl / Meta / Alt modifiers
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
 
       if (ev.key === " ") {
-        const allowSpace =
-          !active ||
-          active === document.body ||
-          active === document.documentElement ||
-          tag === "CANVAS" ||
-          (tag === "INPUT" && active.type === "range");
-        if (!allowSpace) return;
+        const isInteractiveControl =
+          active &&
+          (tag === "BUTTON" ||
+            tag === "A" ||
+            tag === "SELECT" ||
+            tag === "TEXTAREA" ||
+            tag === "AUDIO" ||
+            (tag === "INPUT" && active.type !== "range"));
+        if (isInteractiveControl) return;
         ev.preventDefault();
         togglePlayPause();
         return;
       }
 
-      // When focused inside a text-like input or checkbox, let remaining keys work normally except Escape/etc.
       if (tag === "INPUT" && active.type !== "range" && active.type !== "checkbox") return;
 
       if (!ev.shiftKey && (ev.key === "a" || ev.key === "A")) {
@@ -4119,9 +5453,20 @@
           setAbMode("wet");
           setStatus("ok", "Audition: Wet (Sculpted)");
         }
+      } else if (!ev.shiftKey && (ev.key === "n" || ev.key === "N")) {
+        if (state.host && (state.wetAudioBuffer || state.previewBlobUrl)) {
+          setAbMode("null");
+          setStatus("ok", "Audition: Null (Wet − Dry)");
+        }
       } else if (ev.shiftKey && (ev.key === "b" || ev.key === "B")) {
         ev.preventDefault();
         bounceToSlot("host");
+      } else if (ev.shiftKey && (ev.key === "d" || ev.key === "D")) {
+        ev.preventDefault();
+        bounceToSlot("donor");
+      } else if (ev.shiftKey && (ev.key === "u" || ev.key === "U")) {
+        ev.preventDefault();
+        undoBounce();
       } else if (ev.shiftKey && (ev.key === "s" || ev.key === "S")) {
         ev.preventDefault();
         swapSlots();
@@ -4156,6 +5501,7 @@
         setStatus("ok", "Reset all sliders to identity");
       } else if (ev.key === "?") {
         ev.preventDefault();
+        switchHelpModalTab("shortcuts");
         els.shortcutsModal.showModal();
       }
     });
@@ -4163,7 +5509,29 @@
     window.addEventListener("resize", drawHistogram);
   }
 
+  async function loadInitialData() {
+    clearError();
+    setStatus("busy", "Loading presets & fixtures...");
+    try {
+      await Promise.all([loadPresets(), loadFixtures()]);
+      restoreLocalState();
+      updateAllSliderDisplays();
+      refreshPresetModifiedBadges();
+      clearError();
+      setStatus("ok", "Ready");
+    } catch (err) {
+      showError(`Init failed: ${err.message}`, loadInitialData);
+    }
+  }
+
   async function init() {
+    const webAudioOk = hasAudioContextSupport();
+    if (els.previewAudio) {
+      els.previewAudio.hidden = webAudioOk;
+    }
+    if (els.playheadWrap) {
+      els.playheadWrap.hidden = !webAudioOk;
+    }
     enhanceSliders();
     setPitchUnit(state.pitchUnit, false);
     setMonitorHpf(state.monitorHpf, false);
@@ -4173,17 +5541,10 @@
     updateAllSliderDisplays();
     updateActionButtonsState();
     updateGainStagingStrip(false);
+    updatePlayheadUi();
     loadUserPresets();
     drawHistogram();
-    try {
-      await Promise.all([loadPresets(), loadFixtures()]);
-      restoreLocalState();
-      updateAllSliderDisplays();
-      refreshPresetModifiedBadges();
-      setStatus("ok", "Ready");
-    } catch (err) {
-      showError(`Init failed: ${err.message}`, init);
-    }
+    await loadInitialData();
   }
 
   init();

@@ -4,18 +4,18 @@
 
 A sound wave carries the living micro-motion, imperfection, and physical energy of the event that created it. Standard spectral tools either drown the musician in thousands of raw frequency threads (`SPEAR`), smear sharp attacks into phase mush (`Griffin-Lim`, global stationary sines), or flatten outlier character toward corpus averages (generative AI).
 
-**One-Sentence Purpose:** `sacredwaves2` ingests an isolated real audio recording, decomposes it natively in human inner-ear perceptual coordinates into tones, sharp hits, and textured dust, and exposes 30 unified phase-coherent parameters across 4 stages—covering macro warps, per-layer warmth/squeeze/fracture, psychoacoustic illusions, and chimera grafting—to sculpt and export genuinely new sounds.
+**One-Sentence Purpose:** `sacredwaves2` ingests an isolated real audio recording, decomposes it natively in human inner-ear perceptual coordinates into tones, sharp hits, and textured dust, and exposes unified phase-coherent parameters across 4 design phases mapped onto 5 execution/UI stages—covering Chimera grafting, macro warps, psychoacoustic polish, per-layer warmth/squeeze/fracture, and output trim—to sculpt and export genuinely new sounds.
 
 ---
 
 ## Scope & Explicit Non-Goals
 
-### In-Scope Phased Roadmap (`2 → 3 → 4 → 1`)
-Every interface boundary in Phase 1 is designed so Phases 2–4 plug into the same core Intermediate Representation (IR) without rewriting data structures:
-1. **Phase 1 (v0 Foundation — Goal 2):** **Single-sound macro re-voicing** — decompose one isolated recording into the 3-Morphology Inner-Ear IR, manipulate it via phase-coherent macro sliders (part of the 30 unified parameters across 4 stages) with near-instant local preview, and export `.wav` stems for DAW/`Simpler` use.
-2. **Phase 2 (Goal 3):** **Per-layer Warmth, Squeeze & Fracture** — apply provably bounded compression, smooth harmonic saturation, and discrete stepped digital fracture inside individual inner-ear buckets and layers before summation, eliminating whole-mix intermodulation mud.
-3. **Phase 3 (Goal 4):** **Psychoacoustic & Cochlear Illusion Layer** — expose continuous sensory-dissonance gravity (blend vs. gritty rub), `<100 Hz` clean-sub protection, critical-band roughness trajectories, and missing-fundamental bass illusions.
-4. **Phase 4 (Goal 1):** **Multi-Sound Morphological Chimera Grafting** — combine two decomposed recordings (`Sound A` + `Sound B`), grafting one recording's micro-drift, transient impact, or stochastic dust onto the other's resonant body.
+### In-Scope Phased Roadmap (`2 → 3 → 4 → 1`) & Stage 1–5 Alignment
+Every interface boundary in Phase 1 is designed so Phases 2–4 plug into the same core Intermediate Representation (IR) without rewriting data structures; the live CLI and Workbench (`web/index.html`) execute them in 5 signal-flow stages:
+1. **Phase 1 (v0 Foundation — Goal 2 → Stage 2 · Macro Lenses):** **Single-sound macro re-voicing** — decompose one isolated recording into the 3-Morphology Inner-Ear IR, manipulate it via phase-coherent macro sliders (pitch in ERB or semitones, dispersion stretch, time stretch, tone tilt, micro-drift, hit punch, and Body/Dust mix) with near-instant local preview, and export `.wav` stems for DAW/`Simpler` use.
+2. **Phase 2 (Goal 3 → Stage 4 · Nonlinear Chamber):** **Per-layer Warmth, Squeeze & Fracture** — apply provably bounded compression, smooth unity-loudness harmonic saturation, discrete stepped digital fracture, and transient ducking/shimmer inside individual inner-ear buckets and layers before summation, eliminating whole-mix intermodulation mud.
+3. **Phase 3 (Goal 4 → Stage 3 · Psychoacoustics / Bass & Chord Polish):** **Psychoacoustic & Cochlear Illusion Layer** — expose continuous sensory-dissonance gravity (`blend/clash`), cross-stage `<100 Hz` clean-sub lock and mono-fold protection, critical-band roughness trajectories, and missing-fundamental bass illusions.
+4. **Phase 4 (Goal 1 → Stage 1 · Chimera Graft):** **Multi-Sound Morphological Chimera Grafting** — combine two decomposed recordings (`Host` + `Donor`), grafting one recording's micro-drift, transient impact, resonant body envelope, or stochastic dust onto the other before Stage 2–5 sculpting (`Stage 5` applies layer solo/mute `LayerMask`, master gain trim, and `0.9999` soft-ceiling or 32-bit float headroom).
 
 ### Explicit Non-Goals (6-Month Kill List)
 - **No multi-instrument mix unmixing:** Input `.wav` files are isolated single-source stems, chords, drum loops, or textures (full songs must be stem-split externally first).
@@ -41,7 +41,7 @@ Every analyzed recording `x(t)` separates into three physical morphologies in pe
 - `EarFilterbank`: Maps raw PCM waveforms forward and backward across invertible inner-ear perceptual bands.
 - `MorphologyDecomposer`: Splits perceptual bands into `SoundAnatomy` (`TonalLayer`, `TransientLayer`, `DustLayer`).
 - `MacroExtractor`: Projects `SoundAnatomy` onto normalized human-readable macro descriptors and ERB histograms (modular boundary).
-- `AnatomyOperator`: Pure transformation `(&SoundAnatomy, &Params) -> SoundAnatomy`—the single extension seam unifying 30 parameters across Phase 1 macro warps, Phase 2 per-bucket warmth/squeeze/fracture, and Phase 3 psychoacoustic dissonance/illusion operators (paired with Phase 4 chimera grafting and Stage 5 output trim).
+- `AnatomyOperator`: Pure transformation `(&SoundAnatomy, &Params) -> SoundAnatomy`—the single extension seam unifying Stage 2 macro warps (Phase 1), Stage 3 psychoacoustic dissonance/sub-lock/illusion operators (Phase 3), and Stage 4 per-bucket warmth/squeeze/fracture (Phase 2), executed after Stage 1 chimera grafting (Phase 4) and before Stage 5 output trim.
 - `ChimeraComposer`: Binary operator `(&SoundAnatomy, &SoundAnatomy, &GraftMap) -> SoundAnatomy` reserved for Phase 4 cross-synthesis.
 - `CoherentSynthesizer`: Reconstructs PCM audio via onset-locked instantaneous-phase integration, localized transient injection, and envelope-shaped empirical dust excitation.
 
@@ -63,15 +63,15 @@ Every analyzed recording `x(t)` separates into three physical morphologies in pe
 
 | Module | Single-Sentence Responsibility |
 | :--- | :--- |
-| `audio_io.rs` | Decodes input `.wav`/`.m4a`/`.flac` stems into normalized mono/stereo buffers and writes 24-bit/32-bit `.wav` exports into DAW/`Simpler` folders. |
+| `audio_io.rs` | Decodes input `.wav`/`.m4a`/`.flac`/`.aif`/`.mp3` stems into normalized mono/stereo buffers and writes 16-bit/24-bit/32-bit float `.wav` exports into DAW/`Simpler` folders. |
 | `ear_space.rs` | Implements the forward and inverse inner-ear frequency-bucket, critical-band width, and perceptual loudness coordinate transforms. |
 | `transient_split.rs` | Isolates sharp percussive attacks in time and perceptual band before tonal tracking so transients never smear. |
 | `tonal_threads.rs` | Tracks polyphonic and inharmonic inner-ear partial trajectories, separating smooth pitch/loudness contours from living micro-drift. |
 | `dust_bed.rs` | Factors the remaining stochastic residual into smooth inner-ear band envelopes paired with the preserved empirical grit seed. |
-| `macro_lenses.rs` | Maps Phase 1 musical macro sliders (pitch, dispersion stretch, tone body, micro-drift, hit punch, dust mix, sub lock, blend/clash) and extracts perceptual telemetry from `SoundAnatomy`. |
-| `nonlinear_chamber.rs` | Applies provably bounded per-bucket dynamic squeeze, smooth harmonic warmth, and stepped digital fracture inside isolated layers. |
-| `psychoacoustics.rs` | Computes critical-band roughness, continuous blend-vs-clash dissonance gravity, `<100 Hz` sub cleanliness, and missing-fundamental harmonic boosts. |
-| `chimera.rs` | Defines the Phase 4 cross-grafting contract combining excitation, micro-drift, dust, and resonant body across two `SoundAnatomy` instances. |
+| `macro_lenses.rs` | Maps Stage 2 (Phase 1) musical macro sliders (pitch in ERB/semitones, dispersion stretch, time stretch, tone tilt, micro-drift, hit punch, body/dust mix) and extracts perceptual telemetry from `SoundAnatomy`. |
+| `nonlinear_chamber.rs` | Applies Stage 4 (Phase 2) provably bounded per-bucket dynamic squeeze, smooth harmonic warmth, stepped digital fracture, and transient ducking/shimmer inside isolated layers. |
+| `psychoacoustics.rs` | Computes Stage 3 (Phase 3) critical-band roughness, continuous blend-vs-clash dissonance gravity, cross-stage `<100 Hz` sub-bass locking/mono-fold, and missing-fundamental harmonic boosts. |
+| `chimera.rs` | Defines the Stage 1 (Phase 4) cross-grafting contract combining excitation, micro-drift, dust, and resonant body across Host and Donor `SoundAnatomy` instances. |
 | `resynth.rs` | Synthesizes output waveforms via onset-locked phase integration, localized transient reconstruction, and reshaped empirical dust without Griffin-Lim. |
 | `theorem_gate.rs` | Binds every Lean 4 theorem name 1-to-1 to a randomized `proptest` suite verifying the live Rust code obeys its formal proof. |
 | `workbench_server.rs` | Serves the zero-framework plain HTML/JS local slider UI, caches loaded `.wav` decompositions, renders near-instant previews, and exports `.wav` stems. |

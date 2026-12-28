@@ -57,8 +57,7 @@ pub fn extract_dust_layer(residual: &AudioBuffer, filterbank: &CosineEarFilterba
 
     let mut orig_band_envelopes = Vec::with_capacity(num_channels);
 
-    for ch in 0..num_channels {
-        let pcm = &residual.channels[ch];
+    for pcm in &residual.channels {
         let mut raw_rms = vec![vec![0.0_f64; num_frames]; num_bands];
 
         for f in 0..num_frames {

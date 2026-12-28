@@ -170,7 +170,7 @@ fn apply_dissonance_gravity(
     let max_substep: f64 = 0.08 * diss_mag.max(1.0);
 
     for (_key, group) in per_group {
-        // Cluster opposite-channel coincident partials (within 1e-4 ERB) into a single pooled
+        // Cluster opposite-channel coincident partials (within 0.05 ERB) into a single pooled
         // oscillator so symmetric or panned stereo chords receive identical L/R ERB shifts.
         struct PooledCluster {
             erb: f64,
@@ -182,7 +182,7 @@ fn apply_dissonance_gravity(
             let ch = anatomy.tonal.tracks[ti].channel;
             if pool_stereo {
                 if let Some(cluster) = clusters.iter_mut().find(|c| {
-                    (c.erb - erb).abs() < 1e-4
+                    (c.erb - erb).abs() < 0.05
                         && c.members
                             .iter()
                             .all(|&(mti, _)| anatomy.tonal.tracks[mti].channel != ch)
@@ -363,6 +363,13 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
 
     let mut next_id = anatomy.tonal.tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
     let mut new_tracks: Vec<PartialTrack> = Vec::new();
+    let mut frame_sum_before: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut frame_sum_after: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    for ((ch, frame), pts) in &frame_points {
+        let sum: f64 = pts.iter().map(|&(_, _, _, amp, _)| amp.max(0.0)).sum();
+        frame_sum_before.insert((*ch, *frame), sum);
+        frame_sum_after.insert((*ch, *frame), sum);
+    }
 
     const MATCH_TOL_ERB: f64 = 0.15;
 
@@ -397,6 +404,7 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
 
                 if let Some((ti, pi)) = existing_match {
                     anatomy.tonal.tracks[ti].points[pi].amp_smooth += add_amp;
+                    *frame_sum_after.entry((ch, frame)).or_insert(0.0) += add_amp;
                     // Flush any in-progress synthetic segment.
                     if !active_points.is_empty() {
                         let onset_frame = active_points[0].frame;
@@ -436,6 +444,7 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
                         amp_drift: 0.0,
                         inst_phase: harm_phase,
                     });
+                    *frame_sum_after.entry((ch, frame)).or_insert(0.0) += add_amp;
                     prev_frame = Some(frame);
                 }
             }
@@ -456,6 +465,28 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
     }
 
     anatomy.tonal.tracks.extend(new_tracks);
+
+    // Gentle auto-headroom compensation so boosting/synthesizing 2f0..4f0 harmonics
+    // does not cause large >0 dBFS spikes on hot bass signals.
+    let mut frame_comp: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    for (key, &sum_after) in &frame_sum_after {
+        let sum_before = frame_sum_before.get(key).copied().unwrap_or(0.0);
+        if sum_after > sum_before && sum_before > 1e-12 && sum_after > 1e-12 {
+            let ratio = (sum_before / sum_after).clamp(0.0, 1.0);
+            let comp = ratio.powf(0.75).max(0.5);
+            frame_comp.insert(*key, comp);
+        }
+    }
+    if !frame_comp.is_empty() {
+        for track in &mut anatomy.tonal.tracks {
+            for pt in &mut track.points {
+                if let Some(&comp) = frame_comp.get(&(track.channel, pt.frame)) {
+                    pt.amp_smooth *= comp;
+                    pt.amp_drift *= comp;
+                }
+            }
+        }
+    }
 }
 
 /// Step 4: Critical-band roughness trajectories on upper partials and dust envelopes (`>= cutoff_hz`).
@@ -502,8 +533,7 @@ fn apply_roughness_trajectories(
 
     // Modulate upper-band dust envelopes (`>= cutoff_hz`).
     let num_bands = anatomy.grid.num_bands;
-    for ch in 0..anatomy.dust.band_envelopes.len() {
-        let ch_bands = &mut anatomy.dust.band_envelopes[ch];
+    for ch_bands in &mut anatomy.dust.band_envelopes {
         for (b, frames) in ch_bands.iter_mut().enumerate() {
             let band_hz = if b < anatomy.grid.band_center_hz.len() {
                 anatomy.grid.band_center_hz[b]
@@ -765,7 +795,12 @@ pub fn apply_psychoacoustics(
     } else {
         0.0
     };
-    let effective_dissonance = (clash_clean + gravity_clean).clamp(-max_diss, max_diss);
+    let effective_dissonance = if gravity_clean != 0.0 || clash_clean == 0.0 {
+        gravity_clean
+    } else {
+        clash_clean
+    }
+    .clamp(-max_diss, max_diss);
 
     // 1) Continuous sensory-dissonance gravity (never touches < cutoff_hz).
     if effective_dissonance != 0.0 {
@@ -1031,15 +1066,18 @@ mod tests {
         };
         let out = apply_psychoacoustics(&anatomy, &psycho, 0.0, 0.0, false);
 
-        // Original 60 Hz track amplitude preserved untouched.
-        assert!((out.tonal.tracks[0].points[0].amp_smooth - 0.8).abs() < 1e-12);
+        // Gentle headroom compensation preserves relative 2f0/3f0/4f0 ratios without clipping hot bass.
+        let sum_before = 0.8_f64;
+        let sum_after = 0.8 + 0.5 * (0.4 + 0.28 + 0.16);
+        let comp = (sum_before / sum_after).powf(0.75).max(0.5);
+        assert!((out.tonal.tracks[0].points[0].amp_smooth - 0.8 * comp).abs() < 1e-12);
         assert_eq!(out.tonal.tracks.len(), 4); // f0 + 2*f0, 3*f0, 4*f0
 
         let expected = [(120.0, 0.4), (180.0, 0.28), (240.0, 0.16)];
         for (i, &(hz, amp)) in expected.iter().enumerate() {
             let pt = &out.tonal.tracks[i + 1].points[0];
             assert!((hz_from_erb(pt.erb_smooth) - hz).abs() < 1e-6);
-            assert!((pt.amp_smooth - amp * 0.5).abs() < 1e-12);
+            assert!((pt.amp_smooth - amp * 0.5 * comp).abs() < 1e-12);
         }
 
         // Also supports deep 28..44 Hz sub-bass fundamentals (e.g., 35 Hz).
@@ -1197,5 +1235,91 @@ mod tests {
             let disp = (tr.points[0].erb_smooth - orig).abs();
             assert!(disp <= 4.0 + 1e-12 && tr.points[0].erb_smooth.is_finite());
         }
+    }
+
+    #[test]
+    fn canonical_dissonance_precedence_and_missing_fund_headroom() {
+        let e1 = erb_from_hz(440.0);
+        let t1 = PartialTrack {
+            id: 1,
+            channel: 0,
+            onset_frame: 0,
+            onset_phase: 0.0,
+            points: vec![PartialPoint {
+                frame: 0,
+                erb_smooth: e1,
+                erb_drift: 0.0,
+                amp_smooth: 0.5,
+                amp_drift: 0.0,
+                inst_phase: 0.0,
+            }],
+        };
+        let t2 = PartialTrack {
+            id: 2,
+            channel: 0,
+            onset_frame: 0,
+            onset_phase: 0.0,
+            points: vec![PartialPoint {
+                frame: 0,
+                erb_smooth: e1 + 0.45,
+                erb_drift: 0.0,
+                amp_smooth: 0.5,
+                amp_drift: 0.0,
+                inst_phase: 0.0,
+            }],
+        };
+        let anatomy = make_test_anatomy(vec![t1, t2], 1);
+        let out_grav = apply_psychoacoustics(
+            &anatomy,
+            &PsychoParams {
+                dissonance_gravity: 0.5,
+                ..Default::default()
+            },
+            0.0,
+            0.0,
+            false,
+        );
+        // When both dissonance_gravity and blend_clash are non-zero, dissonance_gravity takes precedence.
+        let out_both = apply_psychoacoustics(
+            &anatomy,
+            &PsychoParams {
+                dissonance_gravity: 0.5,
+                ..Default::default()
+            },
+            -1.0,
+            0.0,
+            false,
+        );
+        assert!(
+            (out_both.tonal.tracks[0].points[0].erb_smooth
+                - out_grav.tonal.tracks[0].points[0].erb_smooth)
+                .abs()
+                < 1e-12
+        );
+
+        // Missing fundamental = 1.0 on demo:corner4 stays near 0 dBFS without +2.9 dBFS spike.
+        use crate::types::MorphologyDecomposer;
+        let corner4 = crate::load_demo_corner("demo:corner4_subbass").unwrap();
+        let anat4 = crate::DefaultMorphologyDecomposer::new()
+            .decompose(&corner4)
+            .unwrap();
+        let mf_params = crate::SculptParams {
+            psycho: PsychoParams {
+                missing_fundamental: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let sculpted = crate::AnatomyOperator::apply(
+            &crate::UnifiedAnatomyOperator::new(),
+            &anat4,
+            &mf_params,
+        );
+        let res = crate::PhaseCoherentSynthesizer::new().synthesize_params(&sculpted, &mf_params);
+        let peak_db = 20.0 * res.pre_ceiling_peak.max(1e-15).log10();
+        assert!(
+            peak_db < 1.2,
+            "missing_fundamental=1.0 on demo:corner4 spiked too high: +{peak_db:.2} dBFS"
+        );
     }
 }

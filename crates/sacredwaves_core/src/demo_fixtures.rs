@@ -42,7 +42,7 @@ const DEMO_SPECS: [DemoFixtureSpec; 4] = [
         slug: "demo:corner3_microtexture",
         short_slug: "corner3_microtexture",
         label: "Demo 3 · Skittering Creature Granular Foley",
-        description: "Fluttering resonant click bursts, chirping FM formants, and textured stochastic grit.",
+        description: "Fluttering resonant click bursts, chirping FM formants, and textured crackling grit.",
         duration_sec: 2.0,
         sample_rate: 48_000,
     },

@@ -10,7 +10,6 @@ homepage.workspace = true
 documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
-exclude.workspace = true
 description = "Deterministic ERB-space inner-ear audio decomposition, sculpting, chimera grafting, and phase-coherent resynthesis."
 readme = "../../README.md"
 

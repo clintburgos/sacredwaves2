@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use sacredwaves_core::audio_io;
 use sacredwaves_core::demo_fixtures;
-use sacredwaves_core::ear_space;
 use sacredwaves_core::presets::{self, ParamRange};
 use sacredwaves_core::workbench_server;
 use sacredwaves_core::{
@@ -69,6 +68,7 @@ const SUBCOMMANDS: &[&str] = &[
     "stems",
     "demo",
     "torture-suite",
+    "inspect-ir",
     "serve",
     "help",
     "version",
@@ -122,9 +122,11 @@ struct AudioMetrics {
     rms_dbfs: f64,
     peak_dbfs: f64,
     crest_factor_db: f64,
+    clipped_samples: usize,
     per_channel: Vec<ChannelMetrics>,
 }
 
+#[derive(Debug)]
 struct ResolvedCorner {
     slug: &'static str,
     input_spec: String,
@@ -139,6 +141,8 @@ struct ManifestFixture {
     duration_sec: f64,
     transient_count: usize,
     partial_count: usize,
+    identity_null_db: f64,
+    tonal_plus_transient_capture_db: f64,
     decompose_ms: u128,
 }
 
@@ -153,7 +157,11 @@ struct ManifestRender {
     peak: f64,
     rms_dbfs: f64,
     peak_dbfs: f64,
+    pre_ceiling_peak_dbfs: f64,
+    crest_factor_db: f64,
     ceiling_samples: usize,
+    limited_samples: usize,
+    layer_percentages: [f64; 3],
     transient_count: usize,
     synthesize_ms: u128,
     render_ms: u128,
@@ -244,14 +252,24 @@ fn main() {
 
 fn normalize_args(raw: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(raw.len());
+    let mut after_double_dash = false;
     for arg in raw {
-        if arg.starts_with("--") && arg != "--" {
+        if after_double_dash {
+            out.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            out.push(arg.clone());
+            continue;
+        }
+        if arg.starts_with("--") {
             if let Some((flag, val)) = arg.split_once('=') {
                 out.push(flag.to_string());
                 out.push(val.to_string());
                 continue;
             }
-        } else if arg.starts_with('-') && !arg.starts_with("--") && arg.len() >= 3 {
+        } else if arg.starts_with('-') && arg.len() >= 3 {
             let bytes = arg.as_bytes();
             if bytes[1].is_ascii_alphabetic() && bytes[2] == b'=' {
                 out.push(arg[..2].to_string());
@@ -309,48 +327,27 @@ fn unknown_flag_error(flag: &str, subcmd: &str, valid_flags: &[&str]) -> CliErro
     CliError::usage(format!("unknown flag '{flag}' for '{subcmd}'"), Some(hint))
 }
 
-const PRESET_ALIASES: &[(&str, &str)] = &[
-    ("unedited", "01_unedited_rebuild"),
-    ("glass_bell", "02_inharmonic_glass_bell"),
-    ("squeeze_warmth", "03_per_layer_squeeze_warmth"),
-    ("fracture", "04_digital_fracture"),
-    ("body_only", "05_body_only"),
-    ("dust_only", "06_dust_only"),
-    ("hits_only", "06b_hits_only"),
-    ("transients_only", "06b_hits_only"),
-    ("sublock", "07_psycho_dissonance_sublock"),
-    ("extreme_glass", "08_extreme_glass_fracture"),
-    ("lofi", "09_dusty_lofi_cassette"),
-    ("lofi_cassette", "09_dusty_lofi_cassette"),
-    ("cassette", "09_dusty_lofi_cassette"),
-    ("clean_sub", "10_clean_sub_phone_bass"),
-    ("shimmer_polish", "11_shimmer_chord_polish"),
-    ("sp404", "12_sp404_vinyl_glue"),
-    ("vinyl_glue", "12_sp404_vinyl_glue"),
-    ("vhs_wobble", "13_vhs_wobble_pad"),
-    ("vhs", "13_vhs_wobble_pad"),
-    ("glacial_drone", "14_glacial_ambient_drone"),
-    ("ambient_drone", "14_glacial_ambient_drone"),
-];
-
-fn aliases_for_slug(slug: &str) -> Vec<&'static str> {
-    PRESET_ALIASES
-        .iter()
-        .filter_map(|&(alias, target)| (target == slug).then_some(alias))
-        .collect()
-}
-
-fn resolve_cli_preset(name: &str) -> Option<presets::PresetSpec> {
-    if let Some(spec) = presets::find_preset(name) {
-        return Some(spec);
+fn aliases_for_slug(slug: &str) -> &'static [&'static str] {
+    match slug {
+        "01_unedited_rebuild" => &["unedited"],
+        "02_inharmonic_glass_bell" => &["glass_bell"],
+        "03_per_layer_squeeze_warmth" => &["squeeze_warmth"],
+        "04_digital_fracture" => &["fracture"],
+        "05_body_only" => &["body_only"],
+        "06_dust_only" => &["dust_only"],
+        "06b_hits_only" => &["hits_only", "transients_only"],
+        "07_psycho_dissonance_sublock" => &["sublock"],
+        "08_extreme_glass_fracture" => &["extreme_glass"],
+        "09_dusty_lofi_cassette" => &["lofi", "lofi_cassette", "cassette"],
+        "10_clean_sub_phone_bass" => &["clean_sub"],
+        "11_shimmer_chord_polish" => &["shimmer_polish"],
+        "12_sp404_vinyl_glue" => &["sp404", "vinyl_glue"],
+        "13_vhs_wobble_pad" => &["vhs_wobble", "vhs"],
+        "14_glacial_ambient_drone" => &["glacial_drone", "ambient_drone"],
+        "15_mpc12_crunch" => &["mpc12", "mpc12_crunch"],
+        "16_industrial_techno_punch" => &["industrial", "industrial_punch", "techno_punch"],
+        _ => &[],
     }
-    let normalized = name.trim().to_ascii_lowercase().replace('-', "_");
-    for &(alias, target_slug) in PRESET_ALIASES {
-        if alias == normalized {
-            return presets::find_preset(target_slug);
-        }
-    }
-    None
 }
 
 fn closest_substring_or_edit<'a>(
@@ -359,32 +356,35 @@ fn closest_substring_or_edit<'a>(
     max_dist: usize,
 ) -> Option<&'a str> {
     let q_norm = query.trim().to_ascii_lowercase().replace('-', "_");
-    if q_norm.len() >= 3 {
-        let mut sub_best: Option<(&'a str, usize)> = None;
-        for &cand in candidates {
-            let c_norm = cand.to_ascii_lowercase().replace('-', "_");
-            if c_norm.contains(&q_norm) || q_norm.contains(&c_norm) {
-                let d = levenshtein(&q_norm, &c_norm);
-                match sub_best {
-                    Some((_, best_d)) if d >= best_d => {}
-                    _ => sub_best = Some((cand, d)),
-                }
+    let mut best_edit: Option<(&'a str, usize, bool)> = None;
+    let mut best_sub: Option<(&'a str, usize)> = None;
+    for &cand in candidates {
+        let c_norm = cand.to_ascii_lowercase().replace('-', "_");
+        let d = levenshtein(&q_norm, &c_norm);
+        let is_sub = q_norm.len() >= 3 && (c_norm.contains(&q_norm) || q_norm.contains(&c_norm));
+        if d <= max_dist {
+            let replace = match best_edit {
+                None => true,
+                Some((_, bd, b_sub)) => d < bd || (d == bd && is_sub && !b_sub),
+            };
+            if replace {
+                best_edit = Some((cand, d, is_sub));
             }
         }
-        if let Some((cand, _)) = sub_best {
-            return Some(cand);
+        if is_sub && best_sub.map(|(_, bd)| d < bd).unwrap_or(true) {
+            best_sub = Some((cand, d));
         }
     }
-    closest_match(query, candidates, max_dist)
+    best_edit
+        .map(|(c, _, _)| c)
+        .or_else(|| best_sub.map(|(c, _)| c))
 }
 
 fn unknown_preset_error(name: &str) -> CliError {
     let all = presets::builtin_presets();
-    let mut candidates: Vec<&str> = Vec::with_capacity(all.len() * 3 + PRESET_ALIASES.len());
-    for &(alias, _) in PRESET_ALIASES {
-        candidates.push(alias);
-    }
+    let mut candidates: Vec<&str> = Vec::with_capacity(all.len() * 4);
     for p in &all {
+        candidates.extend_from_slice(aliases_for_slug(p.slug));
         candidates.push(p.slug);
         if let Some((_, tail)) = p.slug.split_once('_') {
             candidates.push(tail);
@@ -466,11 +466,21 @@ fn run(args: &[String]) -> Result<(), CliError> {
         "stems" => cmd_stems(&args[1..]),
         "demo" => cmd_demo(&args[1..]),
         "torture-suite" => cmd_torture_suite(&args[1..]),
+        "inspect-ir" => cmd_inspect_ir(&args[1..]),
         "serve" => cmd_serve(&args[1..]),
-        other if other.starts_with('-') => Err(CliError::usage(
-            format!("unknown top-level option '{other}'"),
-            Some("run 'sacredwaves --help' for valid commands and options".to_string()),
-        )),
+        other if other.starts_with('-') => {
+            const TOP_FLAGS: &[&str] = &["-h", "--help", "-v", "-V", "--version"];
+            let hint = match closest_match(other, TOP_FLAGS, 4) {
+                Some(sug) => format!(
+                    "did you mean '{sug}'? run 'sacredwaves --help' for valid commands and options"
+                ),
+                None => "run 'sacredwaves --help' for valid commands and options".to_string(),
+            };
+            Err(CliError::usage(
+                format!("unknown top-level option '{other}'"),
+                Some(hint),
+            ))
+        }
         other => {
             let hint = match closest_match(other, SUBCOMMANDS, 4) {
                 Some(sug) => {
@@ -502,6 +512,7 @@ COMMANDS:
     stems           Decompose audio and export Body, Hits, and Dust WAV stems
     demo            Render the 5-file built-in demo showcase (< 3s, no files needed)
     torture-suite   Render the 4-corner benchmark suite + manifest.json
+    inspect-ir      Inspect a saved SWIR0001 3-morphology IR cache file
     serve           Start the local zero-framework HTTP workbench server
     help            Show top-level or per-subcommand help
     version         Print version information
@@ -510,14 +521,21 @@ OPTIONS:
     -h, --help      Print help (use 'sacredwaves help <command>' for details)
     -v, -V, --version  Print version
 
+PIPING & END-OF-OPTIONS:
+    Use '-' as <input_path> to read audio from stdin, '--params-json -' / '--write-patch -'
+    for stdin/stdout JSON patches, and '-o -' to write WAV bytes to stdout.
+    Pass '--' before positional arguments that begin with '-' (stops option parsing).
+
+BUILT-IN DEMO URIS (short aliases demo:corner1..4 also supported):
+    demo:corner1_percussive   (demo:corner1)
+    demo:corner2_polyphonic   (demo:corner2)
+    demo:corner3_microtexture (demo:corner3)
+    demo:corner4_subbass      (demo:corner4)
+
 EXIT CODES:
     0   Success
     1   Runtime, I/O, audio decode, or synthesis failure
-    2   Invalid CLI usage, unknown flag/preset, or out-of-range syntax
-
-BUILT-IN DEMO URIS:
-    demo:corner1_percussive   demo:corner2_polyphonic
-    demo:corner3_microtexture demo:corner4_subbass"
+    2   Invalid CLI usage, unknown flag/preset, or out-of-range syntax"
     );
 }
 
@@ -577,9 +595,11 @@ USAGE:
 OPTIONS:
     --fft-size 2048|4096  STFT window size (default: 2048)
     --max-seconds <f64>   Trim input clip before analysis (0 = full untrimmed clip)
+    --fast                Skip the 2 identity-null resynthesis passes for faster telemetry
     --export-ir <file>    Save binary 3-morphology SoundAnatomy IR cache to file
+    --include-ir          Include serialized IR summary inside --json output
     --json                Emit schema_version 1 JSON telemetry
-    -q, --quiet           Suppress non-error informational lines
+    -q, --quiet           Print compact core telemetry only (suppresses auxiliary tips)
     -h, --help            Print help for analyze"
         ),
         "sculpt" => {
@@ -592,6 +612,9 @@ USAGE:
 OPTIONS:
     -o, --output <path|->      Output .wav path (or '-' for stdout WAV; conflicts with --out-dir/--json)
     --out-dir <dir>            Batch output directory for 1+ inputs (conflicts with -o)
+    --prefix <str>             Batch filename prefix when using --out-dir
+    --suffix <str>             Batch filename suffix (before .wav) when using --out-dir
+    --continue-on-error        Keep processing remaining batch inputs if one fails
     --preset <name>            Base built-in preset slug, alias, or name
     --params-json <file|->     Load JSON patch (or '-' for stdin) and merge onto --preset
     --write-patch <file|->     Write resolved SculptParams JSON patch (or '-' for stdout)
@@ -602,7 +625,7 @@ OPTIONS:
     --fft-size 2048|4096       STFT window size (default: 2048)
     --save-ir <file>           Save decomposed SoundAnatomy IR cache (single input only)
     --load-ir <file>           Skip audio load/decompose and reuse cached SoundAnatomy IR
-    --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24)
+    --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
     --max-seconds <f64>        Trim input audio (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random parameter perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
@@ -612,44 +635,50 @@ OPTIONS:
     --json                     Emit schema_version 1 JSON summary
     -h, --help                 Print help for sculpt
 
-PHASE 1 MACRO FLAGS:
-    --pitch-erb <f64>          Pitch shift in ERB units (default: 0.0)
-    --pitch-semitones <st>     Exact 2^(st/12) Hz pitch scaling on non-sub tonal partials
-    --dispersion <f64>         Inharmonic dispersion stretch (default: 1.0)
-    --time-stretch <f64>       Onset-locked time stretch >0 (default: 1.0)
-    --tone-tilt <f64>          Spectral tilt in ERB space (default: 0.0)
-    --micro-drift, --drift <f64>  Micro-drift volatility scale (default: 1.0)
-    --punch <f64>              Transient hit punch (default: 1.0)
-    --tonal-mix <f64>          Tonal body gain (default: 1.0)
-    --dust-mix <f64>           Stochastic dust gain (default: 1.0)
-    --sub-lock <f64>           Alias for --sub-clean (sets unified sub-clean & sub-lock [0..1])
-    --blend-clash <f64>        Alias for --dissonance (sets unified dissonance gravity [-1..1])
+PHASE 1 MACRO FLAGS (Shape Pitch, Time, Tone & Layer Mix):
+    --pitch-semitones <st>     Musical transpose in semitones (2^(st/12) Hz; respects --sub-clean)
+    --pitch-erb <f64>          Perceptual ERB pitch shift (uniform auditory-scale warp; default: 0.0)
+    --dispersion <f64>         Harmonic stretch: >1 bell/metallic sheen, <1 tighter harmonics (default: 1.0)
+    --time-stretch <f64>       Onset-locked duration scale: >1 slower wash, <1 tighter (default: 1.0)
+    --tone-tilt <f64>          Brightness tilt around 1 kHz: <0 darker/warmer, >0 brighter (default: 0.0)
+    --micro-drift, --drift <f64>  Tape vibrato/pitch-flutter volatility multiplier (default: 1.0)
+    --punch <f64>              Drum/attack transient Hits gain multiplier (default: 1.0)
+    --tonal-mix <f64>          Sustained tonal Body gain multiplier (default: 1.0)
+    --dust-mix <f64>           Air/breath/vinyl Dust texture gain multiplier (default: 1.0)
+    --sub-lock <f64>           Alias for --sub-clean (locks <cutoff Hz sub bass clean [0..1])
+    --blend-clash <f64>        Alias for --dissonance (sweet chord blend <0 vs gritty clash >0)
 
-PHASE 2 NONLINEAR FLAGS:
-    --squeeze <f64>            Per-bucket squeeze amount [0..1] (default: 0.0)
+PHASE 2 NONLINEAR FLAGS (Saturation, Compression, Stepping & Layer Coupling):
+    --squeeze <f64>            Per-band dynamic compression punch [0..1] (default: 0.0)
     --squeeze-ratio <f64>      Squeeze compression ratio >=1.0 (default: 1.0)
-    --warmth <f64>             Harmonic saturation drive (default: 0.0)
-    --asymmetry <f64>          Even/odd warmth asymmetry [-1..1] (default: 0.0)
-    --fracture <f64>           Stepped ERB/amp fracture [0..1] (default: 0.0)
-    --duck <f64>               Transient-to-tonal ducking [0..1] (default: 0.0)
-    --duck-release-ms <ms>     Transient ducking release time in ms (default: 120.0)
-    --shimmer <f64>            Tonal-to-dust shimmer [0..1] (default: 0.0)
-    --tonal-nl <f64>           Tonal nonlinear scale [0..1] (default: 1.0)
-    --transient-nl <f64>       Transient nonlinear scale [0..1] (default: 1.0)
-    --preserve-transients      Alias for --transient-nl 0.0
-    --preserve-transient-crest Skip dynamic squeeze on transient hits while keeping warmth
-    --dust-nl <f64>            Dust nonlinear scale [0..1] (default: 1.0)
-    --duck-dust <f64>          Transient-to-dust ducking [0..1] (default: 0.0)
+    --warmth <f64>             Analog tape/tube harmonic saturation drive (default: 0.0)
+    --asymmetry <f64>          Harmonic character: <0 tape odd warmth, >0 tube even shine [-1..1]
+    --fracture <f64>           Digital grid stepping on pitch/level [0..1] (default: 0.0)
+    --duck <f64>               Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
+    --duck-release-ms <ms>     Sidechain ducking release time in ms (default: 120.0)
+    --shimmer <f64>            Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
+    --tonal-nl <f64>           Body nonlinear effect scale [0..1] (default: 1.0)
+    --transient-nl <f64>       Hits nonlinear effect scale [0..1] (default: 1.0)
+    --bypass-hits-fx           Bypass all Hits nonlinear FX (alias: --preserve-transients)
+    --bypass-hits-squeeze      Skip Hits dynamic squeeze while keeping warmth (alias: --preserve-transient-crest)
+    --dust-nl <f64>            Dust nonlinear effect scale [0..1] (default: 1.0)
+    --duck-dust <f64>          Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
+    --body-squeeze <0..1>      Override Body-only dynamic squeeze [0..1]
+    --hits-squeeze <0..1>      Override Hits-only dynamic squeeze [0..1]
+    --dust-squeeze <0..1>      Override Dust-only dynamic squeeze [0..1]
+    --body-warmth <f64>        Override Body-only saturation drive
+    --hits-warmth <f64>        Override Hits-only saturation drive
+    --dust-warmth <f64>        Override Dust-only saturation drive
 
 PHASE 3 PSYCHOACOUSTIC & OUTPUT FLAGS:
-    --dissonance <f64>         Unified dissonance gravity (alias: --blend-clash, default: 0.0)
-    --roughness <f64>          Critical-band roughness boost (default: 0.0)
-    --sub-clean-cutoff <hz>    Sub-bass protection cutoff Hz (default: 100.0)
-    --sub-clean <f64>          Unified sub-clean strength [0..1] (alias: --sub-lock, default: 0.0)
-    --sub-mono                 Fold stereo < sub-clean-cutoff Hz sub energy to mono phase
-    --missing-fund <f64>       Missing fundamental synthesis (default: 0.0)
+    --dissonance <f64>         Sweet harmonic pull (<0) vs gritty interval clash (>0) (alias: --blend-clash)
+    --roughness <f64>          Critical-band buzz/growl modulation boost (default: 0.0)
+    --sub-clean-cutoff <hz>    Sub-bass protection frequency cutoff in Hz (default: 100.0)
+    --sub-clean <f64>          Shield <cutoff Hz sub from pitch/fx shifts [0..1] (alias: --sub-lock)
+    --sub-mono                 Fold stereo <cutoff Hz sub bass to mono phase alignment
+    --missing-fund <f64>       Synthesize upper harmonics so low bass reads on small speakers
     --output-gain-db <db>      Master trim dB before soft ceiling (default: 0.0)
-    --bypass-ceiling           Bypass 0.9999 soft-ceiling limiter
+    --bypass-ceiling           Bypass 0.9999 soft-ceiling limiter (auto-uses 32f unless --bit-depth given)
 
 PRECEDENCE:
     default -> --preset -> --params-json (merged) -> CLI flags -> --mutate
@@ -665,9 +694,16 @@ PRECEDENCE:
                 "\
 USAGE:
     sacredwaves chimera <host_path|demo:corner*|-> <donor_path|demo:corner*|-> -o <output.wav|-> [OPTIONS]
+    sacredwaves chimera <host1> [<host2> ...] <donor> --out-dir <dir> [OPTIONS]
+    sacredwaves chimera --load-ir <composed.ir> (-o <output.wav|-> | --out-dir <dir>) [OPTIONS]
+    sacredwaves chimera --load-ir <host.ir> <donor> -o <output.wav|-> [OPTIONS]
 
 CHIMERA OPTIONS:
-    -o, --output <path|->      Output .wav path (or '-' for stdout WAV; required)
+    -o, --output <path|->      Output .wav path (or '-' for stdout WAV; conflicts with --out-dir)
+    --out-dir <dir>            Batch output directory for 1+ hosts against 1 donor (last arg = donor)
+    --prefix <str>             Batch filename prefix when using --out-dir
+    --suffix <str>             Batch filename suffix (before .wav) when using --out-dir
+    --continue-on-error        Keep processing remaining batch hosts if one fails
     --recipe <name>            Curated built-in chimera recipe
     --preset <name>            Built-in sculpt preset applied after grafting
     --params-json <file|->     Load JSON patch (or '-' for stdin) and merge onto recipe/preset
@@ -677,12 +713,14 @@ CHIMERA OPTIONS:
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
     --fft-size 2048|4096       STFT window size for host & donor (default: 2048)
+    --save-ir <file>           Save composed SoundAnatomy IR cache (single host only)
+    --load-ir <file>           Reuse cached composed IR (0 positionals) or host IR (1 donor positional)
     --align loop|stretch|trim  Clip length alignment (default: loop)
-    --body <f64>               Body envelope transport [0..1] (default: 0.0)
-    --drift <f64>              Donor micro-drift graft [0..1] (vs --micro-drift scale; default: 0.0)
+    --body <f64>               Optimal-transport Donor tonal envelope graft [0..1] (0=host, 1=donor envelope)
+    --drift, --donor-drift <f64>  Donor micro-drift pitch/amp contour graft [0..1] (vs --micro-drift scale)
     --transients <f64>         Donor transient attack graft [0..1] (default: 0.0)
     --dust <f64>               Donor stochastic dust graft [0..1] (default: 0.0)
-    --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24)
+    --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
     --max-seconds <f64>        Trim host/donor audio (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
@@ -692,15 +730,20 @@ CHIMERA OPTIONS:
     --json                     Emit schema_version 1 JSON summary
     -h, --help                 Print help for chimera
 
+HOW --body & --drift WORK:
+    --body blends the Host's ERB spectral envelope toward the Donor's envelope via 1D optimal transport
+    while keeping Host harmonic track identities; --drift / --donor-drift grafts the Donor's living
+    vibrato/flutter contour onto Host tracks (whereas --micro-drift scales overall drift volatility).
+
 PHASE 1-3 SCULPT FLAGS (applied after chimera grafting):
     --pitch-erb <f64>, --pitch-semitones <st>, --dispersion <f64>, --time-stretch <f64>,
-    --tone-tilt <f64>, --micro-drift <f64> (volatility multiplier vs --drift graft),
-    --punch <f64>, --tonal-mix <f64>, --dust-mix <f64>,
-    --sub-lock <f64> (alias for --sub-clean), --blend-clash <f64> (alias for --dissonance),
-    --squeeze <f64>, --squeeze-ratio <f64>, --warmth <f64>, --asymmetry <f64>,
-    --fracture <f64>, --duck <f64>, --duck-release-ms <ms>, --shimmer <f64>,
-    --tonal-nl <f64>, --transient-nl <f64>, --preserve-transients,
-    --preserve-transient-crest, --dust-nl <f64>, --duck-dust <f64>,
+    --tone-tilt <f64>, --micro-drift <f64>, --punch <f64>, --tonal-mix <f64>, --dust-mix <f64>,
+    --sub-lock <f64>, --blend-clash <f64>, --squeeze <f64>, --squeeze-ratio <f64>,
+    --warmth <f64>, --asymmetry <f64>, --fracture <f64>, --duck <f64>, --duck-release-ms <ms>,
+    --shimmer <f64>, --tonal-nl <f64>, --transient-nl <f64>, --bypass-hits-fx (--preserve-transients),
+    --bypass-hits-squeeze (--preserve-transient-crest), --dust-nl <f64>, --duck-dust <f64>,
+    --body-squeeze <0..1>, --hits-squeeze <0..1>, --dust-squeeze <0..1>,
+    --body-warmth <f64>, --hits-warmth <f64>, --dust-warmth <f64>,
     --dissonance <f64>, --roughness <f64>, --sub-clean-cutoff <hz>, --sub-clean <f64>,
     --sub-mono, --missing-fund <f64>, --output-gain-db <db>, --bypass-ceiling
 
@@ -722,8 +765,9 @@ USAGE:
     sacredwaves presets [<slug_or_name>] [OPTIONS]
 
 OPTIONS:
+    --full        Print full parameter table (all presets) or all fields incl. defaults (single preset)
     --json        Emit schema_version 1 JSON listing all presets/recipes or inspecting one
-    -q, --quiet   Suppress auxiliary lines
+    -q, --quiet   Print compact core preset table/data only (suppresses auxiliary sections)
     -h, --help    Print help for presets
 
 {}
@@ -743,6 +787,9 @@ USAGE:
 OPTIONS:
     --out-dir <dir>            Output directory for *_body.wav, *_hits.wav, *_dust.wav (required)
     --stem-prefix <prefix>     Override stem filename prefix (single input only)
+    --prefix <str>             Batch filename prefix for stem outputs
+    --suffix <str>             Batch filename suffix (inserted before _body/_hits/_dust.wav)
+    --continue-on-error        Keep processing remaining batch inputs if one fails
     --preset <name>            Built-in preset applied before stem rendering
     --params-json <file|->     Load JSON patch (or '-' for stdin) and merge onto --preset
     --write-patch <file|->     Write resolved SculptParams JSON patch
@@ -751,7 +798,7 @@ OPTIONS:
     --fft-size 2048|4096       STFT window size (default: 2048)
     --save-ir <file>           Save decomposed SoundAnatomy IR cache (single input only)
     --load-ir <file>           Skip audio load/decompose and reuse cached SoundAnatomy IR
-    --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24)
+    --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
     --max-seconds <f64>        Trim input clip before analysis (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random parameter perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
@@ -764,7 +811,9 @@ OPTIONS:
 PHASE 1-3 SCULPT FLAGS:
     Supports all sculpt Phase 1-3 flags including --pitch-erb, --pitch-semitones,
     --sub-clean / --sub-lock, --dissonance / --blend-clash, --duck-release-ms,
-    --preserve-transient-crest, --sub-mono, --output-gain-db, --bypass-ceiling."
+    --bypass-hits-fx (--preserve-transients), --bypass-hits-squeeze (--preserve-transient-crest),
+    --body-squeeze, --hits-squeeze, --dust-squeeze, --body-warmth, --hits-warmth, --dust-warmth,
+    --sub-mono, --output-gain-db, --bypass-ceiling."
         ),
         "demo" => out_println!(
             "\
@@ -788,18 +837,32 @@ USAGE:
     sacredwaves torture-suite [OPTIONS]
 
 Resolves 4 corner fixtures (via --fixtures-dir / SACREDWAVES_FIXTURES_DIR with
-automatic per-corner fallback to built-in demo:corner1..4) and renders 8 presets +
-3 Phase 4/extreme renders + manifest.json.
+automatic per-corner fallback to built-in demo:corner1..4 when a folder has 1-3 files)
+and renders 8 presets + 3 Phase 4/extreme renders + manifest.json.
 
 OPTIONS:
     --out <dir>                       Output directory (default: exports/torture_suite)
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24)
+    --fft-size 2048|4096              STFT window size (default: 2048)
     --max-seconds <f64>               Max clip duration per fixture (default: 12.0; 0 = untrimmed)
     --synthetic                       Force built-in deterministic demo:corner1..4 fixtures
-    --fixtures-dir <dir>              Directory of local WAV/M4A/FLAC fixtures
+    --fixtures-dir <dir>              Directory of local WAV/M4A/FLAC fixtures (errors if missing/empty)
     --json                            Emit schema_version 1 JSON summary
     -q, --quiet                       Suppress progress lines
     -h, --help                        Print help for torture-suite"
+        ),
+        "inspect-ir" => out_println!(
+            "\
+USAGE:
+    sacredwaves inspect-ir <file.ir> [OPTIONS]
+
+Inspects a saved SWIR0001 3-morphology SoundAnatomy IR cache file produced by
+'sacredwaves analyze --export-ir' or '--save-ir'.
+
+OPTIONS:
+    --json        Emit schema_version 1 JSON IR summary
+    -q, --quiet   Suppress auxiliary lines
+    -h, --help    Print help for inspect-ir"
         ),
         "serve" => out_println!(
             "\
@@ -1226,13 +1289,83 @@ fn amp_to_dbfs(amp: f64) -> f64 {
     }
 }
 
-fn compute_audio_metrics(audio: &AudioBuffer) -> AudioMetrics {
+fn dbfs_to_amp(db: f64) -> f64 {
+    if !db.is_finite() || db <= DBFS_FLOOR {
+        0.0
+    } else {
+        10.0_f64.powf(db / 20.0)
+    }
+}
+
+fn sanitize_affix(raw: &str, flag: &str) -> Result<String, CliError> {
+    if raw.contains('/') || raw.contains('\\') || raw.contains("..") {
+        return Err(CliError::usage(
+            format!("'{flag}' cannot contain path separators or '..' (got '{raw}')"),
+            Some("use simple filename characters such as letters, digits, '_', or '-'".to_string()),
+        ));
+    }
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    Ok(clean)
+}
+
+fn compute_audio_metrics_with_quantized(
+    audio: &AudioBuffer,
+    depth: Option<ExportBitDepth>,
+) -> AudioMetrics {
     let total_samples = audio.channels.first().map_or(0, |c| c.len());
     let duration_sec = if audio.sample_rate > 0 {
         total_samples as f64 / audio.sample_rate as f64
     } else {
         0.0
     };
+
+    if let Some(d) = depth {
+        let q = audio_io::measure_quantized_wav_stats(audio, d);
+        let per_channel = q
+            .channel_rms_dbfs
+            .iter()
+            .zip(&q.channel_peaks_dbfs)
+            .enumerate()
+            .map(|(idx, (&ch_rms_db, &ch_peak_db))| {
+                let ch_rms = dbfs_to_amp(ch_rms_db);
+                let ch_peak = dbfs_to_amp(ch_peak_db);
+                let ch_crest = if ch_rms > 1e-15 && ch_peak > 1e-15 {
+                    ch_peak_db - ch_rms_db
+                } else {
+                    0.0
+                };
+                ChannelMetrics {
+                    channel: idx,
+                    rms: ch_rms,
+                    peak: ch_peak,
+                    rms_dbfs: ch_rms_db,
+                    peak_dbfs: ch_peak_db,
+                    crest_factor_db: ch_crest,
+                }
+            })
+            .collect();
+        return AudioMetrics {
+            duration_sec,
+            total_samples,
+            rms: dbfs_to_amp(q.rms_dbfs),
+            peak: dbfs_to_amp(q.peak_dbfs),
+            rms_dbfs: q.rms_dbfs,
+            peak_dbfs: q.peak_dbfs,
+            crest_factor_db: q.crest_factor_db,
+            clipped_samples: q.clipped_samples,
+            per_channel,
+        };
+    }
+
     let mut sum_sq = 0.0_f64;
     let mut count = 0usize;
     let mut peak = 0.0_f64;
@@ -1301,8 +1434,42 @@ fn compute_audio_metrics(audio: &AudioBuffer) -> AudioMetrics {
         rms_dbfs,
         peak_dbfs,
         crest_factor_db,
+        clipped_samples: 0,
         per_channel,
     }
+}
+
+fn compute_audio_metrics(audio: &AudioBuffer) -> AudioMetrics {
+    compute_audio_metrics_with_quantized(audio, None)
+}
+
+fn compute_anatomy_layer_energies(anatomy: &SoundAnatomy) -> [f64; 3] {
+    let hop = anatomy.grid.hop_size.max(1) as f64;
+    let tonal_e: f64 = anatomy
+        .tonal
+        .tracks
+        .iter()
+        .flat_map(|tr| tr.points.iter())
+        .map(|pt| {
+            let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+            0.5 * hop * amp * amp
+        })
+        .sum();
+    let trans_e: f64 = anatomy
+        .transients
+        .events
+        .iter()
+        .flat_map(|ev| ev.local_waveform.iter())
+        .map(|&s| if s.is_finite() { s * s } else { 0.0 })
+        .sum();
+    let dust_e: f64 = anatomy
+        .dust
+        .raw_residual
+        .iter()
+        .flat_map(|ch| ch.iter())
+        .map(|&s| if s.is_finite() { s * s } else { 0.0 })
+        .sum();
+    [tonal_e, trans_e, dust_e]
 }
 
 fn compute_identity_null_db(reference: &AudioBuffer, reconstructed: &AudioBuffer) -> f64 {
@@ -1400,105 +1567,6 @@ fn format_layer_mask_json(mask: LayerMask) -> String {
     )
 }
 
-fn format_sculpt_params_json(params: &SculptParams, indent: &str) -> String {
-    let m = &params.macros;
-    let n = &params.nonlinear;
-    let p = &params.psycho;
-    format!(
-        "{{\n\
-{indent}  \"extreme_physics\": {},\n\
-{indent}  \"output_gain_db\": {},\n\
-{indent}  \"bypass_ceiling\": {},\n\
-{indent}  \"macros\": {{\n\
-{indent}    \"pitch_shift_erb\": {},\n\
-{indent}    \"dispersion_stretch\": {},\n\
-{indent}    \"time_stretch\": {},\n\
-{indent}    \"tone_body_tilt\": {},\n\
-{indent}    \"micro_drift_scale\": {},\n\
-{indent}    \"hit_punch\": {},\n\
-{indent}    \"tonal_mix\": {},\n\
-{indent}    \"dust_mix\": {},\n\
-{indent}    \"sub_lock\": {},\n\
-{indent}    \"blend_clash\": {}\n\
-{indent}  }},\n\
-{indent}  \"nonlinear\": {{\n\
-{indent}    \"squeeze_amount\": {},\n\
-{indent}    \"squeeze_ratio\": {},\n\
-{indent}    \"warmth_drive\": {},\n\
-{indent}    \"warmth_asymmetry\": {},\n\
-{indent}    \"fracture_steps\": {},\n\
-{indent}    \"transient_duck_tonal\": {},\n\
-{indent}    \"tonal_excite_dust\": {},\n\
-{indent}    \"tonal_nonlinear\": {},\n\
-{indent}    \"transient_nonlinear\": {},\n\
-{indent}    \"dust_nonlinear\": {},\n\
-{indent}    \"duck_dust\": {},\n\
-{indent}    \"duck_release_ms\": {},\n\
-{indent}    \"preserve_transient_crest\": {}\n\
-{indent}  }},\n\
-{indent}  \"psycho\": {{\n\
-{indent}    \"dissonance_gravity\": {},\n\
-{indent}    \"roughness_boost\": {},\n\
-{indent}    \"sub_clean_cutoff_hz\": {},\n\
-{indent}    \"sub_clean_strength\": {},\n\
-{indent}    \"missing_fundamental\": {},\n\
-{indent}    \"sub_mono_fold\": {}\n\
-{indent}  }}\n\
-{indent}}}",
-        params.extreme_physics,
-        fmt_json_f64(params.output_gain_db),
-        params.bypass_ceiling,
-        fmt_json_f64(m.pitch_shift_erb),
-        fmt_json_f64(m.dispersion_stretch),
-        fmt_json_f64(m.time_stretch),
-        fmt_json_f64(m.tone_body_tilt),
-        fmt_json_f64(m.micro_drift_scale),
-        fmt_json_f64(m.hit_punch),
-        fmt_json_f64(m.tonal_mix),
-        fmt_json_f64(m.dust_mix),
-        fmt_json_f64(m.sub_lock),
-        fmt_json_f64(m.blend_clash),
-        fmt_json_f64(n.squeeze_amount),
-        fmt_json_f64(n.squeeze_ratio),
-        fmt_json_f64(n.warmth_drive),
-        fmt_json_f64(n.warmth_asymmetry),
-        fmt_json_f64(n.fracture_steps),
-        fmt_json_f64(n.transient_duck_tonal),
-        fmt_json_f64(n.tonal_excite_dust),
-        fmt_json_f64(n.tonal_nonlinear),
-        fmt_json_f64(n.transient_nonlinear),
-        fmt_json_f64(n.dust_nonlinear),
-        fmt_json_f64(n.duck_dust),
-        fmt_json_f64(n.duck_release_ms),
-        n.preserve_transient_crest,
-        fmt_json_f64(p.dissonance_gravity),
-        fmt_json_f64(p.roughness_boost),
-        fmt_json_f64(p.sub_clean_cutoff_hz),
-        fmt_json_f64(p.sub_clean_strength),
-        fmt_json_f64(p.missing_fundamental),
-        p.sub_mono_fold,
-    )
-}
-
-fn format_chimera_params_json(c: &ChimeraParams, indent: &str) -> String {
-    format!(
-        "{{\n\
-{indent}  \"alignment\": {},\n\
-{indent}  \"body_from_donor\": {},\n\
-{indent}  \"drift_from_donor\": {},\n\
-{indent}  \"transients_from_donor\": {},\n\
-{indent}  \"dust_from_donor\": {},\n\
-{indent}  \"extreme_physics\": {}\n\
-{indent}}}",
-        json_str(alignment_slug(c.alignment)),
-        fmt_json_f64(c.body_from_donor),
-        fmt_json_f64(c.drift_from_donor),
-        fmt_json_f64(c.transients_from_donor),
-        fmt_json_f64(c.dust_from_donor),
-        c.extreme_physics,
-    )
-}
-
 fn format_patch_json(
     params: &SculptParams,
     chimera: Option<&ChimeraParams>,
@@ -1512,10 +1580,10 @@ fn format_patch_json(
         ));
     }
     out.push_str("  \"params\": ");
-    out.push_str(&format_sculpt_params_json(params, "  "));
+    out.push_str(&presets::format_sculpt_params_json(params));
     if let Some(ch) = chimera {
         out.push_str(",\n  \"chimera\": ");
-        out.push_str(&format_chimera_params_json(ch, "  "));
+        out.push_str(&presets::format_chimera_params_json(ch));
     }
     out.push_str("\n}\n");
     out
@@ -1908,6 +1976,14 @@ fn mutate_field(val: &mut f64, name: &str, amount: f64, extreme: bool, rng: &mut
     }
 }
 
+fn mutate_ratio_field(val: &mut f64, name: &str, amount: f64, extreme: bool, rng: &mut u64) {
+    if let Some(r) = presets::find_param_range(name, extreme) {
+        let u = splitmix64_unit(rng);
+        let base = if *val > 1e-6 { *val } else { r.min.max(0.05) };
+        *val = (base * (u * amount).exp2()).clamp(r.min, r.max);
+    }
+}
+
 fn apply_mutation(
     params: &mut SculptParams,
     chimera: Option<&mut ChimeraParams>,
@@ -1930,13 +2006,20 @@ fn apply_mutation(
             &mut rng,
         );
         mutate_field(
+            &mut params.macros.pitch_shift_semitones,
+            "pitch_shift_semitones",
+            amount,
+            ext,
+            &mut rng,
+        );
+        mutate_ratio_field(
             &mut params.macros.time_stretch,
             "time_stretch",
             amount,
             ext,
             &mut rng,
         );
-        mutate_field(
+        mutate_ratio_field(
             &mut params.psycho.sub_clean_cutoff_hz,
             "sub_clean_cutoff_hz",
             amount,
@@ -1953,7 +2036,7 @@ fn apply_mutation(
         params.macros.sub_lock = params.psycho.sub_clean_strength;
     }
 
-    mutate_field(
+    mutate_ratio_field(
         &mut params.macros.dispersion_stretch,
         "dispersion_stretch",
         amount,
@@ -1967,28 +2050,28 @@ fn apply_mutation(
         ext,
         &mut rng,
     );
-    mutate_field(
+    mutate_ratio_field(
         &mut params.macros.micro_drift_scale,
         "micro_drift_scale",
         amount,
         ext,
         &mut rng,
     );
-    mutate_field(
+    mutate_ratio_field(
         &mut params.macros.hit_punch,
         "hit_punch",
         amount,
         ext,
         &mut rng,
     );
-    mutate_field(
+    mutate_ratio_field(
         &mut params.macros.tonal_mix,
         "tonal_mix",
         amount,
         ext,
         &mut rng,
     );
-    mutate_field(
+    mutate_ratio_field(
         &mut params.macros.dust_mix,
         "dust_mix",
         amount,
@@ -2003,7 +2086,7 @@ fn apply_mutation(
         ext,
         &mut rng,
     );
-    mutate_field(
+    mutate_ratio_field(
         &mut params.nonlinear.squeeze_ratio,
         "squeeze_ratio",
         amount,
@@ -2073,13 +2156,25 @@ fn apply_mutation(
         ext,
         &mut rng,
     );
-    mutate_field(
+    mutate_ratio_field(
         &mut params.nonlinear.duck_release_ms,
         "duck_release_ms",
         amount,
         ext,
         &mut rng,
     );
+    for (opt_val, name) in [
+        (&mut params.nonlinear.body_squeeze, "body_squeeze"),
+        (&mut params.nonlinear.hits_squeeze, "hits_squeeze"),
+        (&mut params.nonlinear.dust_squeeze, "dust_squeeze"),
+        (&mut params.nonlinear.body_warmth, "body_warmth"),
+        (&mut params.nonlinear.hits_warmth, "hits_warmth"),
+        (&mut params.nonlinear.dust_warmth, "dust_warmth"),
+    ] {
+        if let Some(ref mut v) = opt_val {
+            mutate_field(v, name, amount, ext, &mut rng);
+        }
+    }
 
     mutate_field(
         &mut params.psycho.dissonance_gravity,
@@ -2117,36 +2212,6 @@ fn apply_mutation(
     }
 }
 
-fn apply_semitone_pitch_shift(anatomy: &mut SoundAnatomy, params: &SculptParams, semitones: f64) {
-    if !semitones.is_finite() || semitones.abs() <= 1e-12 {
-        return;
-    }
-    let ratio = 2.0_f64.powf(semitones / 12.0);
-    let eff_sub_clean = params
-        .macros
-        .sub_lock
-        .max(params.psycho.sub_clean_strength)
-        .clamp(0.0, 1.0);
-    let cutoff = if params.psycho.sub_clean_cutoff_hz.is_finite() {
-        params.psycho.sub_clean_cutoff_hz.max(0.0)
-    } else {
-        100.0
-    };
-    for track in &mut anatomy.tonal.tracks {
-        for pt in &mut track.points {
-            let orig_hz = ear_space::hz_from_erb(pt.erb_smooth.max(0.0));
-            let sub_factor = if orig_hz < cutoff {
-                1.0 - eff_sub_clean
-            } else {
-                1.0
-            };
-            let eff_ratio = ratio.powf(sub_factor);
-            let new_hz = (orig_hz * eff_ratio).max(0.0);
-            pt.erb_smooth = ear_space::erb_from_hz(new_hz).max(0.0);
-        }
-    }
-}
-
 #[derive(Default)]
 struct SculptOverrides {
     pitch_erb: Option<f64>,
@@ -2173,6 +2238,12 @@ struct SculptOverrides {
     preserve_transient_crest: Option<bool>,
     dust_nl: Option<f64>,
     duck_dust: Option<f64>,
+    body_squeeze: Option<f64>,
+    hits_squeeze: Option<f64>,
+    dust_squeeze: Option<f64>,
+    body_warmth: Option<f64>,
+    hits_warmth: Option<f64>,
+    dust_warmth: Option<f64>,
     roughness: Option<f64>,
     sub_clean_cutoff: Option<f64>,
     sub_mono_fold: Option<bool>,
@@ -2219,10 +2290,18 @@ impl SculptOverrides {
             "--shimmer" => self.shimmer = Some(parse_f64_arg(args, i, flag)?),
             "--tonal-nl" => self.tonal_nl = Some(parse_f64_arg(args, i, flag)?),
             "--transient-nl" => self.transient_nl = Some(parse_f64_arg(args, i, flag)?),
-            "--preserve-transients" => self.transient_nl = Some(0.0),
-            "--preserve-transient-crest" => self.preserve_transient_crest = Some(true),
+            "--preserve-transients" | "--bypass-hits-fx" => self.transient_nl = Some(0.0),
+            "--preserve-transient-crest" | "--bypass-hits-squeeze" => {
+                self.preserve_transient_crest = Some(true);
+            }
             "--dust-nl" => self.dust_nl = Some(parse_f64_arg(args, i, flag)?),
             "--duck-dust" => self.duck_dust = Some(parse_f64_arg(args, i, flag)?),
+            "--body-squeeze" => self.body_squeeze = Some(parse_f64_arg(args, i, flag)?),
+            "--hits-squeeze" => self.hits_squeeze = Some(parse_f64_arg(args, i, flag)?),
+            "--dust-squeeze" => self.dust_squeeze = Some(parse_f64_arg(args, i, flag)?),
+            "--body-warmth" => self.body_warmth = Some(parse_f64_arg(args, i, flag)?),
+            "--hits-warmth" => self.hits_warmth = Some(parse_f64_arg(args, i, flag)?),
+            "--dust-warmth" => self.dust_warmth = Some(parse_f64_arg(args, i, flag)?),
             "--roughness" => self.roughness = Some(parse_f64_arg(args, i, flag)?),
             "--sub-clean-cutoff" => {
                 self.sub_clean_cutoff = Some(parse_f64_arg(args, i, flag)?);
@@ -2239,8 +2318,13 @@ impl SculptOverrides {
 
     fn collect_range_warnings(&self, extreme: bool) -> Vec<String> {
         let mut warnings = Vec::new();
-        let checks: [(&str, &str, Option<f64>); 26] = [
+        let checks: [(&str, &str, Option<f64>); 33] = [
             ("--pitch-erb", "pitch_shift_erb", self.pitch_erb),
+            (
+                "--pitch-semitones",
+                "pitch_shift_semitones",
+                self.pitch_semitones,
+            ),
             ("--dispersion", "dispersion_stretch", self.dispersion),
             ("--time-stretch", "time_stretch", self.time_stretch),
             ("--tone-tilt", "tone_body_tilt", self.tone_tilt),
@@ -2266,6 +2350,12 @@ impl SculptOverrides {
             ("--transient-nl", "transient_nonlinear", self.transient_nl),
             ("--dust-nl", "dust_nonlinear", self.dust_nl),
             ("--duck-dust", "duck_dust", self.duck_dust),
+            ("--body-squeeze", "body_squeeze", self.body_squeeze),
+            ("--hits-squeeze", "hits_squeeze", self.hits_squeeze),
+            ("--dust-squeeze", "dust_squeeze", self.dust_squeeze),
+            ("--body-warmth", "body_warmth", self.body_warmth),
+            ("--hits-warmth", "hits_warmth", self.hits_warmth),
+            ("--dust-warmth", "dust_warmth", self.dust_warmth),
             ("--roughness", "roughness_boost", self.roughness),
             (
                 "--sub-clean-cutoff",
@@ -2294,41 +2384,15 @@ impl SculptOverrides {
                 }
             }
         }
-        if let Some(st) = self.pitch_semitones {
-            let (min_st, max_st) = if extreme {
-                (-48.0, 48.0)
-            } else {
-                (-24.0, 24.0)
-            };
-            if st < min_st || st > max_st {
-                let clamped = st.clamp(min_st, max_st);
-                let mode_hint = if extreme {
-                    "extreme bounds"
-                } else {
-                    "nominal bounds without --extreme"
-                };
-                warnings.push(format!(
-                    "warning: --pitch-semitones value {st} exceeds {mode_hint} [{min_st} .. {max_st}]; clamping to {clamped}"
-                ));
-            }
-        }
         warnings
-    }
-
-    fn clamped_semitones(&self, extreme: bool) -> Option<f64> {
-        self.pitch_semitones.map(|st| {
-            let (min_st, max_st) = if extreme {
-                (-48.0, 48.0)
-            } else {
-                (-24.0, 24.0)
-            };
-            st.clamp(min_st, max_st)
-        })
     }
 
     fn apply_to(&self, params: &mut SculptParams) {
         if let Some(v) = self.pitch_erb {
             params.macros.pitch_shift_erb = v;
+        }
+        if let Some(v) = self.pitch_semitones {
+            params.macros.pitch_shift_semitones = v;
         }
         if let Some(v) = self.dispersion {
             params.macros.dispersion_stretch = v;
@@ -2397,6 +2461,24 @@ impl SculptOverrides {
         }
         if let Some(v) = self.duck_dust {
             params.nonlinear.duck_dust = v;
+        }
+        if let Some(v) = self.body_squeeze {
+            params.nonlinear.body_squeeze = Some(v);
+        }
+        if let Some(v) = self.hits_squeeze {
+            params.nonlinear.hits_squeeze = Some(v);
+        }
+        if let Some(v) = self.dust_squeeze {
+            params.nonlinear.dust_squeeze = Some(v);
+        }
+        if let Some(v) = self.body_warmth {
+            params.nonlinear.body_warmth = Some(v);
+        }
+        if let Some(v) = self.hits_warmth {
+            params.nonlinear.hits_warmth = Some(v);
+        }
+        if let Some(v) = self.dust_warmth {
+            params.nonlinear.dust_warmth = Some(v);
         }
         if let Some(v) = self.roughness {
             params.psycho.roughness_boost = v;
@@ -2490,7 +2572,7 @@ fn export_selected_stems(
                 None,
             )
         })?;
-        let metrics = compute_audio_metrics(&res.audio);
+        let metrics = compute_audio_metrics_with_quantized(&res.audio, Some(bit_depth));
         infos.push(StemRenderInfo {
             layer,
             output_path: out_wav.to_string_lossy().to_string(),
@@ -2504,13 +2586,215 @@ fn export_selected_stems(
     Ok(infos)
 }
 
+fn format_ir_summary_json(anatomy: &SoundAnatomy, indent: &str) -> String {
+    let mut tracks_arr = String::from("[");
+    for (idx, tr) in anatomy.tonal.tracks.iter().take(64).enumerate() {
+        if idx > 0 {
+            tracks_arr.push_str(", ");
+        }
+        let peak_amp = tr
+            .points
+            .iter()
+            .map(|p| (p.amp_smooth + p.amp_drift).abs())
+            .fold(0.0_f64, f64::max);
+        let mean_erb = if tr.points.is_empty() {
+            0.0
+        } else {
+            tr.points.iter().map(|p| p.erb_smooth).sum::<f64>() / tr.points.len() as f64
+        };
+        tracks_arr.push_str(&format!(
+            "{{\"id\": {}, \"channel\": {}, \"onset_frame\": {}, \"points\": {}, \"mean_erb\": {}, \"peak_amp\": {}}}",
+            tr.id,
+            tr.channel,
+            tr.onset_frame,
+            tr.points.len(),
+            fmt_json_f64(mean_erb),
+            fmt_json_f64(peak_amp),
+        ));
+    }
+    tracks_arr.push(']');
+
+    let mut events_arr = String::from("[");
+    for (idx, ev) in anatomy.transients.events.iter().take(64).enumerate() {
+        if idx > 0 {
+            events_arr.push_str(", ");
+        }
+        let peak = ev
+            .local_waveform
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0_f64, f64::max);
+        events_arr.push_str(&format!(
+            "{{\"id\": {}, \"channel\": {}, \"peak_sample\": {}, \"frame_index\": {}, \"duration_samples\": {}, \"peak_amp\": {}}}",
+            ev.id,
+            ev.channel,
+            ev.peak_sample,
+            ev.frame_index,
+            ev.duration_samples,
+            fmt_json_f64(peak),
+        ));
+    }
+    events_arr.push(']');
+
+    format!(
+        "{{\n\
+{indent}  \"format\": \"SWIR0001\",\n\
+{indent}  \"tonal_track_count\": {},\n\
+{indent}  \"tonal_tracks_sample\": {},\n\
+{indent}  \"transient_event_count\": {},\n\
+{indent}  \"transient_events_sample\": {},\n\
+{indent}  \"dust\": {{\"num_frames\": {}, \"num_bands\": {}, \"residual_samples\": {}}}\n\
+{indent}}}",
+        anatomy.tonal.tracks.len(),
+        tracks_arr,
+        anatomy.transients.events.len(),
+        events_arr,
+        anatomy.dust.num_frames,
+        anatomy.grid.num_bands,
+        anatomy
+            .dust
+            .raw_residual
+            .first()
+            .map(|c| c.len())
+            .unwrap_or(0)
+    )
+}
+
+fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
+    const VALID_FLAGS: &[&str] = &["-h", "--help", "--json", "-q", "--quiet"];
+    let mut ir_path: Option<String> = None;
+    let mut json_output = false;
+    let mut quiet = false;
+    let mut end_of_options = false;
+
+    for arg in args {
+        if !end_of_options && arg == "--" {
+            end_of_options = true;
+            continue;
+        }
+        if !end_of_options && arg.starts_with('-') && arg != "-" {
+            match arg.as_str() {
+                "-h" | "--help" => return print_subcommand_help("inspect-ir"),
+                "--json" => json_output = true,
+                "-q" | "--quiet" => quiet = true,
+                flag => return Err(unknown_flag_error(flag, "inspect-ir", VALID_FLAGS)),
+            }
+        } else {
+            if ir_path.is_some() {
+                return Err(CliError::usage(
+                    format!("unexpected extra positional argument '{arg}'"),
+                    Some("usage: sacredwaves inspect-ir <file.ir> [--json]".to_string()),
+                ));
+            }
+            ir_path = Some(arg.clone());
+        }
+    }
+
+    let raw_ir = ir_path.ok_or_else(|| {
+        CliError::usage(
+            "inspect-ir requires <file.ir>",
+            Some("run 'sacredwaves inspect-ir --help' for usage".to_string()),
+        )
+    })?;
+    let path = expand_tilde(&raw_ir);
+    let anatomy = load_anatomy_ir(&path)?;
+    let duration_sec = if anatomy.sample_rate > 0 {
+        anatomy.total_samples as f64 / anatomy.sample_rate as f64
+    } else {
+        0.0
+    };
+    let profile = DefaultMacroExtractor::new().extract_summary(&anatomy);
+    let layer_energies = compute_anatomy_layer_energies(&anatomy);
+    let layer_percentages = compute_layer_percentages(layer_energies);
+    let partial_count = anatomy.tonal.tracks.len();
+    let partial_point_count: usize = anatomy.tonal.tracks.iter().map(|t| t.points.len()).sum();
+    let transient_count = anatomy.transients.events.len();
+    let dust_rms = compute_dust_rms(&anatomy);
+
+    if json_output {
+        out_println!(
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"ir_path\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {}\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {}\n  }},\n  \"ir\": {}\n}}",
+            json_str(TOOL_VERSION),
+            json_str(&path.to_string_lossy()),
+            anatomy.sample_rate,
+            anatomy.num_channels,
+            anatomy.total_samples,
+            fmt_json_f64(duration_sec),
+            format_json_f64_array(&layer_energies),
+            format_json_f64_array(&layer_percentages),
+            anatomy.grid.fft_size,
+            anatomy.grid.hop_size,
+            partial_count,
+            partial_point_count,
+            transient_count,
+            fmt_json_f64(dust_rms),
+            anatomy.dust.num_frames,
+            anatomy.grid.num_bands,
+            fmt_json_f64(profile.tonal_energy_ratio),
+            fmt_json_f64(profile.transient_density_hz),
+            fmt_json_f64(profile.transient_energy_ratio),
+            fmt_json_f64(profile.dust_energy_ratio),
+            fmt_json_f64(profile.mean_erb_centroid),
+            fmt_json_f64(profile.mean_centroid_hz),
+            fmt_json_f64(profile.drift_volatility),
+            fmt_json_f64(profile.roughness_index),
+            fmt_json_f64(profile.sub_bass_ratio),
+            fmt_json_f64(profile.spectral_spread_erb),
+            profile.significant_partial_count,
+            fmt_json_f64(profile.sub_lr_correlation),
+            format_ir_summary_json(&anatomy, "  "),
+        );
+    } else {
+        out_println!("IR Cache:             {}", path.display());
+        out_println!(
+            "Audio Format:         {} Hz, {} ch, {} samples ({:.3} s) [FFT {}, hop {}]",
+            anatomy.sample_rate,
+            anatomy.num_channels,
+            anatomy.total_samples,
+            duration_sec,
+            anatomy.grid.fft_size,
+            anatomy.grid.hop_size
+        );
+        out_println!(
+            "Body / Hits / Dust:   {:.1}% / {:.1}% / {:.1}%",
+            profile.tonal_energy_ratio * 100.0,
+            profile.transient_energy_ratio * 100.0,
+            profile.dust_energy_ratio * 100.0
+        );
+        out_println!(
+            "Brightness Center:    ~{:.0} Hz ({:.2} ERB)",
+            profile.mean_centroid_hz,
+            profile.mean_erb_centroid
+        );
+        out_println!(
+            "Hits Rate:            {:.2} hits/s ({} hits)",
+            profile.transient_density_hz,
+            transient_count
+        );
+        out_println!("Pitch Drift:          {:.4} ERB", profile.drift_volatility);
+        if !quiet {
+            out_println!(
+                "Partials & Texture:   {} tracks ({} significant, {} pts), Dust RMS {:.5}, Sub L/R corr {:.3}",
+                partial_count,
+                profile.significant_partial_count,
+                partial_point_count,
+                dust_rms,
+                profile.sub_lr_correlation
+            );
+        }
+    }
+    Ok(())
+}
+
 fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
     const VALID_FLAGS: &[&str] = &[
         "-h",
         "--help",
         "--fft-size",
         "--max-seconds",
+        "--fast",
         "--export-ir",
+        "--include-ir",
         "--json",
         "-q",
         "--quiet",
@@ -2518,7 +2802,9 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
     let mut input_path: Option<String> = None;
     let mut fft_size: usize = 2048;
     let mut max_seconds: Option<f64> = None;
+    let mut fast = false;
     let mut export_ir_path: Option<PathBuf> = None;
+    let mut include_ir = false;
     let mut json_output = false;
     let mut quiet = false;
     let mut end_of_options = false;
@@ -2538,10 +2824,12 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
                 "--max-seconds" => {
                     max_seconds = Some(parse_nonnegative_f64_arg(args, &mut i, arg)?);
                 }
+                "--fast" => fast = true,
                 "--export-ir" => {
                     let raw = next_value(args, &mut i, arg)?;
                     export_ir_path = Some(validate_output_path(&raw, arg)?);
                 }
+                "--include-ir" => include_ir = true,
                 "--json" => json_output = true,
                 "-q" | "--quiet" => quiet = true,
                 flag => {
@@ -2571,10 +2859,15 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
     })?;
     let input_label = display_input_label(&raw_input);
 
-    let audio = load_audio_input(&raw_input)?;
-    let audio = trim_audio(audio, max_seconds)?;
+    let t_analyze_start = Instant::now();
+    let raw_audio = load_audio_input(&raw_input)?;
+    let original_samples = raw_audio.num_frames();
+    let original_duration_sec = raw_audio.duration_sec();
+    let audio = trim_audio(raw_audio, max_seconds)?;
+    let was_trimmed = audio.num_frames() < original_samples;
     let metrics = compute_audio_metrics(&audio);
 
+    let t_dec = Instant::now();
     let decomposer = DefaultMorphologyDecomposer::with_fft_size(fft_size);
     let anatomy = decomposer.decompose(&audio).map_err(|e| {
         CliError::runtime(
@@ -2582,6 +2875,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             None,
         )
     })?;
+    let decompose_ms = t_dec.elapsed().as_millis();
 
     if let Some(ref ir_path) = export_ir_path {
         save_anatomy_ir(ir_path, &anatomy)?;
@@ -2590,27 +2884,42 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
     let extractor = DefaultMacroExtractor::new();
     let profile = extractor.extract_summary(&anatomy);
 
-    let synthesizer = PhaseCoherentSynthesizer::new();
-    let rebuild: SynthesizeResult = synthesizer
-        .synthesize_with_stats(&anatomy, 1.0, 0.0, true, LayerMask::default(), None)
-        .ok_or_else(|| CliError::runtime("identity synthesis failed unexpectedly", None))?;
-    let identity_null_db = compute_identity_null_db(&audio, &rebuild.audio);
+    let (ceiling_samples, identity_null_db, tonal_plus_transient_capture_db, layer_energies) =
+        if fast {
+            (0, None, None, compute_anatomy_layer_energies(&anatomy))
+        } else {
+            let synthesizer = PhaseCoherentSynthesizer::new();
+            let rebuild: SynthesizeResult = synthesizer
+                .synthesize_with_stats(&anatomy, 1.0, 0.0, true, LayerMask::default(), None)
+                .ok_or_else(|| CliError::runtime("identity synthesis failed unexpectedly", None))?;
+            let id_null = compute_identity_null_db(&audio, &rebuild.audio);
 
-    let capture_res: SynthesizeResult = synthesizer
-        .synthesize_with_stats(
-            &anatomy,
-            1.0,
-            0.0,
-            true,
-            LayerMask {
-                tonal: true,
-                transients: true,
-                dust: false,
-            },
-            None,
-        )
-        .ok_or_else(|| CliError::runtime("tonal+transient synthesis failed unexpectedly", None))?;
-    let tonal_plus_transient_capture_db = compute_identity_null_db(&audio, &capture_res.audio);
+            let capture_res: SynthesizeResult = synthesizer
+                .synthesize_with_stats(
+                    &anatomy,
+                    1.0,
+                    0.0,
+                    true,
+                    LayerMask {
+                        tonal: true,
+                        transients: true,
+                        dust: false,
+                    },
+                    None,
+                )
+                .ok_or_else(|| {
+                    CliError::runtime("tonal+transient synthesis failed unexpectedly", None)
+                })?;
+            let capture_db = compute_identity_null_db(&audio, &capture_res.audio);
+            (
+                rebuild.ceiling_samples,
+                Some(id_null),
+                Some(capture_db),
+                rebuild.layer_energies,
+            )
+        };
+    let layer_percentages = compute_layer_percentages(layer_energies);
+    let analyze_ms = t_analyze_start.elapsed().as_millis();
 
     let partial_count = anatomy.tonal.tracks.len();
     let partial_point_count: usize = anatomy.tonal.tracks.iter().map(|t| t.points.len()).sum();
@@ -2622,31 +2931,47 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             .as_ref()
             .map(|p| json_str(&p.to_string_lossy()))
             .unwrap_or_else(|| "null".to_string());
+        let id_null_json = identity_null_db
+            .map(fmt_json_f64)
+            .unwrap_or_else(|| "null".to_string());
+        let capture_json = tonal_plus_transient_capture_db
+            .map(fmt_json_f64)
+            .unwrap_or_else(|| "null".to_string());
+        let include_ir_json = if include_ir {
+            format!(",\n  \"ir\": {}", format_ir_summary_json(&anatomy, "  "))
+        } else {
+            String::new()
+        };
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"significant_partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"sub_lr_correlation\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {},\n    \"band_energy_histogram\": [{}],\n    \"band_loudness_histogram\": [{}]\n  }}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {},\n    \"band_energy_histogram\": [{}],\n    \"band_loudness_histogram\": [{}]\n  }}{}\n}}",
+            json_str(TOOL_VERSION),
             json_str(&input_label),
             ir_json,
             anatomy.sample_rate,
             anatomy.num_channels,
             anatomy.total_samples,
             fmt_json_f64(metrics.duration_sec),
+            was_trimmed,
+            fmt_json_f64(original_duration_sec),
+            decompose_ms,
+            analyze_ms,
             fmt_json_f64(metrics.rms),
             fmt_json_f64(metrics.peak),
             fmt_json_f64(metrics.rms_dbfs),
             fmt_json_f64(metrics.peak_dbfs),
             fmt_json_f64(metrics.crest_factor_db),
-            rebuild.ceiling_samples,
-            fmt_json_f64(identity_null_db),
-            fmt_json_f64(tonal_plus_transient_capture_db),
+            ceiling_samples,
+            id_null_json,
+            capture_json,
+            format_json_f64_array(&layer_energies),
+            format_json_f64_array(&layer_percentages),
             format_per_channel_json(&metrics.per_channel, "  "),
             anatomy.grid.fft_size,
             anatomy.grid.hop_size,
             partial_count,
-            profile.significant_partial_count,
             partial_point_count,
             transient_count,
             fmt_json_f64(dust_rms),
-            fmt_json_f64(profile.sub_lr_correlation),
             anatomy.dust.num_frames,
             anatomy.grid.num_bands,
             format_json_f64_array(&anatomy.grid.band_center_hz),
@@ -2657,6 +2982,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             fmt_json_f64(profile.transient_energy_ratio),
             fmt_json_f64(profile.dust_energy_ratio),
             fmt_json_f64(profile.mean_erb_centroid),
+            fmt_json_f64(profile.mean_centroid_hz),
             fmt_json_f64(profile.drift_volatility),
             fmt_json_f64(profile.roughness_index),
             fmt_json_f64(profile.sub_bass_ratio),
@@ -2665,67 +2991,81 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             fmt_json_f64(profile.sub_lr_correlation),
             format_json_f64_array(&profile.band_energy_histogram),
             format_json_f64_array(&profile.band_loudness_histogram),
+            include_ir_json
         );
-    } else if !quiet {
+    } else {
         out_println!("Input:                {input_label}");
         out_println!(
-            "Audio:                {} Hz, {} ch, {} samples ({:.3} s) [FFT {}, hop {}]",
+            "Audio:                {} Hz, {} ch, {} samples ({:.3} s{}) [FFT {}, hop {}]",
             anatomy.sample_rate,
             anatomy.num_channels,
             anatomy.total_samples,
             metrics.duration_sec,
+            if was_trimmed {
+                format!(", trimmed from {:.3} s", original_duration_sec)
+            } else {
+                String::new()
+            },
             anatomy.grid.fft_size,
             anatomy.grid.hop_size
         );
         out_println!(
-            "Levels:               RMS {:.5} ({:.2} dBFS), Peak {:.5} ({:.2} dBFS), Crest {:.2} dB",
-            metrics.rms,
+            "Levels:               RMS {:.2} dBFS, Peak {:.2} dBFS, Crest {:.2} dB",
             metrics.rms_dbfs,
-            metrics.peak,
             metrics.peak_dbfs,
             metrics.crest_factor_db
         );
         out_println!(
-            "Identity Null:        {:.2} dB (tonal+transient capture: {:.2} dB)",
-            identity_null_db,
-            tonal_plus_transient_capture_db
+            "Body / Hits / Dust:   {:.1}% / {:.1}% / {:.1}%",
+            profile.tonal_energy_ratio * 100.0,
+            profile.transient_energy_ratio * 100.0,
+            profile.dust_energy_ratio * 100.0
         );
         out_println!(
-            "3-Morphology IR:      {} partials ({} significant, {} pts), {} transients, Dust RMS {:.5}, Sub L/R corr {:.3}",
-            partial_count,
-            profile.significant_partial_count,
-            partial_point_count,
-            transient_count,
-            dust_rms,
-            profile.sub_lr_correlation
-        );
-        out_println!("Macro Profile:");
-        out_println!(
-            "  tonal_energy_ratio:     {:.4}",
-            profile.tonal_energy_ratio
-        );
-        out_println!(
-            "  transient_energy_ratio: {:.4}",
-            profile.transient_energy_ratio
-        );
-        out_println!("  dust_energy_ratio:      {:.4}", profile.dust_energy_ratio);
-        out_println!(
-            "  transient_density:      {:.4} Hz",
-            profile.transient_density_hz
-        );
-        out_println!(
-            "  mean_erb_centroid:      {:.4} ERB",
-            profile.mean_erb_centroid
-        );
-        out_println!(
-            "  spectral_spread_erb:    {:.4} ERB",
+            "Brightness Center:    ~{:.0} Hz ({:.2} ERB, spread {:.2} ERB)",
+            profile.mean_centroid_hz,
+            profile.mean_erb_centroid,
             profile.spectral_spread_erb
         );
-        out_println!("  drift_volatility:       {:.4}", profile.drift_volatility);
-        out_println!("  roughness_index:        {:.4}", profile.roughness_index);
-        out_println!("  sub_bass_ratio:         {:.4}", profile.sub_bass_ratio);
-        if let Some(ref ir_path) = export_ir_path {
-            out_println!("Saved IR cache:       {}", ir_path.display());
+        out_println!(
+            "Hits Rate:            {:.2} hits/s ({} hits)",
+            profile.transient_density_hz,
+            transient_count
+        );
+        out_println!("Pitch Drift:          {:.4} ERB", profile.drift_volatility);
+        out_println!(
+            "Sub-Bass (<100 Hz):   {:.1}% (L/R corr {:.3})",
+            profile.sub_bass_ratio * 100.0,
+            profile.sub_lr_correlation
+        );
+        if !quiet {
+            out_println!(
+                "Texture & Partials:   {} partials ({} significant, {} pts), Dust RMS {:.5}, Roughness {:.4}",
+                partial_count,
+                profile.significant_partial_count,
+                partial_point_count,
+                dust_rms,
+                profile.roughness_index
+            );
+            if let (Some(id_null), Some(capture_db)) =
+                (identity_null_db, tonal_plus_transient_capture_db)
+            {
+                out_println!(
+                    "Model Capture / Null: Lossless Null {:.2} dB (Body+Hits capture {:.2} dB)",
+                    id_null,
+                    capture_db
+                );
+            } else {
+                out_println!("Model Capture / Null: skipped (--fast)");
+            }
+            out_println!(
+                "Timing:               decompose {} ms, total {} ms",
+                decompose_ms,
+                analyze_ms
+            );
+            if let Some(ref ir_path) = export_ir_path {
+                out_println!("Saved IR cache:       {}", ir_path.display());
+            }
         }
     }
 
@@ -2759,7 +3099,7 @@ fn format_stems_json_field(stems_info: &[StemRenderInfo]) -> String {
     for (idx, st) in stems_info.iter().enumerate() {
         let comma = if idx + 1 < stems_info.len() { "," } else { "" };
         s.push_str(&format!(
-            "    {{\n      \"layer\": {},\n      \"output_path\": {},\n      \"duration_sec\": {},\n      \"rms\": {},\n      \"peak\": {},\n      \"rms_dbfs\": {},\n      \"peak_dbfs\": {},\n      \"pre_ceiling_peak_dbfs\": {},\n      \"crest_factor_db\": {},\n      \"ceiling_samples\": {},\n      \"limited_samples\": {},\n      \"over_0dbfs_samples\": {}\n    }}{}\n",
+            "    {{\n      \"layer\": {},\n      \"output_path\": {},\n      \"duration_sec\": {},\n      \"rms\": {},\n      \"peak\": {},\n      \"rms_dbfs\": {},\n      \"peak_dbfs\": {},\n      \"pre_ceiling_peak_dbfs\": {},\n      \"crest_factor_db\": {},\n      \"clipped_samples\": {},\n      \"ceiling_samples\": {},\n      \"limited_samples\": {},\n      \"over_0dbfs_samples\": {}\n    }}{}\n",
             json_str(st.layer),
             json_str(&st.output_path),
             fmt_json_f64(st.metrics.duration_sec),
@@ -2769,6 +3109,7 @@ fn format_stems_json_field(stems_info: &[StemRenderInfo]) -> String {
             fmt_json_f64(st.metrics.peak_dbfs),
             fmt_json_f64(st.pre_ceiling_peak_dbfs),
             fmt_json_f64(st.metrics.crest_factor_db),
+            st.metrics.clipped_samples,
             st.ceiling_samples,
             st.limited_samples,
             st.over_0dbfs_samples,
@@ -2779,6 +3120,41 @@ fn format_stems_json_field(stems_info: &[StemRenderInfo]) -> String {
     s
 }
 
+fn check_clipping_warning(
+    bit_depth: ExportBitDepth,
+    bit_depth_explicit: bool,
+    clipped_samples: usize,
+) -> Option<String> {
+    if bit_depth_explicit && clipped_samples > 0 {
+        let bits = match bit_depth {
+            ExportBitDepth::Pcm16 => 16,
+            ExportBitDepth::Pcm24 => 24,
+            ExportBitDepth::Float32 => return None,
+        };
+        Some(format!(
+            "warning: {clipped_samples} samples clipped at 0 dBFS in {bits}-bit PCM; pass --bit-depth 32f to preserve >0 dBFS headroom"
+        ))
+    } else {
+        None
+    }
+}
+
+fn maybe_auto_promote_float32(
+    bypass_ceiling: bool,
+    bit_depth: &mut ExportBitDepth,
+    bit_depth_explicit: bool,
+    quiet: bool,
+) {
+    if bypass_ceiling && !bit_depth_explicit {
+        *bit_depth = ExportBitDepth::Float32;
+        if !quiet {
+            eprintln!(
+                "note: --bypass-ceiling enabled without --bit-depth; auto-promoting WAV export to 32-bit Float to preserve >0 dBFS headroom"
+            );
+        }
+    }
+}
+
 fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     const VALID_FLAGS: &[&str] = &[
         "-h",
@@ -2786,6 +3162,9 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "-o",
         "--output",
         "--out-dir",
+        "--prefix",
+        "--suffix",
+        "--continue-on-error",
         "--preset",
         "--params-json",
         "--write-patch",
@@ -2824,9 +3203,17 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "--tonal-nl",
         "--transient-nl",
         "--preserve-transients",
+        "--bypass-hits-fx",
         "--preserve-transient-crest",
+        "--bypass-hits-squeeze",
         "--dust-nl",
         "--duck-dust",
+        "--body-squeeze",
+        "--hits-squeeze",
+        "--dust-squeeze",
+        "--body-warmth",
+        "--hits-warmth",
+        "--dust-warmth",
         "--dissonance",
         "--roughness",
         "--sub-clean-cutoff",
@@ -2844,6 +3231,9 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     let mut inputs: Vec<String> = Vec::new();
     let mut output_target: Option<OutputTarget> = None;
     let mut out_dir: Option<PathBuf> = None;
+    let mut prefix = String::new();
+    let mut suffix = String::new();
+    let mut continue_on_error = false;
     let mut preset_name: Option<String> = None;
     let mut params_json_spec: Option<String> = None;
     let mut write_patch_target_opt: Option<OutputTarget> = None;
@@ -2854,6 +3244,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     let mut save_ir_path: Option<PathBuf> = None;
     let mut load_ir_path: Option<PathBuf> = None;
     let mut bit_depth = ExportBitDepth::Pcm24;
+    let mut bit_depth_explicit = false;
     let mut max_seconds: Option<f64> = None;
     let mut mutate_amount: Option<f64> = None;
     let mut mutate_all = false;
@@ -2886,6 +3277,15 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                     let raw = next_value(args, &mut i, arg)?;
                     out_dir = Some(validate_output_path(&raw, arg)?);
                 }
+                "--prefix" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    prefix = sanitize_affix(&raw, arg)?;
+                }
+                "--suffix" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    suffix = sanitize_affix(&raw, arg)?;
+                }
+                "--continue-on-error" => continue_on_error = true,
                 "--preset" => preset_name = Some(next_value(args, &mut i, arg)?),
                 "--params-json" => params_json_spec = Some(next_value(args, &mut i, arg)?),
                 "--write-patch" => {
@@ -2921,6 +3321,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 "--bit-depth" => {
                     let val = next_value(args, &mut i, arg)?;
                     bit_depth = parse_bit_depth(&val)?;
+                    bit_depth_explicit = true;
                 }
                 "--max-seconds" => {
                     max_seconds = Some(parse_nonnegative_f64_arg(args, &mut i, arg)?);
@@ -3021,13 +3422,21 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     let mut params = SculptParams::default();
     let mut resolved_preset_slug: Option<String> = None;
     if let Some(ref name) = preset_name {
-        let spec = resolve_cli_preset(name).ok_or_else(|| unknown_preset_error(name))?;
+        let spec = presets::find_preset(name).ok_or_else(|| unknown_preset_error(name))?;
         resolved_preset_slug = Some(spec.slug.to_string());
         params = spec.params;
     }
     let mut json_mask: Option<LayerMask> = None;
     if let Some(ref json_spec) = params_json_spec {
         let raw = read_patch_json_raw(json_spec)?;
+        if let Ok(Some(mode)) = presets::parse_patch_mode(&raw) {
+            if mode.trim().eq_ignore_ascii_case("chimera") {
+                return Err(CliError::usage(
+                    "JSON patch specifies \"mode\": \"chimera\"",
+                    Some("use 'sacredwaves chimera' for mode='chimera' patches".to_string()),
+                ));
+            }
+        }
         let (merged_params, _, parsed_mask) = merge_patch_json_str(&params, None, &raw, json_spec)?;
         params = merged_params;
         json_mask = parsed_mask;
@@ -3035,19 +3444,25 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     overrides.apply_to(&mut params);
     let mask = solo_mute.resolve(json_mask);
 
-    let warnings = overrides.collect_range_warnings(params.extreme_physics);
+    let mut warnings = overrides.collect_range_warnings(params.extreme_physics);
     if !quiet {
-        for w in warnings {
+        for w in &warnings {
             eprintln!("{w}");
         }
     }
 
     presets::clamp_sculpt_params(&mut params);
-    let semitones = overrides.clamped_semitones(params.extreme_physics);
     if let Some(amt) = mutate_amount {
         apply_mutation(&mut params, None, amt, mutate_seed, mutate_all);
         presets::clamp_sculpt_params(&mut params);
     }
+
+    maybe_auto_promote_float32(
+        params.bypass_ceiling,
+        &mut bit_depth,
+        bit_depth_explicit,
+        quiet,
+    );
 
     if let Some(ref patch_target) = write_patch_target_opt {
         write_patch_target(patch_target, &params, None, mask)?;
@@ -3110,110 +3525,152 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         };
 
     let mut results = Vec::with_capacity(job_sources.len());
-    for (raw_in, ir_opt, unique_stem) in &job_sources {
-        let t0 = Instant::now();
-        let (in_label, mut anatomy) = if let Some(ir_path) = ir_opt {
-            (
-                ir_path.to_string_lossy().to_string(),
-                load_anatomy_ir(ir_path)?,
-            )
-        } else {
-            let label = display_input_label(raw_in);
-            let audio = load_audio_input(raw_in)?;
-            let audio = trim_audio(audio, max_seconds)?;
-            let anat = decomposer
-                .decompose(&audio)
-                .map_err(|e| CliError::runtime(format!("decomposition failed: {e}"), None))?;
-            if let Some(ref save_ir) = save_ir_path {
-                save_anatomy_ir(save_ir, &anat)?;
-            }
-            (label, anat)
-        };
+    let mut batch_errors: Vec<(String, String)> = Vec::new();
+    let show_progress = !quiet && !json_output && io::stderr().is_terminal();
 
-        if let Some(st) = semitones {
-            apply_semitone_pitch_shift(&mut anatomy, &params, st);
+    for (idx, (raw_in, ir_opt, unique_stem)) in job_sources.iter().enumerate() {
+        let in_label = if let Some(ir_path) = ir_opt {
+            ir_path.to_string_lossy().to_string()
+        } else {
+            display_input_label(raw_in)
+        };
+        if show_progress {
+            eprintln!(
+                "[{}/{}] Sculpting '{in_label}'...",
+                idx + 1,
+                job_sources.len()
+            );
         }
 
-        let sculpted = operator.apply(&anatomy, &params);
-        let res = synthesizer
-            .synthesize_with_stats(
-                &sculpted,
-                params.macros.time_stretch,
-                params.output_gain_db,
-                params.bypass_ceiling,
-                mask,
-                None,
-            )
-            .ok_or_else(|| CliError::runtime("synthesis cancelled unexpectedly", None))?;
-        let elapsed_ms = t0.elapsed().as_millis();
+        let job_res: Result<SculptJobResult, CliError> = (|| {
+            let t0 = Instant::now();
+            let anatomy = if let Some(ir_path) = ir_opt {
+                load_anatomy_ir(ir_path)?
+            } else {
+                let audio = load_audio_input(raw_in)?;
+                let audio = trim_audio(audio, max_seconds)?;
+                let anat = decomposer
+                    .decompose(&audio)
+                    .map_err(|e| CliError::runtime(format!("decomposition failed: {e}"), None))?;
+                if let Some(ref save_ir) = save_ir_path {
+                    save_anatomy_ir(save_ir, &anat)?;
+                }
+                anat
+            };
 
-        let target = if let Some(ref ot) = output_target {
-            ot.clone()
-        } else {
-            let dir = out_dir.as_ref().expect("validated out_dir");
-            OutputTarget::File(dir.join(format!("{unique_stem}.wav")))
-        };
+            let sculpted = operator.apply(&anatomy, &params);
+            let res = synthesizer
+                .synthesize_with_stats(
+                    &sculpted,
+                    params.macros.time_stretch,
+                    params.output_gain_db,
+                    params.bypass_ceiling,
+                    mask,
+                    None,
+                )
+                .ok_or_else(|| CliError::runtime("synthesis cancelled unexpectedly", None))?;
+            let elapsed_ms = t0.elapsed().as_millis();
 
-        let output_label = match &target {
-            OutputTarget::Stdout => {
-                let bytes = audio_io::encode_wav_bytes(&res.audio, bit_depth).map_err(|e| {
-                    CliError::runtime(format!("failed to encode WAV for stdout: {e}"), None)
-                })?;
-                write_stdout_bytes(&bytes);
-                "-".to_string()
+            let target = if let Some(ref ot) = output_target {
+                ot.clone()
+            } else {
+                let dir = out_dir.as_ref().expect("validated out_dir");
+                OutputTarget::File(dir.join(format!("{prefix}{unique_stem}{suffix}.wav")))
+            };
+
+            let output_label = match &target {
+                OutputTarget::Stdout => {
+                    let bytes = audio_io::encode_wav_bytes(&res.audio, bit_depth).map_err(|e| {
+                        CliError::runtime(format!("failed to encode WAV for stdout: {e}"), None)
+                    })?;
+                    write_stdout_bytes(&bytes);
+                    "-".to_string()
+                }
+                OutputTarget::File(out_path) => {
+                    ensure_parent_dir(out_path)?;
+                    audio_io::save_wav(out_path, &res.audio, bit_depth).map_err(|e| {
+                        CliError::runtime(
+                            format!("failed to write '{}': {e}", out_path.display()),
+                            None,
+                        )
+                    })?;
+                    out_path.to_string_lossy().to_string()
+                }
+            };
+
+            let stems_info = if let Some(ref stems_dir) = export_stems_dir {
+                let stem_base = stem_prefix_from_output(
+                    if job_sources.len() == 1 {
+                        stem_prefix.as_deref()
+                    } else {
+                        None
+                    },
+                    output_target.as_ref(),
+                    &format!("{prefix}{unique_stem}{suffix}"),
+                );
+                Some(export_selected_stems(
+                    &synthesizer,
+                    &sculpted,
+                    &params,
+                    stems_dir,
+                    &stem_base,
+                    bit_depth,
+                    mask,
+                )?)
+            } else {
+                None
+            };
+
+            let metrics = compute_audio_metrics_with_quantized(&res.audio, Some(bit_depth));
+            let layer_percentages = compute_layer_percentages(res.layer_energies);
+            Ok(SculptJobResult {
+                input_label: in_label.clone(),
+                output_label,
+                elapsed_ms,
+                sample_rate: res.audio.sample_rate,
+                channels: res.audio.channels.len(),
+                metrics,
+                pre_ceiling_peak_dbfs: amp_to_dbfs(res.pre_ceiling_peak),
+                ceiling_samples: res.ceiling_samples,
+                limited_samples: res.limited_samples,
+                over_0dbfs_samples: res.over_0dbfs_samples,
+                layer_energies: res.layer_energies,
+                layer_percentages,
+                stems_info,
+            })
+        })();
+
+        match job_res {
+            Ok(item) => {
+                if let Some(clip_warn) = check_clipping_warning(
+                    bit_depth,
+                    bit_depth_explicit,
+                    item.metrics.clipped_samples,
+                ) {
+                    if !quiet {
+                        eprintln!("{clip_warn}");
+                    }
+                    warnings.push(clip_warn);
+                }
+                results.push(item);
             }
-            OutputTarget::File(out_path) => {
-                ensure_parent_dir(out_path)?;
-                audio_io::save_wav(out_path, &res.audio, bit_depth).map_err(|e| {
-                    CliError::runtime(
-                        format!("failed to write '{}': {e}", out_path.display()),
-                        None,
-                    )
-                })?;
-                out_path.to_string_lossy().to_string()
+            Err(err) if continue_on_error && out_dir.is_some() => {
+                let msg = err.message;
+                if !quiet {
+                    eprintln!("warning: skipping '{in_label}': {msg}");
+                }
+                warnings.push(format!("warning: skipped '{in_label}': {msg}"));
+                batch_errors.push((in_label, msg));
             }
-        };
+            Err(err) => return Err(err),
+        }
+    }
 
-        let stems_info = if let Some(ref stems_dir) = export_stems_dir {
-            let prefix = stem_prefix_from_output(
-                if job_sources.len() == 1 {
-                    stem_prefix.as_deref()
-                } else {
-                    None
-                },
-                output_target.as_ref(),
-                unique_stem,
-            );
-            Some(export_selected_stems(
-                &synthesizer,
-                &sculpted,
-                &params,
-                stems_dir,
-                &prefix,
-                bit_depth,
-                mask,
-            )?)
-        } else {
-            None
-        };
-
-        let metrics = compute_audio_metrics(&res.audio);
-        let layer_percentages = compute_layer_percentages(res.layer_energies);
-        results.push(SculptJobResult {
-            input_label: in_label,
-            output_label,
-            elapsed_ms,
-            sample_rate: res.audio.sample_rate,
-            channels: res.audio.channels.len(),
-            metrics,
-            pre_ceiling_peak_dbfs: amp_to_dbfs(res.pre_ceiling_peak),
-            ceiling_samples: res.ceiling_samples,
-            limited_samples: res.limited_samples,
-            over_0dbfs_samples: res.over_0dbfs_samples,
-            layer_energies: res.layer_energies,
-            layer_percentages,
-            stems_info,
-        });
+    if results.is_empty() && !batch_errors.is_empty() {
+        return Err(CliError::runtime(
+            format!("all {} batch sculpt inputs failed", batch_errors.len()),
+            None,
+        ));
     }
 
     let wrote_stdout_wav = matches!(output_target, Some(OutputTarget::Stdout));
@@ -3225,25 +3682,23 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         .as_deref()
         .map(json_str)
         .unwrap_or_else(|| "null".to_string());
+    let warnings_refs: Vec<&str> = warnings.iter().map(|s| s.as_str()).collect();
+    let warnings_json = format_json_str_array(&warnings_refs);
 
     if json_output {
-        if results.len() == 1 {
+        if results.len() == 1 && out_dir.is_none() {
             let r = &results[0];
             let stems_json = r
                 .stems_info
                 .as_deref()
                 .map(format_stems_json_field)
                 .unwrap_or_default();
-            let semitones_json = semitones
-                .map(|st| format!(",\n  \"pitch_semitones\": {}", fmt_json_f64(st)))
-                .unwrap_or_default();
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"output_path\": {},\n  \"bit_depth\": {},\n  \"preset\": {}{},\n  \"render_ms\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"pre_ceiling_peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"limited_samples\": {},\n  \"over_0dbfs_samples\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"layer_mask\": {},\n  \"params\": {},\n  \"per_channel\": {}{}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"output_path\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"render_ms\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"pre_ceiling_peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"clipped_samples\": {},\n  \"ceiling_samples\": {},\n  \"limited_samples\": {},\n  \"over_0dbfs_samples\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"params\": {},\n  \"per_channel\": {}{}\n}}",
                 json_str(&r.input_label),
                 json_str(&r.output_label),
                 json_str(bit_depth_label(bit_depth)),
                 preset_json,
-                semitones_json,
                 r.elapsed_ms,
                 r.sample_rate,
                 r.channels,
@@ -3255,13 +3710,15 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 fmt_json_f64(r.metrics.peak_dbfs),
                 fmt_json_f64(r.pre_ceiling_peak_dbfs),
                 fmt_json_f64(r.metrics.crest_factor_db),
+                r.metrics.clipped_samples,
                 r.ceiling_samples,
                 r.limited_samples,
                 r.over_0dbfs_samples,
                 format_json_f64_array(&r.layer_energies),
                 format_json_f64_array(&r.layer_percentages),
                 format_layer_mask_json(mask),
-                format_sculpt_params_json(&params, "  "),
+                warnings_json,
+                presets::format_sculpt_params_json(&params),
                 format_per_channel_json(&r.metrics.per_channel, "  "),
                 stems_json
             );
@@ -3274,7 +3731,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
             for (idx, r) in results.iter().enumerate() {
                 let comma = if idx + 1 < results.len() { "," } else { "" };
                 arr.push_str(&format!(
-                    "    {{\n      \"input_path\": {},\n      \"output_path\": {},\n      \"render_ms\": {},\n      \"duration_sec\": {},\n      \"rms_dbfs\": {},\n      \"peak_dbfs\": {},\n      \"pre_ceiling_peak_dbfs\": {},\n      \"crest_factor_db\": {},\n      \"ceiling_samples\": {},\n      \"limited_samples\": {},\n      \"over_0dbfs_samples\": {},\n      \"layer_percentages\": [{}]\n    }}{}\n",
+                    "    {{\n      \"input_path\": {},\n      \"output_path\": {},\n      \"render_ms\": {},\n      \"duration_sec\": {},\n      \"rms_dbfs\": {},\n      \"peak_dbfs\": {},\n      \"pre_ceiling_peak_dbfs\": {},\n      \"crest_factor_db\": {},\n      \"clipped_samples\": {},\n      \"ceiling_samples\": {},\n      \"limited_samples\": {},\n      \"over_0dbfs_samples\": {},\n      \"layer_percentages\": [{}]\n    }}{}\n",
                     json_str(&r.input_label),
                     json_str(&r.output_label),
                     r.elapsed_ms,
@@ -3283,6 +3740,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                     fmt_json_f64(r.metrics.peak_dbfs),
                     fmt_json_f64(r.pre_ceiling_peak_dbfs),
                     fmt_json_f64(r.metrics.crest_factor_db),
+                    r.metrics.clipped_samples,
                     r.ceiling_samples,
                     r.limited_samples,
                     r.over_0dbfs_samples,
@@ -3291,21 +3749,36 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 ));
             }
             arr.push_str("  ]");
+            let mut err_arr = String::from("[");
+            for (idx, (inp, msg)) in batch_errors.iter().enumerate() {
+                if idx > 0 {
+                    err_arr.push_str(", ");
+                }
+                err_arr.push_str(&format!(
+                    "{{\"input_path\": {}, \"error\": {}}}",
+                    json_str(inp),
+                    json_str(msg)
+                ));
+            }
+            err_arr.push(']');
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"count\": {},\n  \"layer_mask\": {},\n  \"params\": {},\n  \"renders\": {}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"params\": {},\n  \"renders\": {}\n}}",
                 json_str(&dir_str),
                 json_str(bit_depth_label(bit_depth)),
                 preset_json,
                 results.len(),
+                batch_errors.len(),
                 format_layer_mask_json(mask),
-                format_sculpt_params_json(&params, "  "),
+                warnings_json,
+                err_arr,
+                presets::format_sculpt_params_json(&params),
                 arr
             );
         }
     } else if !quiet {
         for r in &results {
             out_println!(
-                "Sculpted '{}' -> '{}' ({}, {:.3} s, RMS {:.2} dBFS, Peak {:.2} dBFS [pre-ceil {:.2} dBFS], Crest {:.2} dB, over0={}, limited={}, layers Body {:.1}%/Hits {:.1}%/Dust {:.1}%, {} ms)",
+                "Sculpted '{}' -> '{}' ({}, {:.3} s, RMS {:.2} dBFS, Peak {:.2} dBFS [pre-ceil {:.2} dBFS], Crest {:.2} dB, clipped={}, over0={}, limited={}, layers Body {:.1}%/Hits {:.1}%/Dust {:.1}%, {} ms)",
                 r.input_label,
                 r.output_label,
                 bit_depth_label(bit_depth),
@@ -3314,6 +3787,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 r.metrics.peak_dbfs,
                 r.pre_ceiling_peak_dbfs,
                 r.metrics.crest_factor_db,
+                r.metrics.clipped_samples,
                 r.over_0dbfs_samples,
                 r.limited_samples,
                 r.layer_percentages[0],
@@ -3326,6 +3800,12 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                     out_println!("  stem [{}] -> {}", st.layer, st.output_path);
                 }
             }
+        }
+        if results.len() == 1 {
+            out_println!(
+                "Tip: audition '{}' with afplay / your audio player, or drag it into your DAW.",
+                results[0].output_label
+            );
         }
     }
 
@@ -3385,6 +3865,10 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--help",
         "-o",
         "--output",
+        "--out-dir",
+        "--prefix",
+        "--suffix",
+        "--continue-on-error",
         "--recipe",
         "--preset",
         "--params-json",
@@ -3394,9 +3878,12 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--solo",
         "--mute",
         "--fft-size",
+        "--save-ir",
+        "--load-ir",
         "--align",
         "--body",
         "--drift",
+        "--donor-drift",
         "--transients",
         "--dust",
         "--bit-depth",
@@ -3426,9 +3913,17 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--tonal-nl",
         "--transient-nl",
         "--preserve-transients",
+        "--bypass-hits-fx",
         "--preserve-transient-crest",
+        "--bypass-hits-squeeze",
         "--dust-nl",
         "--duck-dust",
+        "--body-squeeze",
+        "--hits-squeeze",
+        "--dust-squeeze",
+        "--body-warmth",
+        "--hits-warmth",
+        "--dust-warmth",
         "--dissonance",
         "--roughness",
         "--sub-clean-cutoff",
@@ -3443,9 +3938,12 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--json",
     ];
 
-    let mut host_path: Option<String> = None;
-    let mut donor_path: Option<String> = None;
+    let mut positionals: Vec<String> = Vec::new();
     let mut output_target: Option<OutputTarget> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut prefix = String::new();
+    let mut suffix = String::new();
+    let mut continue_on_error = false;
     let mut recipe_name: Option<String> = None;
     let mut preset_name: Option<String> = None;
     let mut params_json_spec: Option<String> = None;
@@ -3454,7 +3952,10 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     let mut stem_prefix: Option<String> = None;
     let mut solo_mute = SoloMuteSelection::default();
     let mut fft_size: usize = 2048;
+    let mut save_ir_path: Option<PathBuf> = None;
+    let mut load_ir_path: Option<PathBuf> = None;
     let mut bit_depth = ExportBitDepth::Pcm24;
+    let mut bit_depth_explicit = false;
     let mut max_seconds: Option<f64> = None;
     let mut mutate_amount: Option<f64> = None;
     let mut mutate_all = false;
@@ -3473,7 +3974,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
             i += 1;
             continue;
         }
-        // On chimera, --drift is donor drift_from_donor and --micro-drift is micro_drift_scale.
+        // On chimera, --drift/--donor-drift is donor drift_from_donor and --micro-drift is micro_drift_scale.
         if !end_of_options && sculpt_ov.try_parse_flag(arg, args, &mut i, false)? {
             if arg == "--extreme" {
                 chimera_ov.extreme = true;
@@ -3488,6 +3989,19 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                     let raw = next_value(args, &mut i, arg)?;
                     output_target = Some(validate_wav_output(&raw, arg)?);
                 }
+                "--out-dir" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    out_dir = Some(validate_output_path(&raw, arg)?);
+                }
+                "--prefix" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    prefix = sanitize_affix(&raw, arg)?;
+                }
+                "--suffix" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    suffix = sanitize_affix(&raw, arg)?;
+                }
+                "--continue-on-error" => continue_on_error = true,
                 "--recipe" => recipe_name = Some(next_value(args, &mut i, arg)?),
                 "--preset" => preset_name = Some(next_value(args, &mut i, arg)?),
                 "--params-json" => params_json_spec = Some(next_value(args, &mut i, arg)?),
@@ -3513,12 +4027,22 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                     solo_mute.parse_mute(&val)?;
                 }
                 "--fft-size" => fft_size = parse_fft_size_arg(args, &mut i, arg)?,
+                "--save-ir" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    save_ir_path = Some(validate_output_path(&raw, arg)?);
+                }
+                "--load-ir" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    load_ir_path = Some(validate_output_path(&raw, arg)?);
+                }
                 "--align" => {
                     let raw = next_value(args, &mut i, arg)?;
                     chimera_ov.alignment = Some(parse_alignment(&raw)?);
                 }
                 "--body" => chimera_ov.body = Some(parse_unit_f64_arg(args, &mut i, arg)?),
-                "--drift" => chimera_ov.drift = Some(parse_unit_f64_arg(args, &mut i, arg)?),
+                "--drift" | "--donor-drift" => {
+                    chimera_ov.drift = Some(parse_unit_f64_arg(args, &mut i, arg)?);
+                }
                 "--transients" => {
                     chimera_ov.transients = Some(parse_unit_f64_arg(args, &mut i, arg)?);
                 }
@@ -3526,6 +4050,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 "--bit-depth" => {
                     let val = next_value(args, &mut i, arg)?;
                     bit_depth = parse_bit_depth(&val)?;
+                    bit_depth_explicit = true;
                 }
                 "--max-seconds" => {
                     max_seconds = Some(parse_nonnegative_f64_arg(args, &mut i, arg)?);
@@ -3539,59 +4064,98 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                     return Err(unknown_flag_error(flag, "chimera", VALID_FLAGS));
                 }
             }
-        } else if host_path.is_none() {
-            host_path = Some(arg.to_string());
-        } else if donor_path.is_none() {
-            donor_path = Some(arg.to_string());
         } else {
-            return Err(CliError::usage(
-                format!("unexpected extra positional argument '{arg}'"),
-                Some("usage: sacredwaves chimera <host_path|demo:corner*|-> <donor_path|demo:corner*|-> -o <output.wav|-> [OPTIONS]".to_string()),
-            ));
+            positionals.push(arg.to_string());
         }
         i += 1;
     }
 
-    let raw_host = host_path.ok_or_else(|| {
-        CliError::usage(
-            "chimera requires <host_path> <donor_path>",
-            Some("run 'sacredwaves chimera --help' for usage".to_string()),
-        )
-    })?;
-    let raw_donor = donor_path.ok_or_else(|| {
-        CliError::usage(
-            "chimera requires <donor_path>",
-            Some("run 'sacredwaves chimera --help' for usage".to_string()),
-        )
-    })?;
-    let out_target = output_target.ok_or_else(|| {
-        CliError::usage(
-            "chimera requires -o <output.wav|->",
+    if output_target.is_some() && out_dir.is_some() {
+        return Err(CliError::usage(
+            "cannot specify both -o/--output and --out-dir",
+            Some(
+                "use -o <file.wav> for a single output or --out-dir <dir> for batch output"
+                    .to_string(),
+            ),
+        ));
+    }
+    if output_target.is_none() && out_dir.is_none() {
+        return Err(CliError::usage(
+            "chimera requires -o <output.wav|-> or --out-dir <dir>",
             Some("example: sacredwaves chimera demo:corner2 demo:corner1 -o out.wav".to_string()),
-        )
-    })?;
+        ));
+    }
 
-    if raw_host.trim() == "-" && raw_donor.trim() == "-" {
+    enum ChimeraMode<'a> {
+        ComposedIr { ir_path: &'a Path },
+        HostIrWithDonor { host_ir: &'a Path, donor: &'a str },
+        HostsWithDonor { hosts: &'a [String], donor: &'a str },
+    }
+
+    let mode = if let Some(ref ir_path) = load_ir_path {
+        match positionals.len() {
+            0 => ChimeraMode::ComposedIr { ir_path },
+            1 => ChimeraMode::HostIrWithDonor {
+                host_ir: ir_path,
+                donor: &positionals[0],
+            },
+            _ => {
+                return Err(CliError::usage(
+                    "chimera --load-ir accepts 0 positionals (composed IR) or 1 positional (<donor_path>)",
+                    Some("usage: sacredwaves chimera --load-ir <host.ir> <donor> -o <out.wav>".to_string()),
+                ));
+            }
+        }
+    } else if positionals.len() < 2 {
+        return Err(CliError::usage(
+            "chimera requires <host_path> <donor_path> (or --load-ir <file.ir>)",
+            Some("run 'sacredwaves chimera --help' for usage".to_string()),
+        ));
+    } else if positionals.len() > 2 && output_target.is_some() {
+        return Err(CliError::usage(
+            "multiple host inputs require --out-dir <dir> instead of -o",
+            Some(
+                "usage: sacredwaves chimera <host1> <host2> ... <donor> --out-dir <dir>"
+                    .to_string(),
+            ),
+        ));
+    } else {
+        let split = positionals.len() - 1;
+        ChimeraMode::HostsWithDonor {
+            hosts: &positionals[..split],
+            donor: &positionals[split],
+        }
+    };
+
+    if let ChimeraMode::HostsWithDonor { hosts, .. } = mode {
+        if hosts.len() > 1 && save_ir_path.is_some() {
+            return Err(CliError::usage(
+                "--save-ir is only supported for a single host input",
+                None,
+            ));
+        }
+    }
+
+    let stdin_audio_count = positionals.iter().filter(|s| s.trim() == "-").count();
+    if stdin_audio_count > 1 {
         return Err(CliError::usage(
             "host and donor cannot both read from stdin ('-')",
             None,
         ));
     }
-    if (raw_host.trim() == "-" || raw_donor.trim() == "-")
-        && params_json_spec.as_deref() == Some("-")
-    {
+    if stdin_audio_count > 0 && params_json_spec.as_deref() == Some("-") {
         return Err(CliError::usage(
             "cannot read both audio input and --params-json from stdin ('-')",
             None,
         ));
     }
-    if out_target == OutputTarget::Stdout && json_output {
+    if matches!(output_target, Some(OutputTarget::Stdout)) && json_output {
         return Err(CliError::usage(
             "cannot combine stdout WAV output (-o -) with --json",
             None,
         ));
     }
-    if out_target == OutputTarget::Stdout
+    if matches!(output_target, Some(OutputTarget::Stdout))
         && matches!(write_patch_target_opt, Some(OutputTarget::Stdout))
     {
         return Err(CliError::usage(
@@ -3620,7 +4184,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         params = recipe.params;
     }
     if let Some(ref p_name) = preset_name {
-        let spec = resolve_cli_preset(p_name).ok_or_else(|| unknown_preset_error(p_name))?;
+        let spec = presets::find_preset(p_name).ok_or_else(|| unknown_preset_error(p_name))?;
         resolved_preset_slug = Some(spec.slug.to_string());
         params = spec.params;
     }
@@ -3644,16 +4208,15 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         graft.extreme_physics = true;
     }
 
-    let warnings = sculpt_ov.collect_range_warnings(params.extreme_physics);
+    let mut warnings = sculpt_ov.collect_range_warnings(params.extreme_physics);
     if !quiet {
-        for w in warnings {
+        for w in &warnings {
             eprintln!("{w}");
         }
     }
 
     presets::clamp_sculpt_params(&mut params);
     clamp_chimera_params(&mut graft);
-    let semitones = sculpt_ov.clamped_semitones(params.extreme_physics);
 
     if let Some(amt) = mutate_amount {
         apply_mutation(&mut params, Some(&mut graft), amt, mutate_seed, mutate_all);
@@ -3661,170 +4224,416 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         clamp_chimera_params(&mut graft);
     }
 
+    maybe_auto_promote_float32(
+        params.bypass_ceiling,
+        &mut bit_depth,
+        bit_depth_explicit,
+        quiet,
+    );
+
     if let Some(ref patch_target) = write_patch_target_opt {
         write_patch_target(patch_target, &params, Some(&graft), mask)?;
     }
 
-    let host_label = display_input_label(&raw_host);
-    let donor_label = display_input_label(&raw_donor);
+    if let Some(ref dir) = out_dir {
+        fs::create_dir_all(dir).map_err(|e| {
+            CliError::runtime(
+                format!("failed to create output directory '{}': {e}", dir.display()),
+                None,
+            )
+        })?;
+    }
 
-    let host_audio = load_audio_input(&raw_host)?;
-    let host_audio = trim_audio(host_audio, max_seconds)?;
-
-    let donor_audio = load_audio_input(&raw_donor)?;
-    let donor_audio = trim_audio(donor_audio, max_seconds)?;
-
-    let t0 = Instant::now();
     let decomposer = DefaultMorphologyDecomposer::with_fft_size(fft_size);
-    let host_anatomy = decomposer
-        .decompose(&host_audio)
-        .map_err(|e| CliError::runtime(format!("host decomposition failed: {e}"), None))?;
-    let donor_anatomy = decomposer
-        .decompose(&donor_audio)
-        .map_err(|e| CliError::runtime(format!("donor decomposition failed: {e}"), None))?;
-
     let composer = DefaultChimeraComposer::new();
-    let mut composed = composer
-        .compose(&host_anatomy, &donor_anatomy, &graft)
-        .map_err(|e| CliError::runtime(format!("chimera compose failed: {e}"), None))?;
-
-    if let Some(st) = semitones {
-        apply_semitone_pitch_shift(&mut composed, &params, st);
-    }
-
     let operator = UnifiedAnatomyOperator::new();
-    let sculpted = operator.apply(&composed, &params);
-
     let synthesizer = PhaseCoherentSynthesizer::new();
-    let res = synthesizer
-        .synthesize_with_stats(
-            &sculpted,
-            params.macros.time_stretch,
-            params.output_gain_db,
-            params.bypass_ceiling,
-            mask,
-            None,
-        )
-        .ok_or_else(|| CliError::runtime("synthesis cancelled unexpectedly", None))?;
-    let elapsed_ms = t0.elapsed().as_millis();
 
-    let output_label = match &out_target {
-        OutputTarget::Stdout => {
-            let bytes = audio_io::encode_wav_bytes(&res.audio, bit_depth).map_err(|e| {
-                CliError::runtime(format!("failed to encode WAV for stdout: {e}"), None)
-            })?;
-            write_stdout_bytes(&bytes);
-            "-".to_string()
-        }
-        OutputTarget::File(out_path) => {
-            ensure_parent_dir(out_path)?;
-            audio_io::save_wav(out_path, &res.audio, bit_depth).map_err(|e| {
-                CliError::runtime(
-                    format!("failed to write '{}': {e}", out_path.display()),
-                    None,
-                )
-            })?;
-            out_path.to_string_lossy().to_string()
-        }
-    };
-
-    let stems_info = if let Some(ref stems_dir) = export_stems_dir {
-        let fallback = format!(
-            "{}_x_{}",
-            sanitize_filename_stem(&raw_host),
-            sanitize_filename_stem(&raw_donor)
-        );
-        let prefix = stem_prefix_from_output(stem_prefix.as_deref(), Some(&out_target), &fallback);
-        Some(export_selected_stems(
-            &synthesizer,
-            &sculpted,
-            &params,
-            stems_dir,
-            &prefix,
-            bit_depth,
-            mask,
-        )?)
-    } else {
-        None
-    };
-
-    if out_target == OutputTarget::Stdout {
-        return Ok(());
+    struct ChimeraJobResult {
+        host_label: String,
+        donor_label: String,
+        output_label: String,
+        elapsed_ms: u128,
+        sample_rate: u32,
+        channels: usize,
+        metrics: AudioMetrics,
+        pre_ceiling_peak_dbfs: f64,
+        ceiling_samples: usize,
+        limited_samples: usize,
+        over_0dbfs_samples: usize,
+        layer_energies: [f64; 3],
+        layer_percentages: [f64; 3],
+        stems_info: Option<Vec<StemRenderInfo>>,
     }
 
-    let metrics = compute_audio_metrics(&res.audio);
-    let pre_ceiling_peak_dbfs = amp_to_dbfs(res.pre_ceiling_peak);
-    let layer_percentages = compute_layer_percentages(res.layer_energies);
+    let show_progress = !quiet && !json_output && io::stderr().is_terminal();
+    let mut results = Vec::new();
+    let mut batch_errors: Vec<(String, String)> = Vec::new();
 
-    if json_output {
-        let recipe_json = resolved_recipe_slug
-            .as_deref()
-            .map(json_str)
-            .unwrap_or_else(|| "null".to_string());
-        let preset_json = resolved_preset_slug
-            .as_deref()
-            .map(json_str)
-            .unwrap_or_else(|| "null".to_string());
-        let stems_json = stems_info
-            .as_deref()
-            .map(format_stems_json_field)
-            .unwrap_or_default();
-        let semitones_json = semitones
-            .map(|st| format!(",\n  \"pitch_semitones\": {}", fmt_json_f64(st)))
-            .unwrap_or_default();
-        out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"host_path\": {},\n  \"donor_path\": {},\n  \"output_path\": {},\n  \"bit_depth\": {},\n  \"recipe\": {},\n  \"preset\": {}{},\n  \"render_ms\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"pre_ceiling_peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"limited_samples\": {},\n  \"over_0dbfs_samples\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"layer_mask\": {},\n  \"chimera\": {},\n  \"params\": {},\n  \"per_channel\": {}{}\n}}",
-            json_str(&host_label),
-            json_str(&donor_label),
-            json_str(&output_label),
-            json_str(bit_depth_label(bit_depth)),
-            recipe_json,
-            preset_json,
-            semitones_json,
-            elapsed_ms,
-            res.audio.sample_rate,
-            res.audio.channels.len(),
-            metrics.total_samples,
-            fmt_json_f64(metrics.duration_sec),
-            fmt_json_f64(metrics.rms),
-            fmt_json_f64(metrics.peak),
-            fmt_json_f64(metrics.rms_dbfs),
-            fmt_json_f64(metrics.peak_dbfs),
-            fmt_json_f64(pre_ceiling_peak_dbfs),
-            fmt_json_f64(metrics.crest_factor_db),
-            res.ceiling_samples,
-            res.limited_samples,
-            res.over_0dbfs_samples,
-            format_json_f64_array(&res.layer_energies),
-            format_json_f64_array(&layer_percentages),
-            format_layer_mask_json(mask),
-            format_chimera_params_json(&graft, "  "),
-            format_sculpt_params_json(&params, "  "),
-            format_per_channel_json(&metrics.per_channel, "  "),
-            stems_json
-        );
-    } else if !quiet {
-        out_println!(
-            "Chimera '{}' x '{}' -> '{}' ({}, {:.3} s, RMS {:.2} dBFS, Peak {:.2} dBFS [pre-ceil {:.2} dBFS], Crest {:.2} dB, over0={}, limited={}, layers Body {:.1}%/Hits {:.1}%/Dust {:.1}%, {} ms)",
+    let run_single_chimera = |host_label: String,
+                              donor_label: String,
+                              composed: SoundAnatomy,
+                              out_name_stem: &str,
+                              t0: Instant|
+     -> Result<ChimeraJobResult, CliError> {
+        let sculpted = operator.apply(&composed, &params);
+        let res = synthesizer
+            .synthesize_with_stats(
+                &sculpted,
+                params.macros.time_stretch,
+                params.output_gain_db,
+                params.bypass_ceiling,
+                mask,
+                None,
+            )
+            .ok_or_else(|| CliError::runtime("synthesis cancelled unexpectedly", None))?;
+        let elapsed_ms = t0.elapsed().as_millis();
+
+        let target = if let Some(ref ot) = output_target {
+            ot.clone()
+        } else {
+            let dir = out_dir.as_ref().expect("validated out_dir");
+            OutputTarget::File(dir.join(format!("{prefix}{out_name_stem}{suffix}.wav")))
+        };
+
+        let output_label = match &target {
+            OutputTarget::Stdout => {
+                let bytes = audio_io::encode_wav_bytes(&res.audio, bit_depth).map_err(|e| {
+                    CliError::runtime(format!("failed to encode WAV for stdout: {e}"), None)
+                })?;
+                write_stdout_bytes(&bytes);
+                "-".to_string()
+            }
+            OutputTarget::File(out_path) => {
+                ensure_parent_dir(out_path)?;
+                audio_io::save_wav(out_path, &res.audio, bit_depth).map_err(|e| {
+                    CliError::runtime(
+                        format!("failed to write '{}': {e}", out_path.display()),
+                        None,
+                    )
+                })?;
+                out_path.to_string_lossy().to_string()
+            }
+        };
+
+        let stems_info = if let Some(ref stems_dir) = export_stems_dir {
+            let fallback = format!("{prefix}{out_name_stem}{suffix}");
+            let s_prefix =
+                stem_prefix_from_output(stem_prefix.as_deref(), output_target.as_ref(), &fallback);
+            Some(export_selected_stems(
+                &synthesizer,
+                &sculpted,
+                &params,
+                stems_dir,
+                &s_prefix,
+                bit_depth,
+                mask,
+            )?)
+        } else {
+            None
+        };
+
+        let metrics = compute_audio_metrics_with_quantized(&res.audio, Some(bit_depth));
+        let pre_ceiling_peak_dbfs = amp_to_dbfs(res.pre_ceiling_peak);
+        let layer_percentages = compute_layer_percentages(res.layer_energies);
+        Ok(ChimeraJobResult {
             host_label,
             donor_label,
             output_label,
-            bit_depth_label(bit_depth),
-            metrics.duration_sec,
-            metrics.rms_dbfs,
-            metrics.peak_dbfs,
+            elapsed_ms,
+            sample_rate: res.audio.sample_rate,
+            channels: res.audio.channels.len(),
+            metrics,
             pre_ceiling_peak_dbfs,
-            metrics.crest_factor_db,
-            res.over_0dbfs_samples,
-            res.limited_samples,
-            layer_percentages[0],
-            layer_percentages[1],
-            layer_percentages[2],
-            elapsed_ms
-        );
-        if let Some(list) = stems_info {
-            for st in list {
-                out_println!("  stem [{}] -> {}", st.layer, st.output_path);
+            ceiling_samples: res.ceiling_samples,
+            limited_samples: res.limited_samples,
+            over_0dbfs_samples: res.over_0dbfs_samples,
+            layer_energies: res.layer_energies,
+            layer_percentages,
+            stems_info,
+        })
+    };
+
+    match mode {
+        ChimeraMode::ComposedIr { ir_path } => {
+            let t0 = Instant::now();
+            let composed = load_anatomy_ir(ir_path)?;
+            let stem = sanitize_filename_stem(&ir_path.to_string_lossy());
+            let label = ir_path.to_string_lossy().to_string();
+            let item = run_single_chimera(
+                label.clone(),
+                "(cached-ir)".to_string(),
+                composed,
+                &stem,
+                t0,
+            )?;
+            if let Some(clip_warn) =
+                check_clipping_warning(bit_depth, bit_depth_explicit, item.metrics.clipped_samples)
+            {
+                if !quiet {
+                    eprintln!("{clip_warn}");
+                }
+                warnings.push(clip_warn);
+            }
+            results.push(item);
+        }
+        ChimeraMode::HostIrWithDonor { host_ir, donor } => {
+            let host_label = host_ir.to_string_lossy().to_string();
+            let donor_label = display_input_label(donor);
+            let donor_audio = load_audio_input(donor)?;
+            let donor_audio = trim_audio(donor_audio, max_seconds)?;
+            let t0 = Instant::now();
+            let host_anatomy = load_anatomy_ir(host_ir)?;
+            let donor_anatomy = decomposer
+                .decompose(&donor_audio)
+                .map_err(|e| CliError::runtime(format!("donor decomposition failed: {e}"), None))?;
+            let composed = composer
+                .compose(&host_anatomy, &donor_anatomy, &graft)
+                .map_err(|e| CliError::runtime(format!("chimera compose failed: {e}"), None))?;
+            if let Some(ref save_ir) = save_ir_path {
+                save_anatomy_ir(save_ir, &composed)?;
+            }
+            let stem = format!(
+                "{}_x_{}",
+                sanitize_filename_stem(&host_label),
+                sanitize_filename_stem(donor)
+            );
+            let item = run_single_chimera(host_label, donor_label, composed, &stem, t0)?;
+            if let Some(clip_warn) =
+                check_clipping_warning(bit_depth, bit_depth_explicit, item.metrics.clipped_samples)
+            {
+                if !quiet {
+                    eprintln!("{clip_warn}");
+                }
+                warnings.push(clip_warn);
+            }
+            results.push(item);
+        }
+        ChimeraMode::HostsWithDonor { hosts, donor } => {
+            let donor_label = display_input_label(donor);
+            let donor_stem = sanitize_filename_stem(donor);
+            let donor_audio = load_audio_input(donor)?;
+            let donor_audio = trim_audio(donor_audio, max_seconds)?;
+            let donor_anatomy = decomposer
+                .decompose(&donor_audio)
+                .map_err(|e| CliError::runtime(format!("donor decomposition failed: {e}"), None))?;
+
+            let mut seen_stems: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            for (idx, raw_host) in hosts.iter().enumerate() {
+                let host_label = display_input_label(raw_host);
+                let base_host_stem = sanitize_filename_stem(raw_host);
+                let count = seen_stems.entry(base_host_stem.clone()).or_insert(0);
+                *count += 1;
+                let unique_host_stem = if *count == 1 {
+                    base_host_stem
+                } else {
+                    format!("{base_host_stem}_{}", *count)
+                };
+                let out_stem = format!("{unique_host_stem}_x_{donor_stem}");
+                if show_progress {
+                    eprintln!(
+                        "[{}/{}] Grafting '{host_label}' x '{donor_label}'...",
+                        idx + 1,
+                        hosts.len()
+                    );
+                }
+
+                let job_res: Result<ChimeraJobResult, CliError> = (|| {
+                    let host_audio = load_audio_input(raw_host)?;
+                    let host_audio = trim_audio(host_audio, max_seconds)?;
+                    let t0 = Instant::now();
+                    let host_anatomy = decomposer.decompose(&host_audio).map_err(|e| {
+                        CliError::runtime(format!("host decomposition failed: {e}"), None)
+                    })?;
+                    let composed = composer
+                        .compose(&host_anatomy, &donor_anatomy, &graft)
+                        .map_err(|e| {
+                            CliError::runtime(format!("chimera compose failed: {e}"), None)
+                        })?;
+                    if let Some(ref save_ir) = save_ir_path {
+                        save_anatomy_ir(save_ir, &composed)?;
+                    }
+                    run_single_chimera(
+                        host_label.clone(),
+                        donor_label.clone(),
+                        composed,
+                        &out_stem,
+                        t0,
+                    )
+                })();
+
+                match job_res {
+                    Ok(item) => {
+                        if let Some(clip_warn) = check_clipping_warning(
+                            bit_depth,
+                            bit_depth_explicit,
+                            item.metrics.clipped_samples,
+                        ) {
+                            if !quiet {
+                                eprintln!("{clip_warn}");
+                            }
+                            warnings.push(clip_warn);
+                        }
+                        results.push(item);
+                    }
+                    Err(err) if continue_on_error && out_dir.is_some() => {
+                        let msg = err.message;
+                        if !quiet {
+                            eprintln!("warning: skipping '{host_label}': {msg}");
+                        }
+                        warnings.push(format!("warning: skipped '{host_label}': {msg}"));
+                        batch_errors.push((host_label, msg));
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+    }
+
+    if results.is_empty() && !batch_errors.is_empty() {
+        return Err(CliError::runtime(
+            format!("all {} batch chimera hosts failed", batch_errors.len()),
+            None,
+        ));
+    }
+
+    if matches!(output_target, Some(OutputTarget::Stdout)) {
+        return Ok(());
+    }
+
+    let recipe_json = resolved_recipe_slug
+        .as_deref()
+        .map(json_str)
+        .unwrap_or_else(|| "null".to_string());
+    let preset_json = resolved_preset_slug
+        .as_deref()
+        .map(json_str)
+        .unwrap_or_else(|| "null".to_string());
+    let warnings_refs: Vec<&str> = warnings.iter().map(|s| s.as_str()).collect();
+    let warnings_json = format_json_str_array(&warnings_refs);
+
+    if json_output {
+        if results.len() == 1 && out_dir.is_none() {
+            let r = &results[0];
+            let stems_json = r
+                .stems_info
+                .as_deref()
+                .map(format_stems_json_field)
+                .unwrap_or_default();
+            out_println!(
+                "{{\n  \"schema_version\": 1,\n  \"host_path\": {},\n  \"donor_path\": {},\n  \"output_path\": {},\n  \"bit_depth\": {},\n  \"recipe\": {},\n  \"preset\": {},\n  \"render_ms\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"pre_ceiling_peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"clipped_samples\": {},\n  \"ceiling_samples\": {},\n  \"limited_samples\": {},\n  \"over_0dbfs_samples\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"chimera\": {},\n  \"params\": {},\n  \"per_channel\": {}{}\n}}",
+                json_str(&r.host_label),
+                json_str(&r.donor_label),
+                json_str(&r.output_label),
+                json_str(bit_depth_label(bit_depth)),
+                recipe_json,
+                preset_json,
+                r.elapsed_ms,
+                r.sample_rate,
+                r.channels,
+                r.metrics.total_samples,
+                fmt_json_f64(r.metrics.duration_sec),
+                fmt_json_f64(r.metrics.rms),
+                fmt_json_f64(r.metrics.peak),
+                fmt_json_f64(r.metrics.rms_dbfs),
+                fmt_json_f64(r.metrics.peak_dbfs),
+                fmt_json_f64(r.pre_ceiling_peak_dbfs),
+                fmt_json_f64(r.metrics.crest_factor_db),
+                r.metrics.clipped_samples,
+                r.ceiling_samples,
+                r.limited_samples,
+                r.over_0dbfs_samples,
+                format_json_f64_array(&r.layer_energies),
+                format_json_f64_array(&r.layer_percentages),
+                format_layer_mask_json(mask),
+                warnings_json,
+                presets::format_chimera_params_json(&graft),
+                presets::format_sculpt_params_json(&params),
+                format_per_channel_json(&r.metrics.per_channel, "  "),
+                stems_json
+            );
+        } else {
+            let dir_str = out_dir
+                .as_ref()
+                .map(|d| d.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let mut arr = String::from("[\n");
+            for (idx, r) in results.iter().enumerate() {
+                let comma = if idx + 1 < results.len() { "," } else { "" };
+                arr.push_str(&format!(
+                    "    {{\n      \"host_path\": {},\n      \"donor_path\": {},\n      \"output_path\": {},\n      \"render_ms\": {},\n      \"duration_sec\": {},\n      \"rms_dbfs\": {},\n      \"peak_dbfs\": {},\n      \"pre_ceiling_peak_dbfs\": {},\n      \"crest_factor_db\": {},\n      \"clipped_samples\": {},\n      \"ceiling_samples\": {},\n      \"limited_samples\": {},\n      \"over_0dbfs_samples\": {},\n      \"layer_percentages\": [{}]\n    }}{}\n",
+                    json_str(&r.host_label),
+                    json_str(&r.donor_label),
+                    json_str(&r.output_label),
+                    r.elapsed_ms,
+                    fmt_json_f64(r.metrics.duration_sec),
+                    fmt_json_f64(r.metrics.rms_dbfs),
+                    fmt_json_f64(r.metrics.peak_dbfs),
+                    fmt_json_f64(r.pre_ceiling_peak_dbfs),
+                    fmt_json_f64(r.metrics.crest_factor_db),
+                    r.metrics.clipped_samples,
+                    r.ceiling_samples,
+                    r.limited_samples,
+                    r.over_0dbfs_samples,
+                    format_json_f64_array(&r.layer_percentages),
+                    comma
+                ));
+            }
+            arr.push_str("  ]");
+            let mut err_arr = String::from("[");
+            for (idx, (inp, msg)) in batch_errors.iter().enumerate() {
+                if idx > 0 {
+                    err_arr.push_str(", ");
+                }
+                err_arr.push_str(&format!(
+                    "{{\"host_path\": {}, \"error\": {}}}",
+                    json_str(inp),
+                    json_str(msg)
+                ));
+            }
+            err_arr.push(']');
+            out_println!(
+                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"recipe\": {},\n  \"preset\": {},\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"chimera\": {},\n  \"params\": {},\n  \"renders\": {}\n}}",
+                json_str(&dir_str),
+                json_str(bit_depth_label(bit_depth)),
+                recipe_json,
+                preset_json,
+                results.len(),
+                batch_errors.len(),
+                format_layer_mask_json(mask),
+                warnings_json,
+                err_arr,
+                presets::format_chimera_params_json(&graft),
+                presets::format_sculpt_params_json(&params),
+                arr
+            );
+        }
+    } else if !quiet {
+        for r in &results {
+            out_println!(
+                "Chimera '{}' x '{}' -> '{}' ({}, {:.3} s, RMS {:.2} dBFS, Peak {:.2} dBFS [pre-ceil {:.2} dBFS], Crest {:.2} dB, clipped={}, over0={}, limited={}, layers Body {:.1}%/Hits {:.1}%/Dust {:.1}%, {} ms)",
+                r.host_label,
+                r.donor_label,
+                r.output_label,
+                bit_depth_label(bit_depth),
+                r.metrics.duration_sec,
+                r.metrics.rms_dbfs,
+                r.metrics.peak_dbfs,
+                r.pre_ceiling_peak_dbfs,
+                r.metrics.crest_factor_db,
+                r.metrics.clipped_samples,
+                r.over_0dbfs_samples,
+                r.limited_samples,
+                r.layer_percentages[0],
+                r.layer_percentages[1],
+                r.layer_percentages[2],
+                r.elapsed_ms
+            );
+            if let Some(list) = &r.stems_info {
+                for st in list {
+                    out_println!("  stem [{}] -> {}", st.layer, st.output_path);
+                }
             }
         }
     }
@@ -3870,10 +4679,10 @@ fn build_presets_json() -> String {
             "    {{\n      \"slug\": {},\n      \"name\": {},\n      \"aliases\": [{}],\n      \"description\": {},\n      \"extreme_physics\": {},\n      \"params\": {}\n    }}{}\n",
             json_str(p.slug),
             json_str(p.name),
-            format_json_str_array(&aliases),
+            format_json_str_array(aliases),
             json_str(p.description),
             p.params.extreme_physics,
-            format_sculpt_params_json(&p.params, "      "),
+            presets::format_sculpt_params_json(&p.params),
             comma
         ));
     }
@@ -3887,8 +4696,8 @@ fn build_presets_json() -> String {
             json_str(r.description),
             json_str(r.recommended_host_demo),
             json_str(r.recommended_donor_demo),
-            format_chimera_params_json(&r.chimera, "      "),
-            format_sculpt_params_json(&r.params, "      "),
+            presets::format_chimera_params_json(&r.chimera),
+            presets::format_sculpt_params_json(&r.params),
             comma
         ));
     }
@@ -3998,6 +4807,13 @@ fn collect_non_default_entries(
         "--pitch-erb",
         m.pitch_shift_erb,
         dm.pitch_shift_erb,
+    );
+    push_f64(
+        &mut entries,
+        "macros.pitch_shift_semitones",
+        "--pitch-semitones",
+        m.pitch_shift_semitones,
+        dm.pitch_shift_semitones,
     );
     push_f64(
         &mut entries,
@@ -4142,6 +4958,23 @@ fn collect_non_default_entries(
         n.duck_dust,
         dn.duck_dust,
     );
+    for (opt_val, field, flag) in [
+        (n.body_squeeze, "nonlinear.body_squeeze", "--body-squeeze"),
+        (n.hits_squeeze, "nonlinear.hits_squeeze", "--hits-squeeze"),
+        (n.dust_squeeze, "nonlinear.dust_squeeze", "--dust-squeeze"),
+        (n.body_warmth, "nonlinear.body_warmth", "--body-warmth"),
+        (n.hits_warmth, "nonlinear.hits_warmth", "--hits-warmth"),
+        (n.dust_warmth, "nonlinear.dust_warmth", "--dust-warmth"),
+    ] {
+        if let Some(v) = opt_val {
+            let v_str = fmt_json_f64(v);
+            entries.push(NonDefaultEntry {
+                field,
+                value: v_str.clone(),
+                cli_flag: format!("{flag} {v_str}"),
+            });
+        }
+    }
 
     let y = &params.psycho;
     let dy = &dp.psycho;
@@ -4191,34 +5024,236 @@ fn collect_non_default_entries(
     entries
 }
 
+fn print_full_sculpt_params(p: &SculptParams) {
+    let fmt_opt =
+        |v: Option<f64>| -> String { v.map(fmt_json_f64).unwrap_or_else(|| "none".to_string()) };
+    out_println!("  extreme_physics                 = {}", p.extreme_physics);
+    out_println!(
+        "  output_gain_db                  = {}",
+        fmt_json_f64(p.output_gain_db)
+    );
+    out_println!("  bypass_ceiling                  = {}", p.bypass_ceiling);
+    out_println!(
+        "  macros.pitch_shift_erb          = {}",
+        fmt_json_f64(p.macros.pitch_shift_erb)
+    );
+    out_println!(
+        "  macros.pitch_shift_semitones    = {}",
+        fmt_json_f64(p.macros.pitch_shift_semitones)
+    );
+    out_println!(
+        "  macros.dispersion_stretch       = {}",
+        fmt_json_f64(p.macros.dispersion_stretch)
+    );
+    out_println!(
+        "  macros.time_stretch             = {}",
+        fmt_json_f64(p.macros.time_stretch)
+    );
+    out_println!(
+        "  macros.tone_body_tilt           = {}",
+        fmt_json_f64(p.macros.tone_body_tilt)
+    );
+    out_println!(
+        "  macros.micro_drift_scale        = {}",
+        fmt_json_f64(p.macros.micro_drift_scale)
+    );
+    out_println!(
+        "  macros.hit_punch                = {}",
+        fmt_json_f64(p.macros.hit_punch)
+    );
+    out_println!(
+        "  macros.tonal_mix                = {}",
+        fmt_json_f64(p.macros.tonal_mix)
+    );
+    out_println!(
+        "  macros.dust_mix                 = {}",
+        fmt_json_f64(p.macros.dust_mix)
+    );
+    out_println!(
+        "  macros.sub_lock                 = {}",
+        fmt_json_f64(p.macros.sub_lock)
+    );
+    out_println!(
+        "  nonlinear.squeeze_amount        = {}",
+        fmt_json_f64(p.nonlinear.squeeze_amount)
+    );
+    out_println!(
+        "  nonlinear.squeeze_ratio         = {}",
+        fmt_json_f64(p.nonlinear.squeeze_ratio)
+    );
+    out_println!(
+        "  nonlinear.warmth_drive          = {}",
+        fmt_json_f64(p.nonlinear.warmth_drive)
+    );
+    out_println!(
+        "  nonlinear.warmth_asymmetry      = {}",
+        fmt_json_f64(p.nonlinear.warmth_asymmetry)
+    );
+    out_println!(
+        "  nonlinear.fracture_steps        = {}",
+        fmt_json_f64(p.nonlinear.fracture_steps)
+    );
+    out_println!(
+        "  nonlinear.transient_duck_tonal  = {}",
+        fmt_json_f64(p.nonlinear.transient_duck_tonal)
+    );
+    out_println!(
+        "  nonlinear.duck_release_ms       = {}",
+        fmt_json_f64(p.nonlinear.duck_release_ms)
+    );
+    out_println!(
+        "  nonlinear.tonal_excite_dust     = {}",
+        fmt_json_f64(p.nonlinear.tonal_excite_dust)
+    );
+    out_println!(
+        "  nonlinear.tonal_nonlinear       = {}",
+        fmt_json_f64(p.nonlinear.tonal_nonlinear)
+    );
+    out_println!(
+        "  nonlinear.transient_nonlinear   = {}",
+        fmt_json_f64(p.nonlinear.transient_nonlinear)
+    );
+    out_println!(
+        "  nonlinear.dust_nonlinear        = {}",
+        fmt_json_f64(p.nonlinear.dust_nonlinear)
+    );
+    out_println!(
+        "  nonlinear.duck_dust             = {}",
+        fmt_json_f64(p.nonlinear.duck_dust)
+    );
+    out_println!(
+        "  nonlinear.preserve_transient_crest = {}",
+        p.nonlinear.preserve_transient_crest
+    );
+    out_println!(
+        "  nonlinear.body_squeeze          = {}",
+        fmt_opt(p.nonlinear.body_squeeze)
+    );
+    out_println!(
+        "  nonlinear.hits_squeeze          = {}",
+        fmt_opt(p.nonlinear.hits_squeeze)
+    );
+    out_println!(
+        "  nonlinear.dust_squeeze          = {}",
+        fmt_opt(p.nonlinear.dust_squeeze)
+    );
+    out_println!(
+        "  nonlinear.body_warmth           = {}",
+        fmt_opt(p.nonlinear.body_warmth)
+    );
+    out_println!(
+        "  nonlinear.hits_warmth           = {}",
+        fmt_opt(p.nonlinear.hits_warmth)
+    );
+    out_println!(
+        "  nonlinear.dust_warmth           = {}",
+        fmt_opt(p.nonlinear.dust_warmth)
+    );
+    out_println!(
+        "  psycho.dissonance_gravity       = {}",
+        fmt_json_f64(p.psycho.dissonance_gravity)
+    );
+    out_println!(
+        "  psycho.roughness_boost          = {}",
+        fmt_json_f64(p.psycho.roughness_boost)
+    );
+    out_println!(
+        "  psycho.sub_clean_cutoff_hz      = {}",
+        fmt_json_f64(p.psycho.sub_clean_cutoff_hz)
+    );
+    out_println!(
+        "  psycho.sub_clean_strength       = {}",
+        fmt_json_f64(p.psycho.sub_clean_strength)
+    );
+    out_println!(
+        "  psycho.missing_fundamental      = {}",
+        fmt_json_f64(p.psycho.missing_fundamental)
+    );
+    out_println!(
+        "  psycho.sub_mono_fold            = {}",
+        p.psycho.sub_mono_fold
+    );
+}
+
+fn print_presets_full_table() {
+    out_println!(
+        "{:<28} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>4}",
+        "SLUG",
+        "DISP",
+        "STRCH",
+        "TILT",
+        "DRIFT",
+        "BODY",
+        "HITS",
+        "DUST",
+        "SQZ",
+        "WARM",
+        "ASYM",
+        "SUBLK",
+        "GAIN",
+        "EXT"
+    );
+    for p in presets::builtin_presets() {
+        let m = &p.params.macros;
+        let n = &p.params.nonlinear;
+        out_println!(
+            "{:<28} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>6.1} {:>4}",
+            p.slug,
+            m.dispersion_stretch,
+            m.time_stretch,
+            m.tone_body_tilt,
+            m.micro_drift_scale,
+            m.tonal_mix,
+            m.hit_punch,
+            m.dust_mix,
+            n.squeeze_amount,
+            n.warmth_drive,
+            n.warmth_asymmetry,
+            p.params.psycho.sub_clean_strength,
+            p.params.output_gain_db,
+            if p.params.extreme_physics { "yes" } else { "no" }
+        );
+    }
+}
+
 fn cmd_presets(args: &[String]) -> Result<(), CliError> {
-    const VALID_FLAGS: &[&str] = &["-h", "--help", "--json", "-q", "--quiet"];
+    const VALID_FLAGS: &[&str] = &["-h", "--help", "--full", "--json", "-q", "--quiet"];
     let mut target_name: Option<String> = None;
+    let mut full = false;
     let mut json_output = false;
     let mut quiet = false;
+    let mut end_of_options = false;
 
     for arg in args {
-        match arg.as_str() {
-            "-h" | "--help" => return print_subcommand_help("presets"),
-            "--json" => json_output = true,
-            "-q" | "--quiet" => quiet = true,
-            flag if flag.starts_with('-') => {
-                return Err(unknown_flag_error(flag, "presets", VALID_FLAGS));
-            }
-            pos => {
-                if target_name.is_some() {
-                    return Err(CliError::usage(
-                        format!("unexpected extra positional argument '{pos}' for 'presets'"),
-                        Some("usage: sacredwaves presets [<slug_or_name>] [--json]".to_string()),
-                    ));
+        if !end_of_options && arg == "--" {
+            end_of_options = true;
+            continue;
+        }
+        if !end_of_options && arg.starts_with('-') && arg != "-" {
+            match arg.as_str() {
+                "-h" | "--help" => return print_subcommand_help("presets"),
+                "--full" => full = true,
+                "--json" => json_output = true,
+                "-q" | "--quiet" => quiet = true,
+                flag => {
+                    return Err(unknown_flag_error(flag, "presets", VALID_FLAGS));
                 }
-                target_name = Some(pos.to_string());
             }
+        } else {
+            if target_name.is_some() {
+                return Err(CliError::usage(
+                    format!("unexpected extra positional argument '{arg}' for 'presets'"),
+                    Some(
+                        "usage: sacredwaves presets [<slug_or_name>] [--full] [--json]".to_string(),
+                    ),
+                ));
+            }
+            target_name = Some(arg.clone());
         }
     }
 
     if let Some(ref query) = target_name {
-        if let Some(spec) = resolve_cli_preset(query) {
+        if let Some(spec) = presets::find_preset(query) {
             let aliases = aliases_for_slug(spec.slug);
             let entries = collect_non_default_entries(&spec.params, None);
             let flags: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
@@ -4251,28 +5286,39 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
                     "{{\n  \"schema_version\": 1,\n  \"kind\": \"preset\",\n  \"slug\": {},\n  \"name\": {},\n  \"aliases\": [{}],\n  \"description\": {},\n  \"non_default_params\": {},\n  \"cli_flags\": [{}],\n  \"equivalent_command\": {},\n  \"params\": {}\n}}",
                     json_str(spec.slug),
                     json_str(spec.name),
-                    format_json_str_array(&aliases),
+                    format_json_str_array(aliases),
                     json_str(spec.description),
                     nd_pairs,
                     format_json_str_array(&flags),
                     json_str(&equiv_cmd),
-                    format_sculpt_params_json(&spec.params, "  ")
+                    presets::format_sculpt_params_json(&spec.params)
                 );
-            } else if !quiet {
+            } else {
                 out_println!("Preset:      {} ({})", spec.name, spec.slug);
-                if !aliases.is_empty() {
+                if !quiet && !aliases.is_empty() {
                     out_println!("Aliases:     {}", aliases.join(", "));
                 }
-                out_println!("Description: {}", spec.description);
-                out_println!("Non-default parameters:");
-                if entries.is_empty() {
-                    out_println!("  (none — exact unity identity rebuild)");
+                if !quiet {
+                    out_println!("Description: {}", spec.description);
+                }
+                if full {
+                    out_println!("All parameters:");
+                    print_full_sculpt_params(&spec.params);
                 } else {
-                    for e in &entries {
-                        out_println!("  {:<34} = {:<10} ({})", e.field, e.value, e.cli_flag);
+                    if !quiet {
+                        out_println!("Non-default parameters:");
+                    }
+                    if entries.is_empty() {
+                        out_println!("  (none — exact unity identity rebuild)");
+                    } else {
+                        for e in &entries {
+                            out_println!("  {:<34} = {:<10} ({})", e.field, e.value, e.cli_flag);
+                        }
                     }
                 }
-                out_println!("CLI flags:   {equiv_cmd}");
+                if !quiet {
+                    out_println!("CLI flags:   {equiv_cmd}");
+                }
             }
             return Ok(());
         } else if let Some(recipe) = presets::find_chimera_recipe(query) {
@@ -4318,22 +5364,53 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
                     nd_pairs,
                     format_json_str_array(&flags),
                     json_str(&equiv_cmd),
-                    format_chimera_params_json(&recipe.chimera, "  "),
-                    format_sculpt_params_json(&recipe.params, "  ")
+                    presets::format_chimera_params_json(&recipe.chimera),
+                    presets::format_sculpt_params_json(&recipe.params)
                 );
-            } else if !quiet {
+            } else {
                 out_println!("Chimera Recipe: {} ({})", recipe.name, recipe.slug);
-                out_println!(
-                    "Demo pair:      {} x {}",
-                    recipe.recommended_host_demo,
-                    recipe.recommended_donor_demo
-                );
-                out_println!("Description:    {}", recipe.description);
-                out_println!("Non-default parameters:");
-                for e in &entries {
-                    out_println!("  {:<34} = {:<10} ({})", e.field, e.value, e.cli_flag);
+                if !quiet {
+                    out_println!(
+                        "Demo pair:      {} x {}",
+                        recipe.recommended_host_demo,
+                        recipe.recommended_donor_demo
+                    );
+                    out_println!("Description:    {}", recipe.description);
                 }
-                out_println!("CLI flags:      {equiv_cmd}");
+                if full {
+                    out_println!("All parameters:");
+                    out_println!(
+                        "  chimera.alignment               = {}",
+                        alignment_slug(recipe.chimera.alignment)
+                    );
+                    out_println!(
+                        "  chimera.body_from_donor         = {}",
+                        fmt_json_f64(recipe.chimera.body_from_donor)
+                    );
+                    out_println!(
+                        "  chimera.drift_from_donor        = {}",
+                        fmt_json_f64(recipe.chimera.drift_from_donor)
+                    );
+                    out_println!(
+                        "  chimera.transients_from_donor   = {}",
+                        fmt_json_f64(recipe.chimera.transients_from_donor)
+                    );
+                    out_println!(
+                        "  chimera.dust_from_donor         = {}",
+                        fmt_json_f64(recipe.chimera.dust_from_donor)
+                    );
+                    print_full_sculpt_params(&recipe.params);
+                } else {
+                    if !quiet {
+                        out_println!("Non-default parameters:");
+                    }
+                    for e in &entries {
+                        out_println!("  {:<34} = {:<10} ({})", e.field, e.value, e.cli_flag);
+                    }
+                }
+                if !quiet {
+                    out_println!("CLI flags:      {equiv_cmd}");
+                }
             }
             return Ok(());
         } else {
@@ -4343,7 +5420,20 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
 
     if json_output {
         out_println!("{}", build_presets_json());
-    } else if !quiet {
+    } else if full {
+        print_presets_full_table();
+        if !quiet {
+            out_println!();
+            out_print!("{}", format_recipes_summary());
+        }
+    } else if quiet {
+        for p in presets::builtin_presets() {
+            out_println!("{:<28} {}", p.slug, p.name);
+        }
+        for r in presets::builtin_chimera_recipes() {
+            out_println!("{:<28} {}", r.slug, r.name);
+        }
+    } else {
         out_print!("{}", format_presets_summary());
         out_println!();
         out_print!("{}", format_recipes_summary());
@@ -4359,6 +5449,9 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "--help",
         "--out-dir",
         "--stem-prefix",
+        "--prefix",
+        "--suffix",
+        "--continue-on-error",
         "--preset",
         "--params-json",
         "--write-patch",
@@ -4395,9 +5488,17 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "--tonal-nl",
         "--transient-nl",
         "--preserve-transients",
+        "--bypass-hits-fx",
         "--preserve-transient-crest",
+        "--bypass-hits-squeeze",
         "--dust-nl",
         "--duck-dust",
+        "--body-squeeze",
+        "--hits-squeeze",
+        "--dust-squeeze",
+        "--body-warmth",
+        "--hits-warmth",
+        "--dust-warmth",
         "--dissonance",
         "--roughness",
         "--sub-clean-cutoff",
@@ -4414,6 +5515,9 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     let mut inputs: Vec<String> = Vec::new();
     let mut out_dir: Option<PathBuf> = None;
     let mut stem_prefix: Option<String> = None;
+    let mut prefix = String::new();
+    let mut suffix = String::new();
+    let mut continue_on_error = false;
     let mut preset_name: Option<String> = None;
     let mut params_json_spec: Option<String> = None;
     let mut write_patch_target_opt: Option<OutputTarget> = None;
@@ -4422,6 +5526,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     let mut save_ir_path: Option<PathBuf> = None;
     let mut load_ir_path: Option<PathBuf> = None;
     let mut bit_depth = ExportBitDepth::Pcm24;
+    let mut bit_depth_explicit = false;
     let mut max_seconds: Option<f64> = None;
     let mut mutate_amount: Option<f64> = None;
     let mut mutate_all = false;
@@ -4451,6 +5556,15 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                     out_dir = Some(validate_output_path(&raw, arg)?);
                 }
                 "--stem-prefix" => stem_prefix = Some(next_value(args, &mut i, arg)?),
+                "--prefix" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    prefix = sanitize_affix(&raw, arg)?;
+                }
+                "--suffix" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    suffix = sanitize_affix(&raw, arg)?;
+                }
+                "--continue-on-error" => continue_on_error = true,
                 "--preset" => preset_name = Some(next_value(args, &mut i, arg)?),
                 "--params-json" => params_json_spec = Some(next_value(args, &mut i, arg)?),
                 "--write-patch" => {
@@ -4481,6 +5595,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 "--bit-depth" => {
                     let val = next_value(args, &mut i, arg)?;
                     bit_depth = parse_bit_depth(&val)?;
+                    bit_depth_explicit = true;
                 }
                 "--max-seconds" => {
                     max_seconds = Some(parse_nonnegative_f64_arg(args, &mut i, arg)?);
@@ -4557,7 +5672,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     let mut params = SculptParams::default();
     let mut resolved_preset_slug: Option<String> = None;
     if let Some(ref name) = preset_name {
-        let spec = resolve_cli_preset(name).ok_or_else(|| unknown_preset_error(name))?;
+        let spec = presets::find_preset(name).ok_or_else(|| unknown_preset_error(name))?;
         resolved_preset_slug = Some(spec.slug.to_string());
         params = spec.params;
     }
@@ -4571,19 +5686,43 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     overrides.apply_to(&mut params);
     let selection = solo_mute.resolve(json_mask);
 
-    let warnings = overrides.collect_range_warnings(params.extreme_physics);
+    let mut warnings = overrides.collect_range_warnings(params.extreme_physics);
+    if selection.tonal && params.macros.tonal_mix <= 1e-12 {
+        warnings.push(
+            "warning: active preset/mix zeroes out stem 'body' (tonal_mix=0); use --solo instead of an isolation preset to isolate stems without muting others"
+                .to_string(),
+        );
+    }
+    if selection.transients && params.macros.hit_punch <= 1e-12 {
+        warnings.push(
+            "warning: active preset/mix zeroes out stem 'hits' (hit_punch=0); use --solo instead of an isolation preset to isolate stems without muting others"
+                .to_string(),
+        );
+    }
+    if selection.dust && params.macros.dust_mix <= 1e-12 {
+        warnings.push(
+            "warning: active preset/mix zeroes out stem 'dust' (dust_mix=0); use --solo instead of an isolation preset to isolate stems without muting others"
+                .to_string(),
+        );
+    }
     if !quiet {
-        for w in warnings {
+        for w in &warnings {
             eprintln!("{w}");
         }
     }
 
     presets::clamp_sculpt_params(&mut params);
-    let semitones = overrides.clamped_semitones(params.extreme_physics);
     if let Some(amt) = mutate_amount {
         apply_mutation(&mut params, None, amt, mutate_seed, mutate_all);
         presets::clamp_sculpt_params(&mut params);
     }
+
+    maybe_auto_promote_float32(
+        params.bypass_ceiling,
+        &mut bit_depth,
+        bit_depth_explicit,
+        quiet,
+    );
 
     if let Some(ref patch_target) = write_patch_target_opt {
         write_patch_target(patch_target, &params, None, selection)?;
@@ -4627,53 +5766,89 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     }
 
     let mut all_jobs = Vec::with_capacity(job_sources.len());
+    let mut batch_errors: Vec<(String, String)> = Vec::new();
     for (raw_in, ir_opt, unique_stem) in &job_sources {
-        let t0 = Instant::now();
-        let (in_label, mut anatomy) = if let Some(ir_path) = ir_opt {
-            (
-                ir_path.to_string_lossy().to_string(),
-                load_anatomy_ir(ir_path)?,
-            )
+        let in_label = if let Some(ir_path) = ir_opt {
+            ir_path.to_string_lossy().to_string()
         } else {
-            let label = display_input_label(raw_in);
-            let audio = load_audio_input(raw_in)?;
-            let audio = trim_audio(audio, max_seconds)?;
-            let anat = decomposer
-                .decompose(&audio)
-                .map_err(|e| CliError::runtime(format!("decomposition failed: {e}"), None))?;
-            if let Some(ref save_ir) = save_ir_path {
-                save_anatomy_ir(save_ir, &anat)?;
-            }
-            (label, anat)
+            display_input_label(raw_in)
         };
+        let job_res: Result<StemsJobResult, CliError> = (|| {
+            let t0 = Instant::now();
+            let anatomy = if let Some(ir_path) = ir_opt {
+                load_anatomy_ir(ir_path)?
+            } else {
+                let audio = load_audio_input(raw_in)?;
+                let audio = trim_audio(audio, max_seconds)?;
+                let anat = decomposer
+                    .decompose(&audio)
+                    .map_err(|e| CliError::runtime(format!("decomposition failed: {e}"), None))?;
+                if let Some(ref save_ir) = save_ir_path {
+                    save_anatomy_ir(save_ir, &anat)?;
+                }
+                anat
+            };
 
-        if let Some(st) = semitones {
-            apply_semitone_pitch_shift(&mut anatomy, &params, st);
+            let sculpted = operator.apply(&anatomy, &params);
+            let stem_base = if job_sources.len() == 1 {
+                let base = stem_prefix
+                    .as_deref()
+                    .map(sanitize_filename_stem)
+                    .unwrap_or_else(|| unique_stem.clone());
+                format!("{prefix}{base}{suffix}")
+            } else {
+                format!("{prefix}{unique_stem}{suffix}")
+            };
+            let stems = export_selected_stems(
+                &synthesizer,
+                &sculpted,
+                &params,
+                &out_dir,
+                &stem_base,
+                bit_depth,
+                selection,
+            )?;
+            let elapsed_ms = t0.elapsed().as_millis();
+            Ok(StemsJobResult {
+                input_label: in_label.clone(),
+                elapsed_ms,
+                stems,
+            })
+        })();
+
+        match job_res {
+            Ok(job) => {
+                for st in &job.stems {
+                    if let Some(clip_warn) = check_clipping_warning(
+                        bit_depth,
+                        bit_depth_explicit,
+                        st.metrics.clipped_samples,
+                    ) {
+                        if !quiet {
+                            eprintln!("{clip_warn}");
+                        }
+                        warnings.push(clip_warn);
+                    }
+                }
+                all_jobs.push(job);
+            }
+            Err(err) if continue_on_error => {
+                let msg = err.message;
+                if !quiet {
+                    eprintln!("warning: skipping '{in_label}': {msg}");
+                }
+                warnings.push(format!("warning: skipped '{in_label}': {msg}"));
+                batch_errors.push((in_label, msg));
+            }
+            Err(err) => return Err(err),
         }
-        let sculpted = operator.apply(&anatomy, &params);
-        let stem_base = if job_sources.len() == 1 {
-            stem_prefix
-                .as_deref()
-                .map(sanitize_filename_stem)
-                .unwrap_or_else(|| unique_stem.clone())
-        } else {
-            unique_stem.clone()
-        };
-        let stems = export_selected_stems(
-            &synthesizer,
-            &sculpted,
-            &params,
-            &out_dir,
-            &stem_base,
-            bit_depth,
-            selection,
-        )?;
-        let elapsed_ms = t0.elapsed().as_millis();
-        all_jobs.push(StemsJobResult {
-            input_label: in_label,
-            elapsed_ms,
-            stems,
-        });
+    }
+
+    if all_jobs.is_empty() && !batch_errors.is_empty() {
+        return Err(CliError::runtime(
+            format!("all {} batch stems inputs failed", batch_errors.len()),
+            None,
+        ));
     }
 
     let format_stems_array = |stems: &[StemRenderInfo], indent: &str| -> String {
@@ -4681,7 +5856,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         for (idx, st) in stems.iter().enumerate() {
             let comma = if idx + 1 < stems.len() { "," } else { "" };
             arr.push_str(&format!(
-                "{indent}  {{\n{indent}    \"layer\": {},\n{indent}    \"output_path\": {},\n{indent}    \"duration_sec\": {},\n{indent}    \"rms\": {},\n{indent}    \"peak\": {},\n{indent}    \"rms_dbfs\": {},\n{indent}    \"peak_dbfs\": {},\n{indent}    \"pre_ceiling_peak_dbfs\": {},\n{indent}    \"crest_factor_db\": {},\n{indent}    \"ceiling_samples\": {},\n{indent}    \"limited_samples\": {},\n{indent}    \"over_0dbfs_samples\": {},\n{indent}    \"per_channel\": {}\n{indent}  }}{}\n",
+                "{indent}  {{\n{indent}    \"layer\": {},\n{indent}    \"output_path\": {},\n{indent}    \"duration_sec\": {},\n{indent}    \"rms\": {},\n{indent}    \"peak\": {},\n{indent}    \"rms_dbfs\": {},\n{indent}    \"peak_dbfs\": {},\n{indent}    \"pre_ceiling_peak_dbfs\": {},\n{indent}    \"crest_factor_db\": {},\n{indent}    \"clipped_samples\": {},\n{indent}    \"ceiling_samples\": {},\n{indent}    \"limited_samples\": {},\n{indent}    \"over_0dbfs_samples\": {},\n{indent}    \"per_channel\": {}\n{indent}  }}{}\n",
                 json_str(st.layer),
                 json_str(&st.output_path),
                 fmt_json_f64(st.metrics.duration_sec),
@@ -4691,6 +5866,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 fmt_json_f64(st.metrics.peak_dbfs),
                 fmt_json_f64(st.pre_ceiling_peak_dbfs),
                 fmt_json_f64(st.metrics.crest_factor_db),
+                st.metrics.clipped_samples,
                 st.ceiling_samples,
                 st.limited_samples,
                 st.over_0dbfs_samples,
@@ -4702,21 +5878,25 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         arr
     };
 
+    let warnings_refs: Vec<&str> = warnings.iter().map(|s| s.as_str()).collect();
+    let warnings_json = format_json_str_array(&warnings_refs);
+
     if json_output {
         let preset_json = resolved_preset_slug
             .as_deref()
             .map(json_str)
             .unwrap_or_else(|| "null".to_string());
-        if all_jobs.len() == 1 {
+        if all_jobs.len() == 1 && batch_errors.is_empty() {
             let job = &all_jobs[0];
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"render_ms\": {},\n  \"layer_mask\": {},\n  \"stems\": {}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"render_ms\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"stems\": {}\n}}",
                 json_str(&job.input_label),
                 json_str(&out_dir.to_string_lossy()),
                 json_str(bit_depth_label(bit_depth)),
                 preset_json,
                 job.elapsed_ms,
                 format_layer_mask_json(selection),
+                warnings_json,
                 format_stems_array(&job.stems, "  ")
             );
         } else {
@@ -4732,13 +5912,28 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 ));
             }
             items.push_str("  ]");
+            let mut err_arr = String::from("[");
+            for (idx, (inp, msg)) in batch_errors.iter().enumerate() {
+                if idx > 0 {
+                    err_arr.push_str(", ");
+                }
+                err_arr.push_str(&format!(
+                    "{{\"input_path\": {}, \"error\": {}}}",
+                    json_str(inp),
+                    json_str(msg)
+                ));
+            }
+            err_arr.push(']');
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"count\": {},\n  \"layer_mask\": {},\n  \"items\": {}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"items\": {}\n}}",
                 json_str(&out_dir.to_string_lossy()),
                 json_str(bit_depth_label(bit_depth)),
                 preset_json,
                 all_jobs.len(),
+                batch_errors.len(),
                 format_layer_mask_json(selection),
+                warnings_json,
+                err_arr,
                 items
             );
         }
@@ -4782,34 +5977,41 @@ fn cmd_demo(args: &[String]) -> Result<(), CliError> {
     let mut bit_depth = ExportBitDepth::Pcm24;
     let mut json_output = false;
     let mut quiet = false;
+    let mut end_of_options = false;
 
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        match arg {
-            "-h" | "--help" => return print_subcommand_help("demo"),
-            "--out" => {
-                let raw = next_value(args, &mut i, arg)?;
-                out_dir = validate_output_path(&raw, arg)?;
+        if !end_of_options && arg == "--" {
+            end_of_options = true;
+            i += 1;
+            continue;
+        }
+        if !end_of_options && arg.starts_with('-') && arg != "-" {
+            match arg {
+                "-h" | "--help" => return print_subcommand_help("demo"),
+                "--out" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    out_dir = validate_output_path(&raw, arg)?;
+                }
+                "--bit-depth" => {
+                    let val = next_value(args, &mut i, arg)?;
+                    bit_depth = parse_bit_depth(&val)?;
+                }
+                "--json" => json_output = true,
+                "-q" | "--quiet" => quiet = true,
+                flag => {
+                    return Err(unknown_flag_error(flag, "demo", VALID_FLAGS));
+                }
             }
-            "--bit-depth" => {
-                let val = next_value(args, &mut i, arg)?;
-                bit_depth = parse_bit_depth(&val)?;
-            }
-            "--json" => json_output = true,
-            "-q" | "--quiet" => quiet = true,
-            flag if flag.starts_with('-') => {
-                return Err(unknown_flag_error(flag, "demo", VALID_FLAGS));
-            }
-            pos => {
-                return Err(CliError::usage(
-                    format!("unexpected positional argument '{pos}' for 'demo'"),
-                    Some(
-                        "usage: sacredwaves demo [--out <dir>] [--bit-depth 16|24|32|32f] [--json]"
-                            .to_string(),
-                    ),
-                ));
-            }
+        } else {
+            return Err(CliError::usage(
+                format!("unexpected positional argument '{arg}' for 'demo'"),
+                Some(
+                    "usage: sacredwaves demo [--out <dir>] [--bit-depth 16|24|32|32f] [--json]"
+                        .to_string(),
+                ),
+            ));
         }
         i += 1;
     }
@@ -4820,6 +6022,13 @@ fn cmd_demo(args: &[String]) -> Result<(), CliError> {
             None,
         )
     })?;
+
+    if !quiet && !json_output && io::stderr().is_terminal() {
+        eprintln!(
+            "Rendering 5 built-in demo showcase files to '{}'...",
+            out_dir.display()
+        );
+    }
 
     let t_total = Instant::now();
     let decomposer = DefaultMorphologyDecomposer::new();
@@ -5079,11 +6288,15 @@ fn is_audio_file(path: &Path) -> bool {
 
 /// Resolves the 4-corner benchmark inputs deterministically:
 /// 1. When `synthetic` is true, returns built-in `demo:corner1..4`.
-/// 2. Otherwise scans `fixtures_dir` (or `$SACREDWAVES_FIXTURES_DIR`), matching portable
-///    corner keywords (`corner1`/`percussive`/`drum`, `corner2`/`polyphonic`/`chord`,
+/// 2. Otherwise scans `fixtures_dir` (or `$SACREDWAVES_FIXTURES_DIR`), erroring with exit 2 if an
+///    explicit directory is missing or contains zero supported audio files, matching portable corner
+///    keywords (`corner1`/`percussive`/`drum`, `corner2`/`polyphonic`/`chord`,
 ///    `corner3`/`microtexture`/`granular`, `corner4`/`subbass`/`sub`), then filling remaining
 ///    slots from sorted audio files in that folder, and falling back per-corner to `demo:*`.
-fn resolve_torture_fixtures(synthetic: bool, fixtures_dir: Option<&Path>) -> Vec<ResolvedCorner> {
+fn resolve_torture_fixtures(
+    synthetic: bool,
+    fixtures_dir: Option<&Path>,
+) -> Result<Vec<ResolvedCorner>, CliError> {
     const CORNERS: [(&str, &str, &[&str]); 4] = [
         (
             "corner1_percussive",
@@ -5108,33 +6321,63 @@ fn resolve_torture_fixtures(synthetic: bool, fixtures_dir: Option<&Path>) -> Vec
     ];
 
     if synthetic {
-        return CORNERS
+        return Ok(CORNERS
             .iter()
             .map(|(slug, fallback, _)| ResolvedCorner {
                 slug,
                 input_spec: (*fallback).to_string(),
             })
-            .collect();
+            .collect());
     }
 
-    let dir_candidate: Option<PathBuf> = fixtures_dir.map(|p| p.to_path_buf()).or_else(|| {
-        env::var("SACREDWAVES_FIXTURES_DIR")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| expand_tilde(&s))
-    });
+    let dir_candidate: Option<(PathBuf, &'static str)> = fixtures_dir
+        .map(|p| (p.to_path_buf(), "--fixtures-dir"))
+        .or_else(|| {
+            env::var("SACREDWAVES_FIXTURES_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| (expand_tilde(&s), "SACREDWAVES_FIXTURES_DIR"))
+        });
 
     let mut disk_files: Vec<(String, PathBuf)> = Vec::new();
-    if let Some(ref dir) = dir_candidate {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() && is_audio_file(&p) {
-                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                        disk_files.push((name.to_ascii_lowercase(), p));
-                    }
+    if let Some((ref dir, source_label)) = dir_candidate {
+        if !dir.is_dir() {
+            return Err(CliError::usage(
+                format!(
+                    "{source_label} directory '{}' does not exist or is not a directory",
+                    dir.display()
+                ),
+                Some(
+                    "pass a valid directory containing audio files or run with --synthetic"
+                        .to_string(),
+                ),
+            ));
+        }
+        let entries = fs::read_dir(dir).map_err(|e| {
+            CliError::usage(
+                format!(
+                    "cannot read {source_label} directory '{}': {e}",
+                    dir.display()
+                ),
+                None,
+            )
+        })?;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() && is_audio_file(&p) {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    disk_files.push((name.to_ascii_lowercase(), p));
                 }
             }
+        }
+        if disk_files.is_empty() {
+            return Err(CliError::usage(
+                format!(
+                    "{source_label} directory '{}' contains zero supported audio files (.wav, .m4a, .flac, .aif, .aiff, .mp3, .ogg)",
+                    dir.display()
+                ),
+                Some("add supported audio files or run with --synthetic".to_string()),
+            ));
         }
         disk_files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     }
@@ -5164,7 +6407,7 @@ fn resolve_torture_fixtures(synthetic: bool, fixtures_dir: Option<&Path>) -> Vec
     }
 
     // Pass 3: fall back per-corner to built-in deterministic demo corners.
-    CORNERS
+    Ok(CORNERS
         .iter()
         .enumerate()
         .map(|(idx, (slug, fallback, _))| ResolvedCorner {
@@ -5173,7 +6416,7 @@ fn resolve_torture_fixtures(synthetic: bool, fixtures_dir: Option<&Path>) -> Vec
                 .clone()
                 .unwrap_or_else(|| (*fallback).to_string()),
         })
-        .collect()
+        .collect())
 }
 
 fn fixture_provenance(input_spec: &str) -> &'static str {
@@ -5190,6 +6433,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         "--help",
         "--out",
         "--bit-depth",
+        "--fft-size",
         "--max-seconds",
         "--synthetic",
         "--fixtures-dir",
@@ -5199,6 +6443,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
     ];
     let mut out_dir = PathBuf::from("exports/torture_suite");
     let mut bit_depth = ExportBitDepth::Pcm24;
+    let mut fft_size: usize = 2048;
     let mut max_seconds = Some(12.0_f64);
     let mut synthetic = false;
     let mut fixtures_dir: Option<PathBuf> = None;
@@ -5225,6 +6470,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
                     let val = next_value(args, &mut i, arg)?;
                     bit_depth = parse_bit_depth(&val)?;
                 }
+                "--fft-size" => fft_size = parse_fft_size_arg(args, &mut i, arg)?,
                 "--max-seconds" => {
                     let secs = parse_nonnegative_f64_arg(args, &mut i, arg)?;
                     max_seconds = if secs == 0.0 { None } else { Some(secs) };
@@ -5249,6 +6495,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         i += 1;
     }
 
+    let corners = resolve_torture_fixtures(synthetic, fixtures_dir.as_deref())?;
     fs::create_dir_all(&out_dir).map_err(|e| {
         CliError::runtime(
             format!("failed to create output dir '{}': {e}", out_dir.display()),
@@ -5256,8 +6503,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         )
     })?;
 
-    let corners = resolve_torture_fixtures(synthetic, fixtures_dir.as_deref());
-    let decomposer = DefaultMorphologyDecomposer::new();
+    let decomposer = DefaultMorphologyDecomposer::with_fft_size(fft_size);
     let operator = UnifiedAnatomyOperator::new();
     let composer = DefaultChimeraComposer::new();
     let synthesizer = PhaseCoherentSynthesizer::new();
@@ -5299,6 +6545,26 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         })?;
         let decompose_ms = t_dec.elapsed().as_millis();
 
+        let id_res = synthesizer
+            .synthesize_with_stats(&anatomy, 1.0, 0.0, true, LayerMask::default(), None)
+            .ok_or_else(|| CliError::runtime("fixture identity synthesis failed", None))?;
+        let identity_null_db = compute_identity_null_db(&audio, &id_res.audio);
+        let cap_res = synthesizer
+            .synthesize_with_stats(
+                &anatomy,
+                1.0,
+                0.0,
+                true,
+                LayerMask {
+                    tonal: true,
+                    transients: true,
+                    dust: false,
+                },
+                None,
+            )
+            .ok_or_else(|| CliError::runtime("fixture capture synthesis failed", None))?;
+        let tonal_plus_transient_capture_db = compute_identity_null_db(&audio, &cap_res.audio);
+
         let duration_sec = if anatomy.sample_rate > 0 {
             anatomy.total_samples as f64 / anatomy.sample_rate as f64
         } else {
@@ -5313,6 +6579,8 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
             duration_sec,
             transient_count: anatomy.transients.events.len(),
             partial_count: anatomy.tonal.tracks.len(),
+            identity_null_db,
+            tonal_plus_transient_capture_db,
             decompose_ms,
         });
 
@@ -5349,7 +6617,9 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
                 CliError::runtime(format!("failed to save '{}': {e}", out_wav.display()), None)
             })?;
 
-            let metrics = compute_audio_metrics(&res.audio);
+            let metrics = compute_audio_metrics_with_quantized(&res.audio, Some(bit_depth));
+            let pre_ceiling_peak_dbfs = amp_to_dbfs(res.pre_ceiling_peak);
+            let layer_percentages = compute_layer_percentages(res.layer_energies);
             if !quiet && !json_output {
                 out_println!(
                     "[{}] {} -> {} ({:.2}s, rms={:.4}, peak={:.4}, {}ms)",
@@ -5374,7 +6644,11 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
                 peak: metrics.peak,
                 rms_dbfs: metrics.rms_dbfs,
                 peak_dbfs: metrics.peak_dbfs,
+                pre_ceiling_peak_dbfs,
+                crest_factor_db: metrics.crest_factor_db,
                 ceiling_samples: res.ceiling_samples,
+                limited_samples: res.limited_samples,
+                layer_percentages,
                 transient_count: sculpted.transients.events.len(),
                 synthesize_ms,
                 render_ms,
@@ -5403,7 +6677,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         )
     })?;
 
-    // 1. chimera_cats_body_x_hiphop_hits_dust.wav
+    // 1. chimera_corner2_body_x_corner1_hits_dust.wav
     {
         let (host_prov, host) = find_anatomy("corner2_polyphonic")?;
         let (donor_prov, donor) = find_anatomy("corner1_percussive")?;
@@ -5431,11 +6705,13 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         let synthesize_ms = t_syn.elapsed().as_millis();
         let render_ms = t0.elapsed().as_millis();
 
-        let out_wav = chimeras_dir.join("chimera_cats_body_x_hiphop_hits_dust.wav");
+        let out_wav = chimeras_dir.join("chimera_corner2_body_x_corner1_hits_dust.wav");
         audio_io::save_wav(&out_wav, &res.audio, bit_depth).map_err(|e| {
             CliError::runtime(format!("failed to save '{}': {e}", out_wav.display()), None)
         })?;
-        let metrics = compute_audio_metrics(&res.audio);
+        let metrics = compute_audio_metrics_with_quantized(&res.audio, Some(bit_depth));
+        let pre_ceiling_peak_dbfs = amp_to_dbfs(res.pre_ceiling_peak);
+        let layer_percentages = compute_layer_percentages(res.layer_energies);
         if !quiet && !json_output {
             out_println!(
                 "[chimera] corner2_x_corner1 -> {} ({:.2}s, rms={:.4}, peak={:.4}, {}ms)",
@@ -5449,7 +6725,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         manifest_renders.push(ManifestRender {
             category: "chimera".to_string(),
             corner: "corner2_polyphonic x corner1_percussive".to_string(),
-            preset: "chimera_cats_body_x_hiphop_hits_dust".to_string(),
+            preset: "chimera_corner2_body_x_corner1_hits_dust".to_string(),
             provenance,
             output_path: out_wav.to_string_lossy().to_string(),
             duration_sec: metrics.duration_sec,
@@ -5457,14 +6733,18 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
             peak: metrics.peak,
             rms_dbfs: metrics.rms_dbfs,
             peak_dbfs: metrics.peak_dbfs,
+            pre_ceiling_peak_dbfs,
+            crest_factor_db: metrics.crest_factor_db,
             ceiling_samples: res.ceiling_samples,
+            limited_samples: res.limited_samples,
+            layer_percentages,
             transient_count: composed.transients.events.len(),
             synthesize_ms,
             render_ms,
         });
     }
 
-    // 2. chimera_sub_body_x_skitter_drift.wav (with sub_lock = 1.0)
+    // 2. chimera_corner4_sub_x_corner3_drift.wav (with sub_lock = 1.0)
     {
         let (host_prov, host) = find_anatomy("corner4_subbass")?;
         let (donor_prov, donor) = find_anatomy("corner3_microtexture")?;
@@ -5496,11 +6776,13 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         let synthesize_ms = t_syn.elapsed().as_millis();
         let render_ms = t0.elapsed().as_millis();
 
-        let out_wav = chimeras_dir.join("chimera_sub_body_x_skitter_drift.wav");
+        let out_wav = chimeras_dir.join("chimera_corner4_sub_x_corner3_drift.wav");
         audio_io::save_wav(&out_wav, &res.audio, bit_depth).map_err(|e| {
             CliError::runtime(format!("failed to save '{}': {e}", out_wav.display()), None)
         })?;
-        let metrics = compute_audio_metrics(&res.audio);
+        let metrics = compute_audio_metrics_with_quantized(&res.audio, Some(bit_depth));
+        let pre_ceiling_peak_dbfs = amp_to_dbfs(res.pre_ceiling_peak);
+        let layer_percentages = compute_layer_percentages(res.layer_energies);
         if !quiet && !json_output {
             out_println!(
                 "[chimera] sub_x_microtexture -> {} ({:.2}s, rms={:.4}, peak={:.4}, {}ms)",
@@ -5514,7 +6796,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         manifest_renders.push(ManifestRender {
             category: "chimera".to_string(),
             corner: "corner4_subbass x corner3_microtexture".to_string(),
-            preset: "chimera_sub_body_x_skitter_drift".to_string(),
+            preset: "chimera_corner4_sub_x_corner3_drift".to_string(),
             provenance,
             output_path: out_wav.to_string_lossy().to_string(),
             duration_sec: metrics.duration_sec,
@@ -5522,7 +6804,11 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
             peak: metrics.peak,
             rms_dbfs: metrics.rms_dbfs,
             peak_dbfs: metrics.peak_dbfs,
+            pre_ceiling_peak_dbfs,
+            crest_factor_db: metrics.crest_factor_db,
             ceiling_samples: res.ceiling_samples,
+            limited_samples: res.limited_samples,
+            layer_percentages,
             transient_count: locked.transients.events.len(),
             synthesize_ms,
             render_ms,
@@ -5556,7 +6842,9 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         audio_io::save_wav(&out_wav, &res.audio, bit_depth).map_err(|e| {
             CliError::runtime(format!("failed to save '{}': {e}", out_wav.display()), None)
         })?;
-        let metrics = compute_audio_metrics(&res.audio);
+        let metrics = compute_audio_metrics_with_quantized(&res.audio, Some(bit_depth));
+        let pre_ceiling_peak_dbfs = amp_to_dbfs(res.pre_ceiling_peak);
+        let layer_percentages = compute_layer_percentages(res.layer_energies);
         if !quiet && !json_output {
             out_println!(
                 "[extreme] glass_fracture_corner1 -> {} ({:.2}s, rms={:.4}, peak={:.4}, {}ms)",
@@ -5578,7 +6866,11 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
             peak: metrics.peak,
             rms_dbfs: metrics.rms_dbfs,
             peak_dbfs: metrics.peak_dbfs,
+            pre_ceiling_peak_dbfs,
+            crest_factor_db: metrics.crest_factor_db,
             ceiling_samples: res.ceiling_samples,
+            limited_samples: res.limited_samples,
+            layer_percentages,
             transient_count: sculpted.transients.events.len(),
             synthesize_ms,
             render_ms,
@@ -5635,7 +6927,7 @@ fn format_manifest_json(
     for (idx, f) in fixtures.iter().enumerate() {
         let comma = if idx + 1 < fixtures.len() { "," } else { "" };
         out.push_str(&format!(
-            "    {{\n      \"slug\": {},\n      \"path\": {},\n      \"provenance\": {},\n      \"sample_rate\": {},\n      \"channels\": {},\n      \"duration_sec\": {},\n      \"transient_count\": {},\n      \"partial_count\": {},\n      \"decompose_ms\": {}\n    }}{}\n",
+            "    {{\n      \"slug\": {},\n      \"path\": {},\n      \"provenance\": {},\n      \"sample_rate\": {},\n      \"channels\": {},\n      \"duration_sec\": {},\n      \"transient_count\": {},\n      \"partial_count\": {},\n      \"identity_null_db\": {},\n      \"tonal_plus_transient_capture_db\": {},\n      \"decompose_ms\": {}\n    }}{}\n",
             json_str(&f.slug),
             json_str(&f.path),
             json_str(f.provenance),
@@ -5644,6 +6936,8 @@ fn format_manifest_json(
             fmt_json_f64(f.duration_sec),
             f.transient_count,
             f.partial_count,
+            fmt_json_f64(f.identity_null_db),
+            fmt_json_f64(f.tonal_plus_transient_capture_db),
             f.decompose_ms,
             comma
         ));
@@ -5654,7 +6948,7 @@ fn format_manifest_json(
     for (idx, r) in renders.iter().enumerate() {
         let comma = if idx + 1 < renders.len() { "," } else { "" };
         out.push_str(&format!(
-            "    {{\n      \"category\": {},\n      \"corner\": {},\n      \"preset\": {},\n      \"provenance\": {},\n      \"output_path\": {},\n      \"duration_sec\": {},\n      \"rms\": {},\n      \"peak\": {},\n      \"rms_dbfs\": {},\n      \"peak_dbfs\": {},\n      \"ceiling_samples\": {},\n      \"transient_count\": {},\n      \"synthesize_ms\": {},\n      \"render_ms\": {}\n    }}{}\n",
+            "    {{\n      \"category\": {},\n      \"corner\": {},\n      \"preset\": {},\n      \"provenance\": {},\n      \"output_path\": {},\n      \"duration_sec\": {},\n      \"rms\": {},\n      \"peak\": {},\n      \"rms_dbfs\": {},\n      \"peak_dbfs\": {},\n      \"pre_ceiling_peak_dbfs\": {},\n      \"crest_factor_db\": {},\n      \"ceiling_samples\": {},\n      \"limited_samples\": {},\n      \"layer_percentages\": [{}],\n      \"transient_count\": {},\n      \"synthesize_ms\": {},\n      \"render_ms\": {}\n    }}{}\n",
             json_str(&r.category),
             json_str(&r.corner),
             json_str(&r.preset),
@@ -5665,7 +6959,11 @@ fn format_manifest_json(
             fmt_json_f64(r.peak),
             fmt_json_f64(r.rms_dbfs),
             fmt_json_f64(r.peak_dbfs),
+            fmt_json_f64(r.pre_ceiling_peak_dbfs),
+            fmt_json_f64(r.crest_factor_db),
             r.ceiling_samples,
+            r.limited_samples,
+            format_json_f64_array(&r.layer_percentages),
             r.transient_count,
             r.synthesize_ms,
             r.render_ms,
@@ -5743,31 +7041,38 @@ fn cmd_serve(args: &[String]) -> Result<(), CliError> {
     let mut exports = PathBuf::from("exports");
     let mut open_browser = false;
     let mut quiet = false;
+    let mut end_of_options = false;
 
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        match arg {
-            "-h" | "--help" => return print_subcommand_help("serve"),
-            "--port" => port = parse_u16_arg(args, &mut i, arg)?,
-            "--exports" => {
-                let raw = next_value(args, &mut i, arg)?;
-                exports = validate_output_path(&raw, arg)?;
+        if !end_of_options && arg == "--" {
+            end_of_options = true;
+            i += 1;
+            continue;
+        }
+        if !end_of_options && arg.starts_with('-') && arg != "-" {
+            match arg {
+                "-h" | "--help" => return print_subcommand_help("serve"),
+                "--port" => port = parse_u16_arg(args, &mut i, arg)?,
+                "--exports" => {
+                    let raw = next_value(args, &mut i, arg)?;
+                    exports = validate_output_path(&raw, arg)?;
+                }
+                "--open" => open_browser = true,
+                "-q" | "--quiet" => quiet = true,
+                flag => {
+                    return Err(unknown_flag_error(flag, "serve", VALID_FLAGS));
+                }
             }
-            "--open" => open_browser = true,
-            "-q" | "--quiet" => quiet = true,
-            flag if flag.starts_with('-') => {
-                return Err(unknown_flag_error(flag, "serve", VALID_FLAGS));
-            }
-            pos => {
-                return Err(CliError::usage(
-                    format!("unexpected positional argument '{pos}' for 'serve'"),
-                    Some(
-                        "usage: sacredwaves serve [--port 7878] [--exports exports] [--open]"
-                            .to_string(),
-                    ),
-                ));
-            }
+        } else {
+            return Err(CliError::usage(
+                format!("unexpected positional argument '{arg}' for 'serve'"),
+                Some(
+                    "usage: sacredwaves serve [--port 7878] [--exports exports] [--open]"
+                        .to_string(),
+                ),
+            ));
         }
         i += 1;
     }
@@ -5775,6 +7080,8 @@ fn cmd_serve(args: &[String]) -> Result<(), CliError> {
     workbench_server::serve_workbench_with_hook(port, &exports, quiet, |actual_port| {
         if open_browser {
             spawn_browser_when_ready(actual_port, quiet);
+        } else if !quiet {
+            eprintln!("tip: pass --open to open http://127.0.0.1:{actual_port} in your browser automatically");
         }
     })
     .map_err(|e| CliError::runtime(format!("workbench server error: {e}"), None))
@@ -5783,6 +7090,7 @@ fn cmd_serve(args: &[String]) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sacredwaves_core::ear_space;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -5816,7 +7124,7 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_args_splits_long_and_short_eq() {
+    fn test_normalize_args_splits_long_and_short_eq_and_stops_at_double_dash() {
         let norm = normalize_args(&s_vec(&[
             "sculpt",
             "in=1.wav",
@@ -5824,6 +7132,9 @@ mod tests {
             "--pitch-erb=-3.5",
             "--bit-depth=32",
             "--extreme",
+            "--",
+            "--weird=positional.wav",
+            "-x=y",
         ]));
         assert_eq!(
             norm,
@@ -5837,6 +7148,9 @@ mod tests {
                 "--bit-depth",
                 "32",
                 "--extreme",
+                "--",
+                "--weird=positional.wav",
+                "-x=y",
             ]
         );
     }
@@ -5861,6 +7175,7 @@ mod tests {
             "stems",
             "demo",
             "torture-suite",
+            "inspect-ir",
             "serve",
         ] {
             assert!(run(&s_vec(&[sub, "--help"])).is_ok());
@@ -5873,18 +7188,26 @@ mod tests {
         // Bare invocation prints quickstart and exits 0.
         assert!(run(&[]).is_ok());
 
-        // Top-level unknown -* flag suppresses Levenshtein subcommand suggestions.
+        // Top-level unknown -* flag runs closest_match against top-level flags (not subcommands).
         let err_top_flag = run(&s_vec(&["--versionn"])).unwrap_err();
         assert_eq!(err_top_flag.kind, ExitKind::Usage);
         assert!(
-            !err_top_flag
+            err_top_flag
                 .hint
                 .as_deref()
                 .unwrap_or("")
-                .contains("did you mean"),
-            "unexpected Levenshtein suggestion for top-level flag: {:?}",
+                .contains("--version"),
+            "expected '--version' suggestion for '--versionn', got: {:?}",
             err_top_flag.hint
         );
+
+        let err_top_far = run(&s_vec(&["--totally-unknown-flag"])).unwrap_err();
+        assert_eq!(err_top_far.kind, ExitKind::Usage);
+        assert!(!err_top_far
+            .hint
+            .as_deref()
+            .unwrap_or("")
+            .contains("did you mean"));
 
         let err_sub = run(&s_vec(&["scult"])).unwrap_err();
         assert_eq!(err_sub.kind, ExitKind::Usage);
@@ -5926,13 +7249,22 @@ mod tests {
             err_alias.hint
         );
         assert_eq!(
-            resolve_cli_preset("glass_bell").unwrap().slug,
+            presets::find_preset("glass_bell").unwrap().slug,
             "02_inharmonic_glass_bell"
         );
         assert_eq!(
-            resolve_cli_preset("lofi").unwrap().slug,
+            presets::find_preset("lofi").unwrap().slug,
             "09_dusty_lofi_cassette"
         );
+        assert_eq!(
+            presets::find_preset("mpc12").unwrap().slug,
+            "15_mpc12_crunch"
+        );
+        assert_eq!(
+            presets::find_preset("industrial").unwrap().slug,
+            "16_industrial_techno_punch"
+        );
+
         let err_sub_preset = unknown_preset_error("lofi_casset");
         assert!(
             err_sub_preset
@@ -5940,8 +7272,20 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("lofi_cassette"),
-            "expected substring suggestion 'lofi_cassette', got: {:?}",
+            "expected suggestion 'lofi_cassette', got: {:?}",
             err_sub_preset.hint
+        );
+
+        // Edit distance ranks before substring containment: "lofi_casete" -> "lofi_cassette", not "lofi".
+        let err_casete = unknown_preset_error("lofi_casete");
+        assert!(
+            err_casete
+                .hint
+                .as_deref()
+                .unwrap()
+                .contains("lofi_cassette"),
+            "expected edit-distance suggestion 'lofi_cassette', got: {:?}",
+            err_casete.hint
         );
 
         let err_recipe = run(&s_vec(&[
@@ -6051,6 +7395,7 @@ mod tests {
 
     #[test]
     fn test_presets_json_and_patch_roundtrip() {
+        assert_eq!(presets::builtin_presets().len(), 17);
         let json = build_presets_json();
         assert!(json.contains("\"schema_version\": 1"));
         assert!(json.contains("\"06b_hits_only\""));
@@ -6060,20 +7405,27 @@ mod tests {
         assert!(json.contains("\"12_sp404_vinyl_glue\""));
         assert!(json.contains("\"13_vhs_wobble_pad\""));
         assert!(json.contains("\"14_glacial_ambient_drone\""));
+        assert!(json.contains("\"15_mpc12_crunch\""));
+        assert!(json.contains("\"16_industrial_techno_punch\""));
         assert!(json.contains("\"body_x_drum_hits\""));
         assert!(json.contains("\"recommended_host_demo\""));
         assert!(json.contains("\"output_gain_db\""));
         assert!(json.contains("\"duck_release_ms\""));
         assert!(json.contains("\"preserve_transient_crest\""));
+        assert!(json.contains("\"pitch_shift_semitones\""));
+        assert!(json.contains("\"body_squeeze\""));
         assert!(json.contains("\"sub_mono_fold\""));
 
         let mut p = SculptParams::default();
         p.macros.pitch_shift_erb = 2.123_456_789_012_3;
+        p.macros.pitch_shift_semitones = 5.0;
         p.output_gain_db = -2.5;
         p.bypass_ceiling = true;
         p.nonlinear.transient_nonlinear = 0.0;
         p.nonlinear.duck_release_ms = 210.0;
         p.nonlinear.preserve_transient_crest = true;
+        p.nonlinear.body_squeeze = Some(0.55);
+        p.nonlinear.hits_warmth = Some(1.25);
         p.psycho.sub_mono_fold = true;
         let c = ChimeraParams {
             alignment: AlignmentMode::StretchDonorToHost,
@@ -6084,11 +7436,14 @@ mod tests {
         let patch_text = format_patch_json(&p, Some(&c), Some(LayerMask::default()));
         let (parsed_p, parsed_c) = presets::parse_sculpt_patch_json(&patch_text).unwrap();
         assert!((parsed_p.macros.pitch_shift_erb - p.macros.pitch_shift_erb).abs() < 1e-15);
+        assert_eq!(parsed_p.macros.pitch_shift_semitones, 5.0);
         assert_eq!(parsed_p.output_gain_db, -2.5);
         assert!(parsed_p.bypass_ceiling);
         assert_eq!(parsed_p.nonlinear.transient_nonlinear, 0.0);
         assert_eq!(parsed_p.nonlinear.duck_release_ms, 210.0);
         assert!(parsed_p.nonlinear.preserve_transient_crest);
+        assert_eq!(parsed_p.nonlinear.body_squeeze, Some(0.55));
+        assert_eq!(parsed_p.nonlinear.hits_warmth, Some(1.25));
         assert!(parsed_p.psycho.sub_mono_fold);
         let parsed_c = parsed_c.unwrap();
         assert_eq!(parsed_c.alignment, AlignmentMode::StretchDonorToHost);
@@ -6099,7 +7454,7 @@ mod tests {
     fn test_analyze_max_seconds_zero_and_demo_stems_chimera_commands() {
         let tmp = TempDirGuard::new("cmds");
 
-        // analyze with --max-seconds 0, --fft-size 4096, and --export-ir
+        // analyze with --max-seconds 0, --fft-size 4096, --export-ir, and --include-ir
         let ir_file = tmp.path.join("corner1.ir");
         run(&s_vec(&[
             "analyze",
@@ -6110,12 +7465,25 @@ mod tests {
             "0",
             "--export-ir",
             ir_file.to_str().unwrap(),
+            "--include-ir",
             "--json",
         ]))
         .expect("analyze demo corner1");
         assert!(ir_file.is_file());
 
-        // stems with sanitized demo filename + sculpt flags + --solo body
+        // analyze --fast and inspect-ir
+        run(&s_vec(&[
+            "analyze",
+            "demo:corner2",
+            "--fast",
+            "--max-seconds",
+            "0.25",
+            "-q",
+        ]))
+        .expect("analyze --fast -q");
+        run(&s_vec(&["inspect-ir", ir_file.to_str().unwrap(), "--json"])).expect("inspect-ir");
+
+        // stems with sanitized demo filename + sculpt flags
         let stems_dir = tmp.path.join("stems");
         run(&s_vec(&[
             "stems",
@@ -6135,8 +7503,8 @@ mod tests {
         assert!(stems_dir.join("corner1_percussive_hits.wav").is_file());
         assert!(stems_dir.join("corner1_percussive_dust.wav").is_file());
 
-        // sculpt with --write-patch, --export-stems, --output-gain-db, --bypass-ceiling, --mutate, 32f
-        let sculpt_wav = tmp.path.join("sculpted.wav");
+        // sculpt with --write-patch, --export-stems, --output-gain-db, --bypass-ceiling (auto 32f), --mutate
+        let sculpt_wav = tmp.path.join("sculpted_auto32f.wav");
         let patch_file = tmp.path.join("patch.json");
         let sculpt_stems = tmp.path.join("sculpt_stems");
         run(&s_vec(&[
@@ -6146,8 +7514,12 @@ mod tests {
             sculpt_wav.to_str().unwrap(),
             "--preset",
             "03_per_layer_squeeze_warmth",
-            "--preserve-transients",
-            "--preserve-transient-crest",
+            "--bypass-hits-fx",
+            "--bypass-hits-squeeze",
+            "--body-squeeze",
+            "0.4",
+            "--hits-warmth",
+            "0.8",
             "--duck-release-ms",
             "180",
             "--sub-mono",
@@ -6156,8 +7528,6 @@ mod tests {
             "--output-gain-db",
             "1.5",
             "--bypass-ceiling",
-            "--bit-depth",
-            "32f",
             "--max-seconds",
             "0.25",
             "--write-patch",
@@ -6172,8 +7542,29 @@ mod tests {
         ]))
         .expect("sculpt full options");
         assert!(sculpt_wav.is_file());
+        // Verify --bypass-ceiling without --bit-depth auto-promoted WAV to 32-bit float
+        let wav_bytes = fs::read(&sculpt_wav).unwrap();
+        assert_eq!(u16::from_le_bytes([wav_bytes[34], wav_bytes[35]]), 32);
         assert!(patch_file.is_file());
-        assert!(sculpt_stems.join("sculpted_body.wav").is_file());
+        assert!(sculpt_stems.join("sculpted_auto32f_body.wav").is_file());
+
+        // sculpt --params-json rejects mode='chimera' with exit 2
+        let chimera_patch = tmp.path.join("chimera_only.json");
+        fs::write(
+            &chimera_patch,
+            r#"{"mode":"chimera","chimera":{"transients_from_donor":1.0}}"#,
+        )
+        .unwrap();
+        let err_mode = run(&s_vec(&[
+            "sculpt",
+            "demo:corner1",
+            "-o",
+            tmp.path.join("nope.wav").to_str().unwrap(),
+            "--params-json",
+            chimera_patch.to_str().unwrap(),
+        ]))
+        .unwrap_err();
+        assert_eq!(err_mode.kind, ExitKind::Usage);
 
         // sculpt --load-ir reusing IR cache
         let cached_wav = tmp.path.join("from_ir.wav");
@@ -6190,8 +7581,9 @@ mod tests {
         .expect("sculpt from cached IR");
         assert!(cached_wav.is_file());
 
-        // chimera with --recipe + --export-stems + --stem-prefix + Phase 1-3 overrides
+        // chimera with --recipe + --export-stems + --stem-prefix + --donor-drift + --save-ir
         let chimera_wav = tmp.path.join("chimera.wav");
+        let chimera_ir = tmp.path.join("chimera.ir");
         let chimera_stems = tmp.path.join("chimera_stems");
         run(&s_vec(&[
             "chimera",
@@ -6201,10 +7593,14 @@ mod tests {
             chimera_wav.to_str().unwrap(),
             "--recipe",
             "body_x_drum_hits",
+            "--donor-drift",
+            "0.25",
             "--micro-drift",
             "1.2",
             "--sub-clean-cutoff",
             "90",
+            "--save-ir",
+            chimera_ir.to_str().unwrap(),
             "--export-stems",
             chimera_stems.to_str().unwrap(),
             "--stem-prefix",
@@ -6215,10 +7611,49 @@ mod tests {
         ]))
         .expect("chimera --recipe");
         assert!(chimera_wav.is_file());
+        assert!(chimera_ir.is_file());
         assert!(chimera_stems.join("grafted_body.wav").is_file());
 
-        // presets subcommand (listing + single preset inspection)
+        // chimera multi-host batch with --out-dir and --load-ir
+        let chimera_batch = tmp.path.join("chimera_batch");
+        run(&s_vec(&[
+            "chimera",
+            "demo:corner2",
+            "demo:corner4",
+            "demo:corner1",
+            "--out-dir",
+            chimera_batch.to_str().unwrap(),
+            "--suffix",
+            "_graft",
+            "--max-seconds",
+            "0.2",
+            "--json",
+        ]))
+        .expect("chimera multi-host batch");
+        assert!(chimera_batch
+            .join("corner2_polyphonic_x_corner1_percussive_graft.wav")
+            .is_file());
+        assert!(chimera_batch
+            .join("corner4_subbass_x_corner1_percussive_graft.wav")
+            .is_file());
+
+        let chimera_from_ir = tmp.path.join("chimera_from_ir.wav");
+        run(&s_vec(&[
+            "chimera",
+            "--load-ir",
+            chimera_ir.to_str().unwrap(),
+            "-o",
+            chimera_from_ir.to_str().unwrap(),
+            "-q",
+        ]))
+        .expect("chimera --load-ir");
+        assert!(chimera_from_ir.is_file());
+
+        // presets subcommand (listing, --full, --quiet, single preset inspection)
         run(&s_vec(&["presets", "--json"])).expect("presets --json");
+        run(&s_vec(&["presets", "--full"])).expect("presets --full");
+        run(&s_vec(&["presets", "02_inharmonic_glass_bell", "--full"]))
+            .expect("presets slug --full");
         run(&s_vec(&["presets", "02_inharmonic_glass_bell", "--json"])).expect("presets inspect");
 
         // demo subcommand
@@ -6242,13 +7677,15 @@ mod tests {
             assert!(demo_dir.join(name).is_file(), "missing demo output {name}");
         }
 
-        // torture-suite --synthetic --json
+        // torture-suite --synthetic --fft-size 2048 --json
         let ts_dir = tmp.path.join("torture_out");
         run(&s_vec(&[
             "torture-suite",
             "--out",
             ts_dir.to_str().unwrap(),
             "--synthetic",
+            "--fft-size",
+            "2048",
             "--max-seconds",
             "0.2",
             "--bit-depth",
@@ -6256,25 +7693,85 @@ mod tests {
             "--json",
         ]))
         .expect("torture-suite --synthetic --json");
+        assert!(ts_dir
+            .join("chimeras")
+            .join("chimera_corner2_body_x_corner1_hits_dust.wav")
+            .is_file());
+        assert!(ts_dir
+            .join("chimeras")
+            .join("chimera_corner4_sub_x_corner3_drift.wav")
+            .is_file());
         let manifest_text = fs::read_to_string(ts_dir.join("manifest.json")).unwrap();
         assert!(manifest_text.contains("\"06b_hits_only\""));
         assert!(manifest_text.contains("\"tool_version\""));
         assert!(manifest_text.contains("\"provenance\": \"synthetic\""));
+        assert!(manifest_text.contains("\"identity_null_db\""));
+        assert!(manifest_text.contains("\"tonal_plus_transient_capture_db\""));
+        assert!(manifest_text.contains("\"pre_ceiling_peak_dbfs\""));
+        assert!(manifest_text.contains("\"crest_factor_db\""));
+        assert!(manifest_text.contains("\"limited_samples\""));
+        assert!(manifest_text.contains("\"layer_percentages\""));
         assert!(manifest_text.contains("\"decompose_ms\""));
         assert!(manifest_text.contains("\"synthesize_ms\""));
     }
 
     #[test]
-    fn test_torture_fixture_resolution_portable_fallback() {
-        let resolved = resolve_torture_fixtures(true, None);
+    fn test_clipping_guard_and_zero_stem_warnings() {
+        let clip_msg = check_clipping_warning(ExportBitDepth::Pcm16, true, 42).unwrap();
+        assert!(clip_msg.contains("42 samples clipped"));
+        assert!(clip_msg.contains("16-bit PCM"));
+        assert!(clip_msg.contains("--bit-depth 32f"));
+        assert!(check_clipping_warning(ExportBitDepth::Pcm16, false, 42).is_none());
+        assert!(check_clipping_warning(ExportBitDepth::Float32, true, 42).is_none());
+
+        let mut auto_depth = ExportBitDepth::Pcm24;
+        maybe_auto_promote_float32(true, &mut auto_depth, false, true);
+        assert_eq!(auto_depth, ExportBitDepth::Float32);
+
+        let mut explicit_depth = ExportBitDepth::Pcm16;
+        maybe_auto_promote_float32(true, &mut explicit_depth, true, true);
+        assert_eq!(explicit_depth, ExportBitDepth::Pcm16);
+
+        // Verify stems with isolation preset (05_body_only) runs cleanly and emits zeroed-stem warning without crashing
+        let tmp = TempDirGuard::new("zero_stems");
+        run(&s_vec(&[
+            "stems",
+            "demo:corner1",
+            "--out-dir",
+            tmp.path.to_str().unwrap(),
+            "--preset",
+            "05_body_only",
+            "--max-seconds",
+            "0.2",
+            "--json",
+            "-q",
+        ]))
+        .expect("stems with isolation preset");
+        assert!(tmp.path.join("corner1_percussive_body.wav").is_file());
+        assert!(tmp.path.join("corner1_percussive_hits.wav").is_file());
+        assert!(tmp.path.join("corner1_percussive_dust.wav").is_file());
+    }
+
+    #[test]
+    fn test_torture_fixture_resolution_portable_fallback_and_errors() {
+        let resolved = resolve_torture_fixtures(true, None).unwrap();
         assert_eq!(resolved.len(), 4);
         assert_eq!(resolved[0].input_spec, "demo:corner1_percussive");
         assert_eq!(resolved[3].input_spec, "demo:corner4_subbass");
 
         let tmp = TempDirGuard::new("fixtures");
+        // Empty dir errors with ExitKind::Usage (exit 2)
+        let err_empty = resolve_torture_fixtures(false, Some(&tmp.path)).unwrap_err();
+        assert_eq!(err_empty.kind, ExitKind::Usage);
+
+        // Missing dir errors with ExitKind::Usage (exit 2)
+        let missing = tmp.path.join("does_not_exist");
+        let err_missing = resolve_torture_fixtures(false, Some(&missing)).unwrap_err();
+        assert_eq!(err_missing.kind, ExitKind::Usage);
+
         fs::write(tmp.path.join("01_my_percussive_loop.wav"), b"stub").unwrap();
         fs::write(tmp.path.join("extra_zebra.wav"), b"stub").unwrap();
-        let resolved_dir = resolve_torture_fixtures(false, Some(&tmp.path));
+        let resolved_dir = resolve_torture_fixtures(false, Some(&tmp.path)).unwrap();
         assert!(resolved_dir[0]
             .input_spec
             .ends_with("01_my_percussive_loop.wav"));
@@ -6310,6 +7807,12 @@ mod tests {
             preserve_transient_crest: Some(true),
             dust_nl: Some(0.75),
             duck_dust: Some(0.5),
+            body_squeeze: Some(0.2),
+            hits_squeeze: Some(0.3),
+            dust_squeeze: Some(0.4),
+            body_warmth: Some(1.1),
+            hits_warmth: Some(0.6),
+            dust_warmth: Some(0.9),
             roughness: Some(1.1),
             sub_clean_cutoff: Some(85.0),
             sub_mono_fold: Some(true),
@@ -6321,6 +7824,7 @@ mod tests {
         let mut params = SculptParams::default();
         ov.apply_to(&mut params);
         assert_eq!(params.macros.pitch_shift_erb, 1.5);
+        assert_eq!(params.macros.pitch_shift_semitones, 7.0);
         assert_eq!(params.macros.dispersion_stretch, 2.0);
         assert_eq!(params.macros.time_stretch, 1.25);
         assert_eq!(params.macros.tone_body_tilt, -0.3);
@@ -6345,6 +7849,12 @@ mod tests {
         assert!(params.nonlinear.preserve_transient_crest);
         assert_eq!(params.nonlinear.dust_nonlinear, 0.75);
         assert_eq!(params.nonlinear.duck_dust, 0.5);
+        assert_eq!(params.nonlinear.body_squeeze, Some(0.2));
+        assert_eq!(params.nonlinear.hits_squeeze, Some(0.3));
+        assert_eq!(params.nonlinear.dust_squeeze, Some(0.4));
+        assert_eq!(params.nonlinear.body_warmth, Some(1.1));
+        assert_eq!(params.nonlinear.hits_warmth, Some(0.6));
+        assert_eq!(params.nonlinear.dust_warmth, Some(0.9));
         assert_eq!(params.psycho.roughness_boost, 1.1);
         assert_eq!(params.psycho.sub_clean_cutoff_hz, 85.0);
         assert!(params.psycho.sub_mono_fold);
@@ -6416,7 +7926,7 @@ mod tests {
 
     #[test]
     fn test_pitch_semitones_mutation_locks_batch_and_end_of_options() {
-        // 1. Semitone scaling preserves < sub_clean_cutoff_hz when sub_clean == 1.0 and scales >= cutoff by exact 2^(st/12)
+        // 1. UnifiedAnatomyOperator semitone scaling preserves < sub_clean_cutoff_hz when sub_clean == 1.0 and scales >= cutoff by exact 2^(st/12)
         let mut anat = DefaultMorphologyDecomposer::new()
             .decompose(&AudioBuffer::mono(44_100, vec![0.0; 2048]))
             .unwrap();
@@ -6451,51 +7961,65 @@ mod tests {
             },
         ];
         let mut sub_p = SculptParams::default();
+        sub_p.macros.pitch_shift_semitones = 12.0;
         sub_p.macros.sub_lock = 1.0;
         sub_p.psycho.sub_clean_strength = 1.0;
         sub_p.psycho.sub_clean_cutoff_hz = 100.0;
-        apply_semitone_pitch_shift(&mut anat, &sub_p, 12.0);
-        let sub_hz = ear_space::hz_from_erb(anat.tonal.tracks[0].points[0].erb_smooth);
-        let hi_hz = ear_space::hz_from_erb(anat.tonal.tracks[1].points[0].erb_smooth);
+        let sculpted = UnifiedAnatomyOperator::new().apply(&anat, &sub_p);
+        let sub_hz = ear_space::hz_from_erb(sculpted.tonal.tracks[0].points[0].erb_smooth);
+        let hi_hz = ear_space::hz_from_erb(sculpted.tonal.tracks[1].points[0].erb_smooth);
         assert!((sub_hz - 55.0).abs() < 1e-6);
         assert!((hi_hz - 880.0).abs() < 1e-6);
 
         // 2. apply_mutation locks pitch, time_stretch, sub_clean_strength, sub_clean_cutoff_hz unless mutate_all == true
+        //    and uses relative perturbation so --mutate 0.8 doesn't slam mix/stretch ratios to 0.
         let mut p_locked = SculptParams::default();
         p_locked.macros.pitch_shift_erb = 2.0;
+        p_locked.macros.pitch_shift_semitones = 3.0;
         p_locked.macros.time_stretch = 1.5;
         p_locked.macros.sub_lock = 0.8;
         p_locked.psycho.sub_clean_strength = 0.8;
         p_locked.psycho.sub_clean_cutoff_hz = 90.0;
-        apply_mutation(&mut p_locked, None, 0.5, 123, false);
+        apply_mutation(&mut p_locked, None, 0.8, 123, false);
         assert_eq!(p_locked.macros.pitch_shift_erb, 2.0);
+        assert_eq!(p_locked.macros.pitch_shift_semitones, 3.0);
         assert_eq!(p_locked.macros.time_stretch, 1.5);
         assert_eq!(p_locked.psycho.sub_clean_strength, 0.8);
         assert_eq!(p_locked.macros.sub_lock, 0.8);
         assert_eq!(p_locked.psycho.sub_clean_cutoff_hz, 90.0);
         assert_eq!(p_locked.macros.blend_clash, 0.0);
+        assert!(p_locked.macros.tonal_mix > 0.25);
+        assert!(p_locked.macros.dust_mix > 0.25);
+        assert!(p_locked.macros.dispersion_stretch > 0.25);
 
         let mut p_all = SculptParams::default();
-        apply_mutation(&mut p_all, None, 0.5, 123, true);
+        apply_mutation(&mut p_all, None, 0.8, 123, true);
         assert_ne!(p_all.macros.pitch_shift_erb, 0.0);
         assert_ne!(p_all.macros.time_stretch, 1.0);
+        assert!(p_all.macros.time_stretch > 0.25);
         assert_eq!(p_all.macros.sub_lock, p_all.psycho.sub_clean_strength);
 
-        // 3. Batch --out-dir on sculpt + -- separator
+        // 3. Batch --out-dir on sculpt + --prefix + --suffix + -- semaphore + --continue-on-error
         let tmp = TempDirGuard::new("batch_sep");
         let batch_dir = tmp.path.join("batch_out");
         run(&s_vec(&[
             "sculpt",
             "--out-dir",
             batch_dir.to_str().unwrap(),
+            "--prefix",
+            "pre_",
+            "--suffix",
+            "_v2",
+            "--continue-on-error",
             "--max-seconds",
             "0.2",
             "--",
             "demo:corner1",
+            "/nonexistent_sacredwaves_batch_input.wav",
             "demo:corner2",
         ]))
-        .expect("batch sculpt with --");
-        assert!(batch_dir.join("corner1_percussive.wav").is_file());
-        assert!(batch_dir.join("corner2_polyphonic.wav").is_file());
+        .expect("batch sculpt with -- and --continue-on-error");
+        assert!(batch_dir.join("pre_corner1_percussive_v2.wav").is_file());
+        assert!(batch_dir.join("pre_corner2_polyphonic_v2.wav").is_file());
     }
 }

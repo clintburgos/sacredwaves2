@@ -212,6 +212,11 @@ impl MacroExtractor for DefaultMacroExtractor {
             }
             spectral_spread_erb = var.max(0.0).sqrt();
         }
+        let mean_centroid_hz = if hist_sum > 1e-18 {
+            hz_from_erb(mean_erb_centroid)
+        } else {
+            0.0
+        };
 
         let sub_bass_ratio = if hist_sum > 1e-18 && anatomy.grid.band_center_hz.len() == num_bands {
             let mut s = 0.0;
@@ -327,6 +332,7 @@ impl MacroExtractor for DefaultMacroExtractor {
             transient_energy_ratio,
             dust_energy_ratio,
             mean_erb_centroid,
+            mean_centroid_hz,
             drift_volatility,
             roughness_index,
             sub_bass_ratio,
@@ -348,6 +354,7 @@ pub fn apply_phase1_macros(
     extreme_physics: bool,
 ) -> SoundAnatomy {
     let is_identity = macros.pitch_shift_erb == 0.0
+        && macros.pitch_shift_semitones == 0.0
         && macros.dispersion_stretch == 1.0
         && macros.tone_body_tilt == 0.0
         && macros.micro_drift_scale == 1.0
@@ -359,15 +366,31 @@ pub fn apply_phase1_macros(
         return anatomy.clone();
     }
 
-    let (max_pitch, min_disp, max_disp, max_tilt, max_drift, max_punch, max_tonal, max_dust) =
-        if extreme_physics {
-            (24.0, 0.05, 8.0, 3.0, 10.0, 8.0, 6.0, 6.0)
-        } else {
-            (12.0, 0.25, 3.0, 1.0, 3.0, 3.0, 2.0, 2.5)
-        };
+    let (
+        max_pitch,
+        max_semitones,
+        min_disp,
+        max_disp,
+        max_tilt,
+        max_drift,
+        max_punch,
+        max_tonal,
+        max_dust,
+    ) = if extreme_physics {
+        (24.0, 48.0, 0.05, 8.0, 3.0, 10.0, 8.0, 6.0, 6.0)
+    } else {
+        (12.0, 24.0, 0.25, 3.0, 1.0, 3.0, 3.0, 2.0, 2.5)
+    };
 
     let pitch_shift = if macros.pitch_shift_erb.is_finite() {
         macros.pitch_shift_erb.clamp(-max_pitch, max_pitch)
+    } else {
+        0.0
+    };
+    let pitch_semitones = if macros.pitch_shift_semitones.is_finite() {
+        macros
+            .pitch_shift_semitones
+            .clamp(-max_semitones, max_semitones)
     } else {
         0.0
     };
@@ -417,12 +440,15 @@ pub fn apply_phase1_macros(
 
     // Precompute stabilized lowest-partial ERB anchor E_0 per (channel, frame) for dispersion_stretch.
     // Ignores ultra-faint <= -60 dB tails relative to frame peak, then applies a 5-frame moving average
-    // strictly over active frames present in each channel.
+    // strictly over active frames present in each channel. When `sub_clean > 0.0`, prefer anchoring `E_0`
+    // at or above `cutoff_hz` (falling back to any active partial only when no upper partial exists).
     let do_dispersion = (dispersion - 1.0).abs() > 1e-12;
     let mut smoothed_e0: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    let mut min_erb_any: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut min_erb_fallback: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     if do_dispersion {
         let mut frame_peak_amp: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+        let mut min_erb_any: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+        let mut min_erb_upper: BTreeMap<(usize, usize), f64> = BTreeMap::new();
         for track in &anatomy.tonal.tracks {
             for pt in &track.points {
                 let key = (track.channel, pt.frame);
@@ -443,20 +469,9 @@ pub fn apply_phase1_macros(
                         }
                     })
                     .or_insert(pt.erb_smooth);
-            }
-        }
-
-        let mut raw_e0: BTreeMap<usize, BTreeMap<usize, f64>> = BTreeMap::new();
-        for track in &anatomy.tonal.tracks {
-            for pt in &track.points {
-                let key = (track.channel, pt.frame);
-                let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
-                let peak = frame_peak_amp.get(&key).copied().unwrap_or(0.0);
-                if amp > 1e-9 && amp > 1e-3 * peak {
-                    raw_e0
-                        .entry(track.channel)
-                        .or_default()
-                        .entry(pt.frame)
+                if sub_clean > 0.0 && hz_from_erb(pt.erb_smooth.max(0.0)) >= cutoff_hz {
+                    min_erb_upper
+                        .entry(key)
                         .and_modify(|e| {
                             if pt.erb_smooth < *e {
                                 *e = pt.erb_smooth;
@@ -466,9 +481,56 @@ pub fn apply_phase1_macros(
                 }
             }
         }
+        for (key, e_any) in min_erb_any {
+            let chosen = min_erb_upper.get(&key).copied().unwrap_or(e_any);
+            min_erb_fallback.insert(key, chosen);
+        }
 
-        for (ch, frame_map) in raw_e0 {
-            let active_frames: Vec<(usize, f64)> = frame_map.into_iter().collect();
+        let mut raw_e0_any: BTreeMap<usize, BTreeMap<usize, f64>> = BTreeMap::new();
+        let mut raw_e0_upper: BTreeMap<usize, BTreeMap<usize, f64>> = BTreeMap::new();
+        for track in &anatomy.tonal.tracks {
+            for pt in &track.points {
+                let key = (track.channel, pt.frame);
+                let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+                let peak = frame_peak_amp.get(&key).copied().unwrap_or(0.0);
+                if amp > 1e-9 && amp > 1e-3 * peak {
+                    raw_e0_any
+                        .entry(track.channel)
+                        .or_default()
+                        .entry(pt.frame)
+                        .and_modify(|e| {
+                            if pt.erb_smooth < *e {
+                                *e = pt.erb_smooth;
+                            }
+                        })
+                        .or_insert(pt.erb_smooth);
+                    if sub_clean > 0.0 && hz_from_erb(pt.erb_smooth.max(0.0)) >= cutoff_hz {
+                        raw_e0_upper
+                            .entry(track.channel)
+                            .or_default()
+                            .entry(pt.frame)
+                            .and_modify(|e| {
+                                if pt.erb_smooth < *e {
+                                    *e = pt.erb_smooth;
+                                }
+                            })
+                            .or_insert(pt.erb_smooth);
+                    }
+                }
+            }
+        }
+
+        for (ch, frame_map_any) in raw_e0_any {
+            let upper_map = raw_e0_upper.get(&ch);
+            let active_frames: Vec<(usize, f64)> = frame_map_any
+                .into_iter()
+                .map(|(frame, e_any)| {
+                    let chosen = upper_map
+                        .and_then(|m| m.get(&frame).copied())
+                        .unwrap_or(e_any);
+                    (frame, chosen)
+                })
+                .collect();
             let len = active_frames.len();
             for (idx, &(frame, _)) in active_frames.iter().enumerate() {
                 let lo = idx.saturating_sub(2);
@@ -482,6 +544,7 @@ pub fn apply_phase1_macros(
 
     let erb_pivot = erb_from_hz(1000.0);
     let do_tilt = tilt.abs() > 1e-12;
+    let do_semitones = pitch_semitones.abs() > 1e-12;
 
     for track in &mut out.tonal.tracks {
         let ch = track.channel;
@@ -496,7 +559,7 @@ pub fn apply_phase1_macros(
             let mut new_erb = pt.erb_smooth;
             if do_dispersion {
                 let key = (ch, pt.frame);
-                if let Some(&e0) = smoothed_e0.get(&key).or_else(|| min_erb_any.get(&key)) {
+                if let Some(&e0) = smoothed_e0.get(&key).or_else(|| min_erb_fallback.get(&key)) {
                     let eff_disp = 1.0 + (dispersion - 1.0) * sub_factor;
                     new_erb = e0 + eff_disp * (new_erb - e0);
                 }
@@ -504,6 +567,11 @@ pub fn apply_phase1_macros(
 
             if pitch_shift.abs() > 1e-12 {
                 new_erb += pitch_shift * sub_factor;
+            }
+            if do_semitones {
+                let hz = hz_from_erb(new_erb.max(0.0))
+                    * 2.0_f64.powf((pitch_semitones * sub_factor) / 12.0);
+                new_erb = erb_from_hz(hz);
             }
             pt.erb_smooth = new_erb.max(0.0);
 
@@ -706,7 +774,32 @@ mod tests {
 
     #[test]
     fn pitch_shift_respects_sub_clean_and_dispersion_anchors_lowest_partial() {
-        let a = sample_anatomy();
+        let mut a = sample_anatomy();
+        let erb_880 = erb_from_hz(880.0);
+        a.tonal.tracks.push(PartialTrack {
+            id: 3,
+            channel: 0,
+            onset_frame: 0,
+            onset_phase: 0.0,
+            points: vec![
+                PartialPoint {
+                    frame: 0,
+                    erb_smooth: erb_880,
+                    erb_drift: 0.0,
+                    amp_smooth: 0.3,
+                    amp_drift: 0.0,
+                    inst_phase: 0.0,
+                },
+                PartialPoint {
+                    frame: 1,
+                    erb_smooth: erb_880,
+                    erb_drift: 0.0,
+                    amp_smooth: 0.3,
+                    amp_drift: 0.0,
+                    inst_phase: 0.0,
+                },
+            ],
+        });
         let macros = MacroControls {
             pitch_shift_erb: 3.0,
             dispersion_stretch: 2.0,
@@ -714,13 +807,25 @@ mod tests {
         };
         let b = apply_phase1_macros(&a, &macros, 100.0, 1.0, false);
 
-        let e0 = a.tonal.tracks[0].points[0].erb_smooth;
-        let e1 = a.tonal.tracks[1].points[0].erb_smooth;
+        let e0_sub = a.tonal.tracks[0].points[0].erb_smooth;
+        let e1_anchor = a.tonal.tracks[1].points[0].erb_smooth;
+        let e2_upper = a.tonal.tracks[2].points[0].erb_smooth;
         // 55 Hz < 100 Hz with effective_sub_clean = 1.0 stays completely locked
-        assert!((b.tonal.tracks[0].points[0].erb_smooth - e0).abs() < 1e-12);
-        // 440 Hz stretches by 2.0 around e0 and shifts by +3.0 ERB
-        let expected_e1 = e0 + 2.0 * (e1 - e0) + 3.0;
-        assert!((b.tonal.tracks[1].points[0].erb_smooth - expected_e1).abs() < 1e-12);
+        assert!((b.tonal.tracks[0].points[0].erb_smooth - e0_sub).abs() < 1e-12);
+        // When sub_clean > 0.0, E_0 anchors above cutoff_hz (at 440 Hz), so 440 Hz shifts by +3.0 ERB
+        assert!((b.tonal.tracks[1].points[0].erb_smooth - (e1_anchor + 3.0)).abs() < 1e-12);
+        // 880 Hz stretches by 2.0 around the above-cutoff E_0 anchor (440 Hz) and shifts by +3.0 ERB
+        let expected_e2 = e1_anchor + 2.0 * (e2_upper - e1_anchor) + 3.0;
+        assert!((b.tonal.tracks[2].points[0].erb_smooth - expected_e2).abs() < 1e-12);
+
+        // Musical semitone transposition doubles frequency at +12 st while keeping <100 Hz sub locked
+        let st_macros = MacroControls {
+            pitch_shift_semitones: 12.0,
+            ..Default::default()
+        };
+        let b_st = apply_phase1_macros(&a, &st_macros, 100.0, 1.0, false);
+        assert!((b_st.tonal.tracks[0].points[0].erb_smooth - e0_sub).abs() < 1e-12);
+        assert!((hz_from_erb(b_st.tonal.tracks[1].points[0].erb_smooth) - 880.0).abs() < 1e-6);
     }
 
     #[test]
@@ -795,6 +900,7 @@ mod tests {
         assert!(prof.drift_volatility > 0.0);
         assert!(prof.roughness_index >= 0.0 && prof.roughness_index <= 1.0);
         assert!(prof.mean_erb_centroid > 0.0);
+        assert!(prof.mean_centroid_hz > 0.0);
         assert!(prof.spectral_spread_erb >= 0.0);
 
         // Zeroing dust band envelopes must report dust_energy_ratio == 0.0 even when raw_residual is non-empty

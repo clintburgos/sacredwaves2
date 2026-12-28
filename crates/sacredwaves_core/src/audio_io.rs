@@ -73,6 +73,11 @@ pub fn load_audio<P: AsRef<Path>>(path: P) -> Result<AudioBuffer, SculptError> {
     }
 
     let file = File::open(path).map_err(|e| SculptError::Io(e.to_string()))?;
+    if file.metadata().map(|m| m.len() == 0).unwrap_or(false) {
+        return Err(SculptError::InvalidAudio(
+            "audio file is empty (0 bytes)".to_string(),
+        ));
+    }
     match decode_with_symphonia(Box::new(file), hint_ext) {
         Ok(buf) => Ok(buf),
         Err(symphonia_err) if should_try_external_decoder(hint_ext) => {
@@ -166,11 +171,12 @@ pub fn encode_wav_bytes(
         let mut writer =
             WavWriter::new(cursor, spec).map_err(|e| SculptError::Io(e.to_string()))?;
 
+        let mut ch_iters: Vec<_> = audio.channels.iter().map(|ch| ch.iter().copied()).collect();
         match depth {
             ExportBitDepth::Pcm16 => {
-                for frame in 0..num_frames {
-                    for ch in 0..audio.channels.len() {
-                        let s = sanitize_sample(audio.channels[ch][frame]).clamp(-1.0, 1.0);
+                for _ in 0..num_frames {
+                    for it in &mut ch_iters {
+                        let s = sanitize_sample(it.next().unwrap_or(0.0)).clamp(-1.0, 1.0);
                         let q = (s * 32_767.0).round() as i16;
                         writer
                             .write_sample(q)
@@ -179,9 +185,9 @@ pub fn encode_wav_bytes(
                 }
             }
             ExportBitDepth::Pcm24 => {
-                for frame in 0..num_frames {
-                    for ch in 0..audio.channels.len() {
-                        let s = sanitize_sample(audio.channels[ch][frame]).clamp(-1.0, 1.0);
+                for _ in 0..num_frames {
+                    for it in &mut ch_iters {
+                        let s = sanitize_sample(it.next().unwrap_or(0.0)).clamp(-1.0, 1.0);
                         let q = (s * 8_388_607.0).round() as i32;
                         writer
                             .write_sample(q)
@@ -190,9 +196,9 @@ pub fn encode_wav_bytes(
                 }
             }
             ExportBitDepth::Float32 => {
-                for frame in 0..num_frames {
-                    for ch in 0..audio.channels.len() {
-                        let raw = sanitize_sample(audio.channels[ch][frame]);
+                for _ in 0..num_frames {
+                    for it in &mut ch_iters {
+                        let raw = sanitize_sample(it.next().unwrap_or(0.0));
                         let s = raw as f32;
                         let finite = if s.is_finite() {
                             s
@@ -215,6 +221,108 @@ pub fn encode_wav_bytes(
     }
 
     Ok(buffer)
+}
+
+/// Gain-staging statistics measured after bit-depth quantization and clamping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuantizedStats {
+    /// Post-quantization overall peak amplitude in dBFS (`-300.0` floor when silent).
+    pub peak_dbfs: f64,
+    /// Post-quantization overall RMS amplitude in dBFS (`-300.0` floor when silent).
+    pub rms_dbfs: f64,
+    /// Post-quantization crest factor (`peak_dbfs - rms_dbfs`, `0.0` when silent).
+    pub crest_factor_db: f64,
+    /// Per-channel post-quantization peak levels in dBFS.
+    pub channel_peaks_dbfs: Vec<f64>,
+    /// Per-channel post-quantization RMS levels in dBFS.
+    pub channel_rms_dbfs: Vec<f64>,
+    /// Count of sample values hard-clipped at `[-1.0, 1.0]` during 16/24-bit integer PCM encoding (`0` for Float32).
+    pub clipped_samples: usize,
+}
+
+#[inline]
+fn amp_to_dbfs(amp: f64) -> f64 {
+    if !amp.is_finite() || amp <= 1e-15 {
+        -300.0
+    } else {
+        (20.0 * amp.log10()).max(-300.0)
+    }
+}
+
+/// Measures exact post-quantization Peak, RMS, crest, per-channel levels, and clipped-sample count for `depth`.
+pub fn measure_quantized_wav_stats(audio: &AudioBuffer, depth: ExportBitDepth) -> QuantizedStats {
+    let mut global_peak = 0.0_f64;
+    let mut global_sum_sq = 0.0_f64;
+    let mut global_count = 0usize;
+    let mut clipped_samples = 0usize;
+    let mut channel_peaks_dbfs = Vec::with_capacity(audio.channels.len());
+    let mut channel_rms_dbfs = Vec::with_capacity(audio.channels.len());
+
+    for ch in &audio.channels {
+        let mut ch_peak = 0.0_f64;
+        let mut ch_sum_sq = 0.0_f64;
+        for &raw_in in ch {
+            let raw = sanitize_sample(raw_in);
+            let q = match depth {
+                ExportBitDepth::Pcm16 => {
+                    if raw.abs() > 1.0 {
+                        clipped_samples += 1;
+                    }
+                    (raw.clamp(-1.0, 1.0) * 32_767.0).round() / 32_767.0
+                }
+                ExportBitDepth::Pcm24 => {
+                    if raw.abs() > 1.0 {
+                        clipped_samples += 1;
+                    }
+                    (raw.clamp(-1.0, 1.0) * 8_388_607.0).round() / 8_388_607.0
+                }
+                ExportBitDepth::Float32 => {
+                    let s = raw as f32;
+                    if s.is_finite() {
+                        s as f64
+                    } else if raw.is_sign_negative() {
+                        -(f32::MAX as f64)
+                    } else {
+                        f32::MAX as f64
+                    }
+                }
+            };
+            ch_peak = ch_peak.max(q.abs());
+            ch_sum_sq += q * q;
+        }
+        let ch_rms = if ch.is_empty() {
+            0.0
+        } else {
+            (ch_sum_sq / ch.len() as f64).sqrt()
+        };
+        channel_peaks_dbfs.push(amp_to_dbfs(ch_peak));
+        channel_rms_dbfs.push(amp_to_dbfs(ch_rms));
+        global_peak = global_peak.max(ch_peak);
+        global_sum_sq += ch_sum_sq;
+        global_count += ch.len();
+    }
+
+    let global_rms = if global_count == 0 {
+        0.0
+    } else {
+        (global_sum_sq / global_count as f64).sqrt()
+    };
+    let peak_dbfs = amp_to_dbfs(global_peak);
+    let rms_dbfs = amp_to_dbfs(global_rms);
+    let crest_factor_db = if global_rms > 1e-15 && global_peak > 1e-15 {
+        peak_dbfs - rms_dbfs
+    } else {
+        0.0
+    };
+
+    QuantizedStats {
+        peak_dbfs,
+        rms_dbfs,
+        crest_factor_db,
+        channel_peaks_dbfs,
+        channel_rms_dbfs,
+        clipped_samples,
+    }
 }
 
 /// Trims `audio` to at most `max_seconds` seconds when finite (`None` leaves the buffer unchanged).
@@ -436,7 +544,13 @@ fn decode_with_symphonia(
             &FormatOptions::default(),
             &MetadataOptions::default(),
         )
-        .map_err(|e| SculptError::Decode(e.to_string()))?;
+        .map_err(|e| match e {
+            SymphoniaError::Unsupported(_) => SculptError::Decode(
+                "unrecognized or unsupported audio format; supported extensions: .wav, .m4a, .flac, .aif, .aiff, .mp3, .caf, .aac, .ogg, .opus"
+                    .to_string(),
+            ),
+            other => SculptError::Decode(other.to_string()),
+        })?;
 
     let mut format = probed.format;
     let track = format
@@ -560,45 +674,55 @@ fn normalize_audio_buffer(mut audio: AudioBuffer) -> Result<AudioBuffer, SculptE
     if n_ch == 6 {
         // Standard 5.1 layout: [L, R, C, LFE, Ls, Rs]
         let norm = 1.0 / (1.0 + FRAC_1_SQRT_2 + 0.5 + FRAC_1_SQRT_2);
-        for i in 0..min_len {
-            let c = audio.channels[2][i] * FRAC_1_SQRT_2;
-            let lfe = audio.channels[3][i] * 0.5;
-            left[i] =
-                (audio.channels[0][i] + c + lfe + audio.channels[4][i] * FRAC_1_SQRT_2) * norm;
-            right[i] =
-                (audio.channels[1][i] + c + lfe + audio.channels[5][i] * FRAC_1_SQRT_2) * norm;
+        let [c0, c1, c2, c3, c4, c5] = audio.channels.as_slice() else {
+            unreachable!()
+        };
+        for ((((&s0, &s1), (&s2, &s3)), (&s4, &s5)), (l_out, r_out)) in c0
+            .iter()
+            .zip(c1)
+            .zip(c2.iter().zip(c3))
+            .zip(c4.iter().zip(c5))
+            .zip(left.iter_mut().zip(&mut right))
+        {
+            let c = s2 * FRAC_1_SQRT_2;
+            let lfe = s3 * 0.5;
+            *l_out = (s0 + c + lfe + s4 * FRAC_1_SQRT_2) * norm;
+            *r_out = (s1 + c + lfe + s5 * FRAC_1_SQRT_2) * norm;
         }
     } else if n_ch == 8 {
         // 7.1 surround layout: [L, R, C, LFE, Ls, Rs, Lrs, Rrs]
         let s = FRAC_1_SQRT_2;
         let norm = 1.0 / (1.0 + s + 0.5 + s + s);
-        for i in 0..min_len {
-            let c = audio.channels[2][i] * s;
-            let lfe = audio.channels[3][i] * 0.5;
-            left[i] = (audio.channels[0][i]
-                + c
-                + lfe
-                + audio.channels[4][i] * s
-                + audio.channels[6][i] * s)
-                * norm;
-            right[i] = (audio.channels[1][i]
-                + c
-                + lfe
-                + audio.channels[5][i] * s
-                + audio.channels[7][i] * s)
-                * norm;
+        let [c0, c1, c2, c3, c4, c5, c6, c7] = audio.channels.as_slice() else {
+            unreachable!()
+        };
+        for (((((&s0, &s1), (&s2, &s3)), (&s4, &s5)), (&s6, &s7)), (l_out, r_out)) in c0
+            .iter()
+            .zip(c1)
+            .zip(c2.iter().zip(c3))
+            .zip(c4.iter().zip(c5))
+            .zip(c6.iter().zip(c7))
+            .zip(left.iter_mut().zip(&mut right))
+        {
+            let c = s2 * s;
+            let lfe = s3 * 0.5;
+            *l_out = (s0 + c + lfe + s4 * s + s6 * s) * norm;
+            *r_out = (s1 + c + lfe + s5 * s + s7 * s) * norm;
         }
     } else {
         let extra = n_ch - 2;
         let extra_weight = 0.5;
         let norm = 1.0 / (1.0 + (extra as f64) * extra_weight);
-        for i in 0..min_len {
+        let mut ch_iters: Vec<_> = audio.channels.iter().map(|c| c.iter().copied()).collect();
+        for (l_out, r_out) in left.iter_mut().zip(&mut right) {
+            let s0 = ch_iters[0].next().unwrap_or(0.0);
+            let s1 = ch_iters[1].next().unwrap_or(0.0);
             let mut center_sum = 0.0;
-            for ch in 2..n_ch {
-                center_sum += audio.channels[ch][i] * extra_weight;
+            for it in &mut ch_iters[2..] {
+                center_sum += it.next().unwrap_or(0.0) * extra_weight;
             }
-            left[i] = (audio.channels[0][i] + center_sum) * norm;
-            right[i] = (audio.channels[1][i] + center_sum) * norm;
+            *l_out = (s0 + center_sum) * norm;
+            *r_out = (s1 + center_sum) * norm;
         }
     }
 
@@ -727,6 +851,40 @@ mod tests {
         assert_eq!(
             buf_from_bytes.channels[0].len(),
             buf_from_path.channels[0].len()
+        );
+    }
+
+    #[test]
+    fn quantized_stats_match_encoded_wav_and_empty_file_errors() {
+        let audio = AudioBuffer::stereo(
+            48_000,
+            vec![0.5, 1.5, -1.5, 0.25],
+            vec![0.25, -0.25, 0.5, -0.5],
+        );
+        let stats16 = measure_quantized_wav_stats(&audio, ExportBitDepth::Pcm16);
+        assert_eq!(stats16.clipped_samples, 2);
+        assert!(stats16.peak_dbfs <= 1e-6);
+
+        let b16 = encode_wav_bytes(&audio, ExportBitDepth::Pcm16).unwrap();
+        let d16 = load_audio_bytes(&b16, Some("wav")).unwrap();
+        let expected_rms_dbfs = amp_to_dbfs(d16.rms());
+        assert!((stats16.rms_dbfs - expected_rms_dbfs).abs() < 1e-4);
+
+        let stats32 = measure_quantized_wav_stats(&audio, ExportBitDepth::Float32);
+        assert_eq!(stats32.clipped_samples, 0);
+        assert!(stats32.peak_dbfs > 3.0);
+
+        let empty_guard = TempFileGuard::new("wav");
+        fs::write(empty_guard.path(), b"").unwrap();
+        let empty_err = load_audio(empty_guard.path()).unwrap_err().to_string();
+        assert!(empty_err.contains("empty (0 bytes)"), "got: {empty_err}");
+
+        let bad_err = load_audio_bytes(b"not audio at all", Some("wav"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            bad_err.contains(".wav") && bad_err.contains(".opus"),
+            "got: {bad_err}"
         );
     }
 }

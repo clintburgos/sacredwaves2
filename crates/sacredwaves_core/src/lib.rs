@@ -12,7 +12,9 @@
 //! let anatomy = DefaultMorphologyDecomposer::new().decompose(&audio)?;
 //! let params = SculptParams::from_preset("02_inharmonic_glass_bell")?;
 //! let sculpted = UnifiedAnatomyOperator::new().apply(&anatomy, &params);
-//! let rendered = PhaseCoherentSynthesizer::new().synthesize(&sculpted, params.macros.time_stretch);
+//! let rendered = PhaseCoherentSynthesizer::new()
+//!     .synthesize_params(&sculpted, &params)
+//!     .audio;
 //! assert!(rendered.duration_sec() > 2.5);
 //! # Ok::<(), sacredwaves_core::SculptError>(())
 //! ```
@@ -35,7 +37,10 @@ pub mod types;
 #[cfg(feature = "workbench")]
 pub mod workbench_server;
 
-pub use audio_io::{encode_wav_bytes, load_audio, load_audio_bytes, save_wav, trim_audio_seconds};
+pub use audio_io::{
+    encode_wav_bytes, load_audio, load_audio_bytes, measure_quantized_wav_stats, save_wav,
+    trim_audio_seconds, QuantizedStats,
+};
 pub use chimera::DefaultChimeraComposer;
 pub use demo_fixtures::{demo_corners, load_demo_corner, DemoFixtureSpec};
 pub use dust_bed::DefaultMorphologyDecomposer;
@@ -43,8 +48,9 @@ pub use ear_space::CosineEarFilterbank;
 pub use macro_lenses::DefaultMacroExtractor;
 pub use presets::{
     builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, find_chimera_recipe,
-    find_param_range, find_preset, merge_sculpt_patch_json, parameter_ranges,
-    parse_patch_layer_mask, parse_sculpt_patch_json, ChimeraRecipeSpec, ParamRange, PresetSpec,
+    find_param_range, find_preset, format_chimera_params_json, format_sculpt_params_json,
+    merge_sculpt_patch_json, parameter_ranges, parse_chimera_params_json, parse_patch_layer_mask,
+    parse_patch_mode, parse_sculpt_patch_json, ChimeraRecipeSpec, ParamRange, PresetSpec,
     UnifiedAnatomyOperator,
 };
 pub use resynth::PhaseCoherentSynthesizer;

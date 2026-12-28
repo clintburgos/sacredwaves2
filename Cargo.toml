@@ -5,7 +5,7 @@ resolver = "2"
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.85"
 license = "MIT"
 authors = ["SacredWaves Contributors"]
 repository = "https://github.com/clintburgos/sacredwaves2"
@@ -13,4 +13,3 @@ homepage = "https://github.com/clintburgos/sacredwaves2"
 documentation = "https://docs.rs/sacredwaves_core"
 keywords = ["audio", "dsp", "psychoacoustics", "synthesis", "erb"]
 categories = ["multimedia::audio", "science"]
-exclude = ["exports/*", "proofs/.lake/*", "target/*"]

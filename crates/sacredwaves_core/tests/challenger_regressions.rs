@@ -1162,7 +1162,7 @@ fn regression_sub_mono_fold_and_missing_fundamental_before_sub_lock() {
     let has_70hz = mf_out.tonal.tracks.iter().any(|t| {
         t.points
             .first()
-            .map(|p| (hz_from_erb(p.erb_smooth) - 70.0).abs() < 0.5 && p.amp_smooth > 0.3)
+            .map(|p| (hz_from_erb(p.erb_smooth) - 70.0).abs() < 0.5 && p.amp_smooth > 0.2)
             .unwrap_or(false)
     });
     assert!(

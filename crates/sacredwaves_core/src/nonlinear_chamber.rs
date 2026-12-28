@@ -148,7 +148,7 @@ pub fn apply_nonlinear_chamber(
     params: &NonlinearParams,
     extreme_physics: bool,
 ) -> SoundAnatomy {
-    apply_nonlinear_chamber_with_context(anatomy, params, false, 100.0, 0.0, extreme_physics)
+    apply_nonlinear_chamber_full(anatomy, params, false, 100.0, 0.0, 1.0, extreme_physics)
 }
 
 /// Applies Phase 2 squeeze, lattice fracture, cross-layer coupling, and warmth state,
@@ -159,6 +159,27 @@ pub fn apply_nonlinear_chamber_with_context(
     dust_muted: bool,
     sub_clean_cutoff_hz: f64,
     effective_sub_clean: f64,
+    extreme_physics: bool,
+) -> SoundAnatomy {
+    apply_nonlinear_chamber_full(
+        anatomy,
+        params,
+        dust_muted,
+        sub_clean_cutoff_hz,
+        effective_sub_clean,
+        1.0,
+        extreme_physics,
+    )
+}
+
+/// Applies Phase 2 squeeze, lattice fracture, stretch-aware cross-layer coupling, and per-layer warmth state.
+pub fn apply_nonlinear_chamber_full(
+    anatomy: &SoundAnatomy,
+    params: &NonlinearParams,
+    dust_muted: bool,
+    sub_clean_cutoff_hz: f64,
+    effective_sub_clean: f64,
+    time_stretch: f64,
     extreme_physics: bool,
 ) -> SoundAnatomy {
     if params == &NonlinearParams::default() {
@@ -184,10 +205,79 @@ pub fn apply_nonlinear_chamber_with_context(
     } else {
         100.0
     };
+    let stretch = if time_stretch.is_finite() {
+        time_stretch.clamp(0.1, 12.0)
+    } else {
+        1.0
+    };
+
+    let hop = out.grid.hop_size.max(1);
+
+    // Precompute transient duck triggers BEFORE squeeze/fracture mutate `ev.local_waveform`.
+    let max_partial_frame = out
+        .tonal
+        .tracks
+        .iter()
+        .flat_map(|t| t.points.iter().map(|p| p.frame))
+        .max()
+        .unwrap_or(0);
+    let num_frames = out
+        .dust
+        .num_frames
+        .max(out.total_samples.div_ceil(hop))
+        .max(max_partial_frame + 1);
+    let pre_squeeze_triggers: Option<Vec<f64>> = if (duck_amt > 0.0 || duck_dust_amt > 0.0)
+        && !out.transients.events.is_empty()
+        && num_frames > 0
+    {
+        let max_ev_peak = out
+            .transients
+            .events
+            .iter()
+            .map(|ev| {
+                let w_peak = ev
+                    .local_waveform
+                    .iter()
+                    .map(|s| s.abs())
+                    .fold(0.0_f64, f64::max);
+                if w_peak > 0.0 {
+                    w_peak
+                } else {
+                    ev.band_energies.iter().copied().fold(0.0_f64, f64::max)
+                }
+            })
+            .fold(0.0_f64, f64::max);
+        if max_ev_peak > 1e-12 {
+            let mut triggers = vec![0.0_f64; num_frames];
+            for ev in &out.transients.events {
+                let w_peak = ev
+                    .local_waveform
+                    .iter()
+                    .map(|s| s.abs())
+                    .fold(0.0_f64, f64::max);
+                let strength = if w_peak > 0.0 {
+                    w_peak / max_ev_peak
+                } else {
+                    ev.band_energies.iter().copied().fold(0.0_f64, f64::max) / max_ev_peak
+                };
+                let frame = (ev.peak_sample / hop)
+                    .min(ev.frame_index)
+                    .min(num_frames - 1);
+                triggers[frame] = triggers[frame].max(strength.clamp(0.0, 1.0));
+            }
+            Some(triggers)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     // a) Stereo-linked per-bucket dynamic squeeze independently per ERB band/frame, dust band/frame, and transient event.
-    let hop = out.grid.hop_size.max(1);
-    let eff_tonal_squeeze = squeeze_amt * tonal_nl;
+    let eff_tonal_squeeze = params
+        .body_squeeze
+        .map(|v| clamp_finite(v, 0.0, 1.0))
+        .unwrap_or(squeeze_amt * tonal_nl);
     if eff_tonal_squeeze > 0.0 && squeeze_ratio > 1.0 && !out.tonal.tracks.is_empty() {
         let (rel_t, makeup) = squeeze_params(eff_tonal_squeeze, squeeze_ratio);
         let num_erb_bands = if !out.grid.band_center_erb.is_empty() {
@@ -228,6 +318,15 @@ pub fn apply_nonlinear_chamber_with_context(
 
         for track in &mut out.tonal.tracks {
             for p in &mut track.points {
+                let orig_hz = hz_from_erb(p.erb_smooth.max(0.0));
+                let sub_factor = if orig_hz < cutoff_hz {
+                    1.0 - sub_clean
+                } else {
+                    1.0
+                };
+                if sub_factor <= 0.0 {
+                    continue;
+                }
                 let b = nearest_erb_band(p.erb_smooth, &out.grid.band_center_erb);
                 let peak = band_peak[b];
                 if peak > 1e-12 {
@@ -241,16 +340,20 @@ pub fn apply_nonlinear_chamber_with_context(
                         let threshold = rel_t * peak;
                         let gr =
                             bucket_squeeze(threshold, squeeze_ratio, makeup, det).max(0.0) / det;
-                        p.amp_smooth = (p.amp_smooth * gr).max(0.0);
+                        let eff_gr = 1.0 + sub_factor * (gr - 1.0);
+                        p.amp_smooth = (p.amp_smooth * eff_gr).max(0.0);
                     } else {
-                        p.amp_smooth = 0.0;
+                        p.amp_smooth *= 1.0 - sub_factor;
                     }
                 }
             }
         }
     }
 
-    let eff_dust_squeeze = squeeze_amt * dust_nl;
+    let eff_dust_squeeze = params
+        .dust_squeeze
+        .map(|v| clamp_finite(v, 0.0, 1.0))
+        .unwrap_or(squeeze_amt * dust_nl);
     if eff_dust_squeeze > 0.0 && squeeze_ratio > 1.0 {
         let (rel_t, makeup) = squeeze_params(eff_dust_squeeze, squeeze_ratio);
         let num_bands = out
@@ -261,6 +364,21 @@ pub fn apply_nonlinear_chamber_with_context(
             .max()
             .unwrap_or(0);
         for b in 0..num_bands {
+            let band_hz = out
+                .grid
+                .band_center_hz
+                .get(b)
+                .copied()
+                .or_else(|| out.grid.band_center_erb.get(b).map(|&e| hz_from_erb(e)))
+                .unwrap_or(1000.0);
+            let sub_factor = if band_hz < cutoff_hz {
+                1.0 - sub_clean
+            } else {
+                1.0
+            };
+            if sub_factor <= 0.0 {
+                continue;
+            }
             let shared_peak = out
                 .dust
                 .band_envelopes
@@ -284,11 +402,12 @@ pub fn apply_nonlinear_chamber_with_context(
                                 let gr = bucket_squeeze(threshold, squeeze_ratio, makeup, det)
                                     .max(0.0)
                                     / det;
-                                *lv = l * gr;
-                                *rv = r * gr;
+                                let eff_gr = 1.0 + sub_factor * (gr - 1.0);
+                                *lv = l * eff_gr;
+                                *rv = r * eff_gr;
                             } else {
-                                *lv = 0.0;
-                                *rv = 0.0;
+                                *lv = l * (1.0 - sub_factor);
+                                *rv = r * (1.0 - sub_factor);
                             }
                         }
                     }
@@ -296,8 +415,10 @@ pub fn apply_nonlinear_chamber_with_context(
                     for ch_bands in &mut out.dust.band_envelopes {
                         if let Some(band) = ch_bands.get_mut(b) {
                             for env in band {
-                                *env =
-                                    bucket_squeeze(threshold, squeeze_ratio, makeup, *env).max(0.0);
+                                let orig = *env;
+                                let q =
+                                    bucket_squeeze(threshold, squeeze_ratio, makeup, orig).max(0.0);
+                                *env = (orig + sub_factor * (q - orig)).max(0.0);
                             }
                         }
                     }
@@ -306,7 +427,10 @@ pub fn apply_nonlinear_chamber_with_context(
         }
     }
 
-    let eff_trans_squeeze = squeeze_amt * trans_nl;
+    let eff_trans_squeeze = params
+        .hits_squeeze
+        .map(|v| clamp_finite(v, 0.0, 1.0))
+        .unwrap_or(squeeze_amt * trans_nl);
     if !params.preserve_transient_crest && eff_trans_squeeze > 0.0 && squeeze_ratio > 1.0 {
         let (rel_t, makeup) = squeeze_params(eff_trans_squeeze, squeeze_ratio);
         let raw_peaks: Vec<f64> = out
@@ -353,10 +477,11 @@ pub fn apply_nonlinear_chamber_with_context(
         }
     }
 
-    // b) Stepped digital fracture on partial amp_smooth, erb_smooth, and dust band_envelopes.
+    // b) Stepped digital fracture on partial amp_smooth, erb_smooth, dust band_envelopes, and transient waveforms.
+    let frac_span = if extreme_physics { 0.43 } else { 0.25 };
     let eff_tonal_frac = fracture_s * tonal_nl;
     if eff_tonal_frac > 0.0 {
-        let delta_a = 0.02 + 0.25 * eff_tonal_frac;
+        let delta_a = 0.02 + frac_span * eff_tonal_frac;
         let delta_e = 0.15 + 1.2 * eff_tonal_frac;
 
         for track in &mut out.tonal.tracks {
@@ -366,14 +491,6 @@ pub fn apply_nonlinear_chamber_with_context(
                 .map(|p| p.amp_smooth.abs())
                 .fold(0.0_f64, f64::max);
             for p in &mut track.points {
-                if peak > 1e-12 {
-                    let old_amp = p.amp_smooth;
-                    let new_amp = stepped_fracture(delta_a * peak, old_amp).max(0.0);
-                    if old_amp > 1e-12 {
-                        p.amp_drift *= (new_amp / old_amp).clamp(0.0, 1.0);
-                    }
-                    p.amp_smooth = new_amp;
-                }
                 let orig_erb = p.erb_smooth;
                 let orig_hz = hz_from_erb(orig_erb.max(0.0));
                 let sub_factor = if orig_hz < cutoff_hz {
@@ -381,6 +498,16 @@ pub fn apply_nonlinear_chamber_with_context(
                 } else {
                     1.0
                 };
+                if peak > 1e-12 && sub_factor > 0.0 {
+                    let old_amp = p.amp_smooth;
+                    let q_amp = stepped_fracture(delta_a * peak, old_amp).max(0.0);
+                    let new_amp = (old_amp + sub_factor * (q_amp - old_amp)).max(0.0);
+                    if old_amp > 1e-12 {
+                        let drift_scale = (new_amp / old_amp).clamp(0.0, 1.0);
+                        p.amp_drift *= 1.0 + sub_factor * (drift_scale - 1.0);
+                    }
+                    p.amp_smooth = new_amp;
+                }
                 let quantized_erb = nearest_fracture(delta_e, orig_erb).max(0.0);
                 p.erb_smooth = (orig_erb + sub_factor * (quantized_erb - orig_erb)).max(0.0);
             }
@@ -389,105 +516,94 @@ pub fn apply_nonlinear_chamber_with_context(
 
     let eff_dust_frac = fracture_s * dust_nl;
     if eff_dust_frac > 0.0 {
-        let delta_a = 0.02 + 0.25 * eff_dust_frac;
+        let delta_a = 0.02 + frac_span * eff_dust_frac;
         for ch_bands in &mut out.dust.band_envelopes {
-            for band in ch_bands {
+            for (b, band) in ch_bands.iter_mut().enumerate() {
+                let band_hz = out
+                    .grid
+                    .band_center_hz
+                    .get(b)
+                    .copied()
+                    .or_else(|| out.grid.band_center_erb.get(b).map(|&e| hz_from_erb(e)))
+                    .unwrap_or(1000.0);
+                let sub_factor = if band_hz < cutoff_hz {
+                    1.0 - sub_clean
+                } else {
+                    1.0
+                };
+                if sub_factor <= 0.0 {
+                    continue;
+                }
                 let peak = band.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
                 if peak > 1e-12 {
                     let step = delta_a * peak;
                     for env in band {
-                        *env = stepped_fracture(step, *env).max(0.0);
+                        let orig = *env;
+                        let q = stepped_fracture(step, orig).max(0.0);
+                        *env = (orig + sub_factor * (q - orig)).max(0.0);
                     }
                 }
             }
         }
     }
 
-    // c) Bounded cross-layer coupling.
-    let max_partial_frame = out
-        .tonal
-        .tracks
-        .iter()
-        .flat_map(|t| t.points.iter().map(|p| p.frame))
-        .max()
-        .unwrap_or(0);
-    let num_frames = out
-        .dust
-        .num_frames
-        .max(out.total_samples.div_ceil(hop))
-        .max(max_partial_frame + 1);
-
-    if (duck_amt > 0.0 || duck_dust_amt > 0.0)
-        && !out.transients.events.is_empty()
-        && num_frames > 0
-    {
-        let max_ev_peak = out
-            .transients
-            .events
-            .iter()
-            .map(|ev| {
-                let w_peak = ev
-                    .local_waveform
-                    .iter()
-                    .map(|s| s.abs())
-                    .fold(0.0_f64, f64::max);
-                if w_peak > 0.0 {
-                    w_peak
-                } else {
-                    ev.band_energies.iter().copied().fold(0.0_f64, f64::max)
+    let eff_trans_frac = fracture_s * trans_nl;
+    if eff_trans_frac > 0.0 {
+        let delta_a = 0.02 + frac_span * eff_trans_frac;
+        for ev in &mut out.transients.events {
+            let peak = ev
+                .local_waveform
+                .iter()
+                .map(|s| s.abs())
+                .fold(0.0_f64, f64::max);
+            if peak > 1e-12 {
+                let orig_sq_sum: f64 = ev.local_waveform.iter().map(|s| s * s).sum();
+                let step = delta_a * peak;
+                for s in &mut ev.local_waveform {
+                    *s = stepped_fracture(step, *s);
                 }
-            })
-            .fold(0.0_f64, f64::max);
-
-        if max_ev_peak > 1e-12 {
-            let mut triggers = vec![0.0_f64; num_frames];
-            for ev in &out.transients.events {
-                let w_peak = ev
-                    .local_waveform
-                    .iter()
-                    .map(|s| s.abs())
-                    .fold(0.0_f64, f64::max);
-                let strength = if w_peak > 0.0 {
-                    w_peak / max_ev_peak
-                } else {
-                    ev.band_energies.iter().copied().fold(0.0_f64, f64::max) / max_ev_peak
-                };
-                let frame = (ev.peak_sample / hop)
-                    .min(ev.frame_index)
-                    .min(num_frames - 1);
-                triggers[frame] = triggers[frame].max(strength.clamp(0.0, 1.0));
-            }
-
-            let sr = out.sample_rate.max(1) as f64;
-            let hop_sec = hop as f64 / sr;
-            let tau_sec = clamp_finite(params.duck_release_ms, 10.0, 1000.0) / 1000.0;
-            let decay = (-hop_sec / tau_sec).exp();
-            let mut e_trans = vec![0.0_f64; num_frames];
-            let mut env = 0.0_f64;
-            for f in 0..num_frames {
-                env = (env * decay).max(triggers[f]).clamp(0.0, 1.0);
-                e_trans[f] = env;
-            }
-
-            if duck_amt > 0.0 {
-                for track in &mut out.tonal.tracks {
-                    for p in &mut track.points {
-                        let e = e_trans.get(p.frame).copied().unwrap_or(0.0);
-                        let gain = transient_duck_gain(duck_amt, e);
-                        p.amp_smooth *= gain;
-                        p.amp_drift *= gain;
+                let new_sq_sum: f64 = ev.local_waveform.iter().map(|s| s * s).sum();
+                if orig_sq_sum > 1e-24 {
+                    let rms_scale = (new_sq_sum / orig_sq_sum).sqrt();
+                    for e in &mut ev.band_energies {
+                        *e *= rms_scale;
                     }
                 }
             }
+        }
+    }
 
-            if duck_dust_amt > 0.0 {
-                for ch_bands in &mut out.dust.band_envelopes {
-                    for band in ch_bands {
-                        for (f, env_val) in band.iter_mut().enumerate() {
-                            let e = e_trans.get(f).copied().unwrap_or(0.0);
-                            let gain = transient_duck_gain(duck_dust_amt, e);
-                            *env_val = (*env_val * gain).max(0.0);
-                        }
+    // c) Bounded cross-layer coupling using pre-squeeze transient triggers and stretch-aware release.
+    if let Some(triggers) = pre_squeeze_triggers {
+        let sr = out.sample_rate.max(1) as f64;
+        let hop_sec = hop as f64 / sr;
+        let tau_sec = (clamp_finite(params.duck_release_ms, 10.0, 1000.0) / 1000.0) / stretch;
+        let decay = (-hop_sec / tau_sec).exp();
+        let mut e_trans = vec![0.0_f64; num_frames];
+        let mut env = 0.0_f64;
+        for (slot, &trig) in e_trans.iter_mut().zip(triggers.iter()) {
+            env = (env * decay).max(trig).clamp(0.0, 1.0);
+            *slot = env;
+        }
+
+        if duck_amt > 0.0 {
+            for track in &mut out.tonal.tracks {
+                for p in &mut track.points {
+                    let e = e_trans.get(p.frame).copied().unwrap_or(0.0);
+                    let gain = transient_duck_gain(duck_amt, e);
+                    p.amp_smooth *= gain;
+                    p.amp_drift *= gain;
+                }
+            }
+        }
+
+        if duck_dust_amt > 0.0 {
+            for ch_bands in &mut out.dust.band_envelopes {
+                for band in ch_bands {
+                    for (f, env_val) in band.iter_mut().enumerate() {
+                        let e = e_trans.get(f).copied().unwrap_or(0.0);
+                        let gain = transient_duck_gain(duck_dust_amt, e);
+                        *env_val = (*env_val * gain).max(0.0);
                     }
                 }
             }
@@ -563,15 +679,24 @@ pub fn apply_nonlinear_chamber_with_context(
     let clamped_drive = clamp_finite(params.warmth_drive, 0.0, max_drive);
     let asym = clamp_finite(params.warmth_asymmetry, -1.0, 1.0);
     out.tonal_warmth = LayerWarmthState {
-        drive: clamped_drive * tonal_nl,
+        drive: params
+            .body_warmth
+            .map(|v| clamp_finite(v, 0.0, max_drive))
+            .unwrap_or(clamped_drive * tonal_nl),
         asymmetry: asym,
     };
     out.transient_warmth = LayerWarmthState {
-        drive: clamped_drive * trans_nl,
+        drive: params
+            .hits_warmth
+            .map(|v| clamp_finite(v, 0.0, max_drive))
+            .unwrap_or(clamped_drive * trans_nl),
         asymmetry: asym,
     };
     out.dust_warmth = LayerWarmthState {
-        drive: clamped_drive * dust_nl,
+        drive: params
+            .dust_warmth
+            .map(|v| clamp_finite(v, 0.0, max_drive))
+            .unwrap_or(clamped_drive * dust_nl),
         asymmetry: asym,
     };
 
@@ -835,5 +960,54 @@ mod tests {
         assert_eq!(out.tonal_warmth.drive, 3.0);
         // 55 Hz < 100 Hz with effective_sub_clean=1.0 is protected from ERB fracture
         assert!((out.tonal.tracks[0].points[0].erb_smooth - erb_from_hz(55.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn per_layer_overrides_sub_lock_transient_fracture_and_stretch_release() {
+        let mut a = dummy_anatomy();
+        // Put tonal track at 55 Hz (< 100 Hz)
+        a.tonal.tracks[0].points[0].erb_smooth = erb_from_hz(55.0);
+        let orig_sub_amp = a.tonal.tracks[0].points[0].amp_smooth;
+        let orig_sub_dust = a.dust.band_envelopes[0][0][0];
+
+        // 1. Sub-Lock = 1.0 shields <100 Hz tonal amp and dust band from squeeze and amplitude fracture,
+        // while transient fracture quantizes Hits and per-layer overrides decouple squeeze & warmth.
+        let params = NonlinearParams {
+            squeeze_amount: 0.9,
+            squeeze_ratio: 10.0,
+            warmth_drive: 1.0,
+            fracture_steps: 0.7,
+            body_squeeze: Some(0.0),
+            hits_squeeze: Some(0.0),
+            dust_squeeze: Some(0.9),
+            body_warmth: Some(0.0),
+            hits_warmth: Some(2.5),
+            dust_warmth: Some(0.5),
+            ..NonlinearParams::default()
+        };
+        let out = apply_nonlinear_chamber_full(&a, &params, false, 100.0, 1.0, 1.0, true);
+        assert_eq!(out.tonal_warmth.drive, 0.0);
+        assert_eq!(out.transient_warmth.drive, 2.5);
+        assert_eq!(out.dust_warmth.drive, 0.5);
+        assert!((out.tonal.tracks[0].points[0].amp_smooth - orig_sub_amp).abs() < 1e-12);
+        assert!((out.dust.band_envelopes[0][0][0] - orig_sub_dust).abs() < 1e-12);
+        assert_ne!(
+            out.transients.events[0].local_waveform,
+            a.transients.events[0].local_waveform
+        );
+
+        // 2. Stretch-aware release: 2x stretch uses tau_sec / 2 in analysis frames so wall-clock release stays true.
+        let duck_params = NonlinearParams {
+            transient_duck_tonal: 1.0,
+            duck_release_ms: 120.0,
+            ..NonlinearParams::default()
+        };
+        let out_1x = apply_nonlinear_chamber_full(&a, &duck_params, false, 100.0, 0.0, 1.0, false);
+        let out_2x = apply_nonlinear_chamber_full(&a, &duck_params, false, 100.0, 0.0, 2.0, false);
+        assert!(
+            out_2x.tonal.tracks[0].points[4].amp_smooth
+                > out_1x.tonal.tracks[0].points[4].amp_smooth + 1e-3,
+            "2x time_stretch should recover faster in analysis frames to preserve wall-clock release ms"
+        );
     }
 }

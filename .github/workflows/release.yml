@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive_ext: tar.gz
+            bin_name: sacredwaves
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive_ext: tar.gz
+            bin_name: sacredwaves
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive_ext: tar.gz
+            bin_name: sacredwaves
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive_ext: zip
+            bin_name: sacredwaves.exe
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked -p sacredwaves_cli --target ${{ matrix.target }}
+
+      - name: Package Unix tarball
+        if: matrix.archive_ext == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "$STAGE/"
+          cp LICENSE README.md "$STAGE/"
+          mkdir -p dist
+          tar -czf "dist/sacredwaves-${{ matrix.target }}.tar.gz" -C "$STAGE" "${{ matrix.bin_name }}" LICENSE README.md
+
+      - name: Package Windows zip
+        if: matrix.archive_ext == 'zip'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "stage-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" $stage
+          Copy-Item LICENSE, README.md $stage
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\sacredwaves-${{ matrix.target }}.zip" -Force
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sacredwaves-${{ matrix.target }}
+          path: dist/sacredwaves-${{ matrix.target }}.${{ matrix.archive_ext }}
+
+  release:
+    name: Package Checksums & Publish Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release archive artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum sacredwaves-*.tar.gz sacredwaves-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/sacredwaves-*.tar.gz
+            dist/sacredwaves-*.zip
+            dist/SHA256SUMS.txt

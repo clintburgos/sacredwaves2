@@ -16,7 +16,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1>SACREDWAVES <span class="tag">INNER-EAR WORKBENCH</span></h1>
-          <p class="subtitle">Deterministic 3-Layer Splitter (Body · Hits · Dust) · Zero AI · Phase-Coherent ERB Synthesis</p>
+          <p class="subtitle">Deterministic 3-Layer Splitter (Body · Hits · Dust) · Zero AI · Phase-Coherent ERB Synthesis (ERB = human inner-ear pitch spacing, ~1 critical band)</p>
         </div>
       </div>
 
@@ -31,7 +31,7 @@
           <span>Extreme Physics</span>
         </label>
 
-        <button type="button" id="shortcuts-btn" class="btn btn-ghost btn-compact" aria-haspopup="dialog" aria-controls="shortcuts-modal" title="Keyboard &amp; Mouse Shortcuts (?)">? Shortcuts</button>
+        <button type="button" id="shortcuts-btn" class="btn btn-ghost btn-compact" aria-haspopup="dialog" aria-controls="shortcuts-modal" title="Keyboard shortcuts and plain-English concept guide (?)">? Guide &amp; Shortcuts</button>
       </div>
     </header>
 
@@ -43,7 +43,7 @@
         <span aria-hidden="true">→</span>
         <span><strong>Step 2:</strong> Pick a Sculpt Preset or tweak the 5 stages below.</span>
         <span aria-hidden="true">→</span>
-        <span><strong>Step 3:</strong> Audition Dry/Wet, solo layers, bounce, or download WAV.</span>
+        <span><strong>Step 3:</strong> Audition Dry/Wet/Null, solo layers, bounce, or download WAV.</span>
       </div>
       <div class="onboarding-actions">
         <button type="button" id="load-demo-cta" class="btn btn-primary btn-compact">Load &amp; Play Built-in Demo</button>
@@ -54,14 +54,20 @@
     <!-- Sticky Status, Transport & Error Strip -->
     <div class="sticky-strip" id="sticky-strip">
       <div class="sticky-strip-row">
-        <div class="status-pill" id="status-pill" role="status" aria-live="polite">
+        <div class="status-pill" id="status-pill" role="status" aria-live="polite" title="Ready">
           <span class="dot" id="status-dot" aria-hidden="true"></span>
           <span class="spinner" id="status-spinner" aria-hidden="true"></span>
           <span id="status-text">Ready</span>
         </div>
-        <button type="button" id="sticky-play-btn" class="btn btn-accent btn-compact" disabled title="Play or pause audition (Key: Space)">Play</button>
-        <button type="button" id="sticky-ab-btn" class="btn btn-secondary btn-compact" aria-pressed="false" disabled title="Compare Dry Original vs Sculpted Wet gaplessly (Keys: A / B)">Wet (Sculpted)</button>
+        <button type="button" id="sticky-play-btn" class="btn btn-accent btn-compact" title="Play or pause audition; loads built-in demo if unloaded (Key: Space)">Play</button>
+        <div class="segmented segmented-sm" role="group" aria-label="Sticky Dry Wet Null Audition">
+          <button type="button" id="sticky-ab-dry-btn" class="seg-btn" data-ab="dry" aria-pressed="false" disabled title="Listen to original Dry audio (Key: A)">A: Dry</button>
+          <button type="button" id="sticky-ab-wet-btn" class="seg-btn active" data-ab="wet" aria-pressed="true" disabled title="Listen to sculpted Wet audio (Key: B)">B: Wet</button>
+          <button type="button" id="sticky-ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Listen to Wet minus Dry difference signal (Null check)">Null</button>
+        </div>
         <span class="audition-dry-pill" id="auditioning-dry-pill" hidden>Auditioning Dry (Original)</span>
+        <span class="sticky-meta-badge" id="sticky-bounce-badge" hidden title="Active Slot A bounce pass"></span>
+        <button type="button" id="sticky-undo-btn" class="btn btn-ghost btn-compact" hidden title="Undo last parameter edit (Cmd/Ctrl+Z)">Undo</button>
         <span class="render-time" id="render-ms">Render: -- ms</span>
         <button type="button" id="cancel-preview-btn" class="btn btn-ghost btn-compact" hidden aria-label="Cancel active preview render">Cancel Render</button>
       </div>
@@ -77,18 +83,33 @@
       </div>
     </div>
 
-    <!-- Signal Flow Region (Matches Exact DSP Execution Order) -->
-    <div class="signal-breadcrumb" role="region" aria-label="Signal Flow">
-      <span class="bc-step">Stage 1: Source / Layer Blend</span>
+    <!-- Signal Flow Region (Matches Exact DSP Execution Order: Stage 1 -> 2 -> 3 -> 4 -> 5) -->
+    <nav class="signal-breadcrumb" aria-label="Signal Flow Stage Navigation">
+      <button type="button" class="bc-step" data-stage-target="chimera-panel" data-stage-key="chimera">
+        <span class="bc-label">Stage 1: Source Blend</span>
+        <span class="bc-state" id="bc-state-chimera">Standby</span>
+      </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <span class="bc-step">Stage 2: Macro Lenses</span>
+      <button type="button" class="bc-step" data-stage-target="chamber-macros" data-stage-key="macros">
+        <span class="bc-label">Stage 2: Pitch, Time &amp; Tone</span>
+        <span class="bc-state" id="bc-state-macros">Active</span>
+      </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <span class="bc-step">Stage 3: Bass &amp; Chord Polish</span>
+      <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho">
+        <span class="bc-label">Stage 3: Bass &amp; Chord Polish</span>
+        <span class="bc-state" id="bc-state-psycho">Active</span>
+      </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <span class="bc-step">Stage 4: Saturation, Squeeze &amp; Glitch</span>
+      <button type="button" class="bc-step" data-stage-target="chamber-nonlinear" data-stage-key="nonlinear">
+        <span class="bc-label">Stage 4: Warmth, Squeeze &amp; Glitch</span>
+        <span class="bc-state" id="bc-state-nonlinear">Active</span>
+      </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <span class="bc-step">Stage 5: Output Trim</span>
-    </div>
+      <button type="button" class="bc-step" data-stage-target="chamber-output" data-stage-key="output">
+        <span class="bc-label">Stage 5: Output Trim</span>
+        <span class="bc-state" id="bc-state-output">Active</span>
+      </button>
+    </nav>
 
     <main id="sculpt-controls" tabindex="-1">
       <section class="grid-top" id="slots-section">
@@ -101,7 +122,7 @@
             </div>
             <div class="slot-head-actions">
               <button type="button" id="play-host-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Host audio">Play Host</button>
-              <button type="button" id="host-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot A Host audio before last bounce">Undo A (0/3)</button>
+              <button type="button" id="host-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot A Host audio before last bounce (Shift+U)">Undo A (0/3)</button>
               <button type="button" id="swap-slots-btn" class="btn btn-secondary btn-compact" disabled title="Swap Host (A) and Donor (B) in memory (Shift+S)">Swap A ↔ B</button>
               <span class="slot-badge" id="host-badge">Unloaded</span>
             </div>
@@ -112,24 +133,30 @@
               <span class="lbl">Built-in Demos, Fixtures &amp; Exports</span>
               <select id="host-fixture" aria-label="Slot A Host built-in demos, fixtures, and exports"></select>
             </label>
-            <label class="field-fft">
-              <span class="lbl">Analysis FFT</span>
-              <select id="host-fft-size" aria-label="Slot A Host STFT analysis resolution">
-                <option value="2048" selected>2048 Standard</option>
-                <option value="4096">4096 Hi-Res Bass/Bells</option>
-              </select>
-            </label>
-            <label class="field-small">
-              <span class="lbl">Max Sec</span>
-              <input type="number" id="host-max-sec" value="12" min="0" max="600" step="1" aria-label="Slot A Host max seconds to analyze (0 for full clip)" title="Maximum seconds to trim uploaded/external audio (0 = full clip)">
-            </label>
-            <button type="button" id="host-load-btn" class="btn btn-accent" aria-label="Analyze Slot A Host">Analyze</button>
+            <button type="button" id="host-load-btn" class="btn btn-accent" aria-label="Load Sound into Slot A Host">Load Sound</button>
           </div>
+
+          <details class="slot-advanced">
+            <summary>Advanced Analysis Settings (FFT &amp; Max Length)</summary>
+            <div class="slot-advanced-fields">
+              <label class="field-fft" title="2048 keeps drum hits tight; 4096 resolves deep bass &amp; bell overtones more sharply">
+                <span class="lbl">Analysis FFT Resolution</span>
+                <select id="host-fft-size" aria-label="Slot A Host analysis resolution">
+                  <option value="2048" selected>2048 Standard (tight drums)</option>
+                  <option value="4096">4096 Hi-Res (deep bass &amp; bells)</option>
+                </select>
+              </label>
+              <label class="field-small" title="Maximum seconds to analyze from long clips (0 = analyze entire clip)">
+                <span class="lbl">Max Sec (0 = full)</span>
+                <input type="number" id="host-max-sec" value="0" min="0" max="600" step="1" aria-label="Slot A Host max seconds to analyze (0 for full clip)">
+              </label>
+            </div>
+          </details>
 
           <div class="upload-row">
             <label class="file-drop" id="host-drop-zone" for="host-file">
-              <input type="file" id="host-file" class="sr-only-file" accept=".wav,.m4a,.flac,.aif,.aiff,.mp3" aria-label="Upload audio file into Slot A Host">
-              <span class="file-drop-prompt">Drop audio or patch (.json) here, or click to browse (&lt;50 MB · .wav, .m4a, .flac, .aif, .mp3)</span>
+              <input type="file" id="host-file" class="sr-only-file" accept=".wav,.m4a,.flac,.aif,.aiff,.mp3,.caf,.aac,.ogg,.opus,.mp4,.json,application/json" aria-label="Upload audio or JSON patch file into Slot A Host">
+              <span class="file-drop-prompt">Drop audio or patch (.json) here, or click to browse (&lt;50 MB · .wav, .m4a, .flac, .aif, .mp3, .ogg, .opus, .aac)</span>
               <span class="file-drop-cta" aria-hidden="true">Browse File</span>
             </label>
           </div>
@@ -151,7 +178,7 @@
             <div class="slot-head-actions">
               <button type="button" id="enable-chimera-slot-btn" class="btn btn-accent btn-compact" hidden>Enable Layer Blend (Chimera)</button>
               <button type="button" id="play-donor-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Donor audio">Play Donor</button>
-              <button type="button" id="donor-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot B Donor audio before last bounce">Undo B (0/3)</button>
+              <button type="button" id="donor-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot B Donor audio before last bounce (Shift+U)">Undo B (0/3)</button>
               <span class="slot-badge" id="donor-badge">Unloaded</span>
             </div>
           </div>
@@ -162,24 +189,30 @@
                 <span class="lbl">Built-in Demos, Fixtures &amp; Exports</span>
                 <select id="donor-fixture" aria-label="Slot B Donor built-in demos, fixtures, and exports"></select>
               </label>
-              <label class="field-fft">
-                <span class="lbl">Analysis FFT</span>
-                <select id="donor-fft-size" aria-label="Slot B Donor STFT analysis resolution">
-                  <option value="2048" selected>2048 Standard</option>
-                  <option value="4096">4096 Hi-Res Bass/Bells</option>
-                </select>
-              </label>
-              <label class="field-small">
-                <span class="lbl">Max Sec</span>
-                <input type="number" id="donor-max-sec" value="12" min="0" max="600" step="1" aria-label="Slot B Donor max seconds to analyze (0 for full clip)" title="Maximum seconds to trim uploaded/external audio (0 = full clip)">
-              </label>
-              <button type="button" id="donor-load-btn" class="btn btn-secondary" aria-label="Analyze Slot B Donor">Analyze</button>
+              <button type="button" id="donor-load-btn" class="btn btn-secondary" aria-label="Load Sound into Slot B Donor">Load Sound</button>
             </div>
+
+            <details class="slot-advanced">
+              <summary>Advanced Analysis Settings (FFT &amp; Max Length)</summary>
+              <div class="slot-advanced-fields">
+                <label class="field-fft" title="2048 keeps drum hits tight; 4096 resolves deep bass &amp; bell overtones more sharply">
+                  <span class="lbl">Analysis FFT Resolution</span>
+                  <select id="donor-fft-size" aria-label="Slot B Donor analysis resolution">
+                    <option value="2048" selected>2048 Standard (tight drums)</option>
+                    <option value="4096">4096 Hi-Res (deep bass &amp; bells)</option>
+                  </select>
+                </label>
+                <label class="field-small" title="Maximum seconds to analyze from long clips (0 = analyze entire clip)">
+                  <span class="lbl">Max Sec (0 = full)</span>
+                  <input type="number" id="donor-max-sec" value="0" min="0" max="600" step="1" aria-label="Slot B Donor max seconds to analyze (0 for full clip)">
+                </label>
+              </div>
+            </details>
 
             <div class="upload-row">
               <label class="file-drop" id="donor-drop-zone" for="donor-file">
-                <input type="file" id="donor-file" class="sr-only-file" accept=".wav,.m4a,.flac,.aif,.aiff,.mp3" aria-label="Upload audio file into Slot B Donor">
-                <span class="file-drop-prompt">Drop donor audio here, or click to browse (&lt;50 MB · .wav, .m4a, .flac, .aif, .mp3)</span>
+                <input type="file" id="donor-file" class="sr-only-file" accept=".wav,.m4a,.flac,.aif,.aiff,.mp3,.caf,.aac,.ogg,.opus,.mp4" aria-label="Upload audio file into Slot B Donor">
+                <span class="file-drop-prompt">Drop donor audio here, or click to browse (&lt;50 MB · .wav, .m4a, .flac, .aif, .mp3, .ogg, .opus, .aac)</span>
                 <span class="file-drop-cta" aria-hidden="true">Browse File</span>
               </label>
             </div>
@@ -198,23 +231,25 @@
       <section class="panel telemetry-panel" aria-labelledby="telemetry-heading">
         <div class="panel-head">
           <div class="telemetry-title-wrap">
-            <h2 id="telemetry-heading">Perceptual Telemetry &amp; 48-Band ERB Spectrum</h2>
+            <h2 id="telemetry-heading">Tone Profile &amp; 48-Band Inner-Ear Spectrum</h2>
             <div class="telemetry-controls">
               <div class="segmented segmented-sm" role="group" aria-label="Canvas View">
-                <button type="button" id="view-spectrum-btn" class="seg-btn active" aria-pressed="true" title="48-band ERB perceptual spectrum">Spectrum</button>
-                <button type="button" id="view-delta-btn" class="seg-btn" aria-pressed="false" title="Spectral difference in dB (Sculpted minus Input)">Delta dB</button>
-                <button type="button" id="view-waveform-btn" class="seg-btn" aria-pressed="false" title="Symmetric peak waveform envelope over time">Waveform</button>
+                <button type="button" id="view-spectrum-btn" class="seg-btn active" aria-pressed="true" title="48-band inner-ear (ERB) tone spectrum">Spectrum</button>
+                <button type="button" id="view-layers-btn" class="seg-btn" aria-pressed="false" title="Plot Body, Hits, and Dust energy shapes simultaneously">3-Layer Split</button>
+                <button type="button" id="view-delta-btn" class="seg-btn" aria-pressed="false" title="Boosts and cuts in dB (Sculpted minus Input)">Boosts/Cuts (dB)</button>
+                <button type="button" id="view-waveform-btn" class="seg-btn" aria-pressed="false" title="Peak and RMS waveform envelope over time">Waveform</button>
               </div>
               <div class="segmented segmented-sm" role="group" aria-label="Scale Mode">
-                <button type="button" id="scale-peak-btn" class="seg-btn active" aria-pressed="true" title="Normalizes each curve to its own peak for easy shape comparison">Peak-Norm</button>
-                <button type="button" id="scale-shared-btn" class="seg-btn" aria-pressed="false" title="Shared dB/linear reference scale so gain differences are visible">Shared-Scale</button>
+                <button type="button" id="scale-peak-btn" class="seg-btn active" aria-pressed="true" title="Matches each curve to its own peak so tonal shapes are easy to compare">Compare Tone Shape</button>
+                <button type="button" id="scale-shared-btn" class="seg-btn" aria-pressed="false" title="Uses one shared volume scale so loudness differences are visible">Show True Level</button>
               </div>
             </div>
           </div>
-          <div class="telemetry-legend">
+          <div class="telemetry-legend" id="telemetry-legend">
             <span class="leg-item"><i class="swatch swatch-host"></i>Input Host</span>
             <span class="leg-item"><i class="swatch swatch-sculpted"></i>Sculpted Output</span>
             <span class="leg-item"><i class="swatch swatch-donor"></i>Donor Overlay</span>
+            <span class="leg-item leg-layers" hidden><i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust</span>
             <span class="leg-item"><i class="swatch swatch-sub"></i><span id="legend-sub-label">&lt;100 Hz Sub-Lock Zone</span></span>
           </div>
         </div>
@@ -222,58 +257,74 @@
         <div class="telemetry-grid">
           <div class="canvas-col">
             <div class="canvas-wrap">
-              <canvas id="erb-canvas" width="840" height="205" role="img" tabindex="0" aria-label="48-band ERB perceptual spectrum. Load Host or Donor audio to inspect frequency energy. Use Left and Right arrow keys to inspect individual bands."></canvas>
+              <canvas id="erb-canvas" width="840" height="205" role="img" tabindex="0" aria-label="48-band inner-ear spectrum. Load Host or Donor audio to inspect frequency energy. Use Left and Right arrow keys to inspect individual bands."></canvas>
             </div>
-            <div class="canvas-hover-readout" id="canvas-hover-readout" aria-live="polite">Hover or focus canvas (ArrowLeft/ArrowRight) to inspect band Hz, ERB, and Input vs Sculpted dB.</div>
+            <div class="canvas-hover-readout" id="canvas-hover-readout" aria-live="polite">Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency Hz, ERB band, and Input vs Sculpted dB.</div>
           </div>
 
-          <dl class="metrics-grid" id="metrics-grid">
-            <div class="metric" title="Share of total energy carried by pitched tonal partials">
-              <dt>Body (Tonal) %</dt>
-              <dd id="m-tonal">--</dd>
-            </div>
-            <div class="metric" title="Transient hit rate (hits/sec) and share of rendered energy">
-              <dt>Hits/s · Energy %</dt>
-              <dd id="m-transient">--</dd>
-            </div>
-            <div class="metric" title="Share of energy in air, breath, vinyl crackle, and unpitched texture">
-              <dt>Dust (Air) %</dt>
-              <dd id="m-dust">--</dd>
-            </div>
-            <div class="metric" title="Perceptual spectral center of gravity (~Hz and ERB critical-band coordinate)">
-              <dt>Spectral Center</dt>
-              <dd id="m-centroid">--</dd>
-            </div>
-            <div class="metric" title="Bandwidth spread across ERB critical bands">
-              <dt>Spectral Width</dt>
-              <dd id="m-spread">--</dd>
-            </div>
-            <div class="metric" title="Average micro-pitch &amp; vibrato wobble across tonal partials in ERB">
-              <dt>Drift Volatility</dt>
-              <dd id="m-drift">--</dd>
-            </div>
-            <div class="metric" title="Critical-band beating / buzz index (0.000 = smooth, higher = grittier rub)">
-              <dt>Roughness Index</dt>
-              <dd id="m-roughness">--</dd>
-            </div>
-            <div class="metric" title="Proportion of energy below the active Sub Cutoff Hz">
-              <dt id="m-sub-label">Sub-Bass (&lt;100 Hz)</dt>
-              <dd id="m-sub">--</dd>
-            </div>
-            <div class="metric metric-wide" title="Identity rebuild residual null in dB (unclipped 32f check) and significant partial count">
-              <dt>Identity Null · Partials</dt>
-              <dd id="m-identity-null">--</dd>
-            </div>
-          </dl>
+          <div class="metrics-col">
+            <dl class="metrics-grid" id="metrics-grid">
+              <div class="metric" title="Share of total sound energy carried by pitched tonal sustain (Body)">
+                <dt>Body (Tones) %</dt>
+                <dd id="m-tonal">--</dd>
+              </div>
+              <div class="metric" title="Transient drum/pluck hit rate per second and share of energy">
+                <dt>Hits/s · Energy %</dt>
+                <dd id="m-transient">--</dd>
+              </div>
+              <div class="metric" title="Share of energy in air, breath, vinyl crackle, and unpitched texture">
+                <dt>Dust (Air) %</dt>
+                <dd id="m-dust">--</dd>
+              </div>
+              <div class="metric" title="Perceptual brightness center (~Hz and ERB inner-ear coordinate)">
+                <dt>Brightness Center</dt>
+                <dd id="m-centroid">--</dd>
+              </div>
+              <div class="metric" title="Frequency width across inner-ear ERB critical bands">
+                <dt>Tone Width</dt>
+                <dd id="m-spread">--</dd>
+              </div>
+              <div class="metric" title="Average vibrato and micro-pitch wobble across tonal partials">
+                <dt>Pitch Drift</dt>
+                <dd id="m-drift">--</dd>
+              </div>
+              <div class="metric" title="Audible beating / grit index (0.000 = smooth chords, higher = gritty rub)">
+                <dt>Grit / Beating</dt>
+                <dd id="m-roughness">--</dd>
+              </div>
+              <div class="metric" title="Proportion of energy below the active Sub Cutoff Hz">
+                <dt id="m-sub-label">Sub-Bass (&lt;100 Hz)</dt>
+                <dd id="m-sub">--</dd>
+              </div>
+              <div class="metric metric-wide" title="Stereo Left/Right correlation below 120 Hz (+1.00 = mono-solid club bass, 0 = wide, -1 = out of phase)">
+                <dt>Sub L/R Corr (&lt;120 Hz)</dt>
+                <dd id="m-sub-corr">--</dd>
+              </div>
+            </dl>
+
+            <details class="studio-diagnostics" id="studio-diagnostics">
+              <summary>Studio Diagnostics (Rebuild Null &amp; Layer Capture)</summary>
+              <dl class="diagnostics-grid">
+                <div class="metric" title="Unedited rebuild residual null in dB (lower negative dB = cleaner decomposition)">
+                  <dt>Identity Null · Partials</dt>
+                  <dd id="m-identity-null">--</dd>
+                </div>
+                <div class="metric" title="How much signal energy is captured by pitched Body + drum Hits before Dust bed">
+                  <dt>Body+Hits Capture</dt>
+                  <dd id="m-tt-capture">--</dd>
+                </div>
+              </dl>
+            </details>
+          </div>
         </div>
 
         <!-- Output Gain-Staging Strip -->
         <div class="gain-strip" id="gain-strip" aria-label="Output Gain-Staging Telemetry">
-          <div class="gs-item"><span class="gs-lbl">Input Peak / RMS:</span> <span class="gs-val" id="gs-in">-- / -- dBFS</span></div>
-          <div class="gs-item"><span class="gs-lbl">Output Peak / RMS:</span> <span class="gs-val" id="gs-out">-- / -- dBFS</span></div>
-          <div class="gs-item"><span class="gs-lbl">Crest / L-R Peak:</span> <span class="gs-val" id="gs-crest-lr">-- dB · --</span></div>
-          <div class="gs-item"><span class="gs-lbl">Rendered Duration:</span> <span class="gs-val" id="gs-dur">--</span></div>
-          <div class="gs-item"><span class="gs-lbl">Headroom / Ceiling:</span> <span class="gs-badge" id="gs-ceiling">Waiting</span></div>
+          <div class="gs-item" title="Input Host peak and average loudness (RMS) before sculpting"><span class="gs-lbl">Input Peak / RMS:</span> <span class="gs-val" id="gs-in">-- / -- dBFS</span></div>
+          <div class="gs-item" title="Sculpted output peak and average loudness (RMS) after Stage 5 trim and ceiling"><span class="gs-lbl">Output Peak / RMS:</span> <span class="gs-val" id="gs-out">-- / -- dBFS</span></div>
+          <div class="gs-item" title="Dynamic punch (Peak minus RMS) plus per-channel Left/Right Peak and RMS levels"><span class="gs-lbl">Punch · L/R Peak &amp; RMS:</span> <span class="gs-val" id="gs-crest-lr">-- dB · --</span></div>
+          <div class="gs-item" title="Duration of the rendered audio output"><span class="gs-lbl">Rendered Duration:</span> <span class="gs-val" id="gs-dur">--</span></div>
+          <div class="gs-item" title="Shows whether the 0.9999 transparent limiter engaged, audio exceeded 0 dBFS, or controls need re-render"><span class="gs-lbl">Headroom / Ceiling:</span> <span class="gs-badge" id="gs-ceiling">Waiting</span></div>
         </div>
       </section>
 
@@ -282,10 +333,15 @@
         <h2 class="sr-only" id="transport-heading">Transport, Layers, Presets &amp; Export</h2>
         <div class="transport-row">
           <div class="audition-group">
-            <button type="button" id="render-preview-btn" class="btn btn-primary" disabled title="Render sculpted audio preview (requires Host audio)">Render Preview</button>
-            <button type="button" id="play-pause-btn" class="btn btn-accent" disabled title="Play or pause audition (Key: Space)">Play</button>
-            <button type="button" id="ab-toggle-btn" class="btn btn-secondary" aria-pressed="false" disabled title="Compare Dry Original vs Sculpted Wet gaplessly (Keys: A / B)">Wet (Sculpted)</button>
-            <label class="auto-check" title="Attenuate the louder stream so Dry and Wet play at matched RMS loudness">
+            <button type="button" id="render-preview-btn" class="btn btn-primary" title="Render sculpted preview; loads built-in demo if unloaded">Render Preview</button>
+            <button type="button" id="play-pause-btn" class="btn btn-accent" title="Play or pause audition; loads built-in demo if unloaded (Key: Space)">Play</button>
+            <div class="segmented segmented-sm" role="group" aria-label="Dry Wet Null Audition">
+              <button type="button" id="ab-dry-btn" class="seg-btn" data-ab="dry" aria-pressed="false" disabled title="Listen to original Dry audio (Key: A)">A: Dry</button>
+              <button type="button" id="ab-wet-btn" class="seg-btn active" data-ab="wet" aria-pressed="true" disabled title="Listen to sculpted Wet audio (Key: B)">B: Wet</button>
+              <button type="button" id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Listen to Wet minus Dry difference signal (Null check)">Null</button>
+            </div>
+            <span class="monitor-trim-readout" id="monitor-trim-readout" title="Live playback gain attenuation applied for loudness matching &amp; DAC safety">Dry 0.0 dB · Wet 0.0 dB</span>
+            <label class="auto-check" title="Attenuate the louder stream so Dry and Wet play at matched average loudness">
               <input type="checkbox" id="rms-level-match" checked>
               <span>RMS Match</span>
             </label>
@@ -297,12 +353,17 @@
               <input type="checkbox" id="auto-preview" checked>
               <span>Auto-Render</span>
             </label>
-            <button type="button" id="monitor-hpf-btn" class="btn btn-ghost btn-compact" aria-pressed="false" title="Audition through a non-destructive 110 Hz high-pass filter to verify bass translation on small speakers">110 Hz Monitor HPF</button>
+            <button type="button" id="monitor-hpf-btn" class="btn btn-ghost btn-compact" aria-pressed="false" title="Audition through a 110 Hz high-pass filter to check bass translation on small speakers">110 Hz Monitor HPF</button>
+          </div>
+
+          <div class="playhead-wrap" id="playhead-wrap">
+            <input type="range" id="playhead-scrub" min="0" max="1000" step="1" value="0" disabled aria-label="Playback scrub bar">
+            <span class="playhead-readout" id="playhead-readout">0:00.0 / 0:00.0</span>
           </div>
 
           <audio id="preview-audio" controls preload="auto" aria-label="Fallback audio player"></audio>
         </div>
-        <p class="transport-hint" id="transport-empty-hint">Load a built-in demo or drop audio into Slot A to unlock playback, layer solo/mute, bouncing, and WAV export.</p>
+        <p class="transport-hint" id="transport-empty-hint">Click Play / Render Preview to auto-load the built-in percussion demo, or drop your own sound into Slot A.</p>
 
         <!-- 3-Layer Solo/Mute + Bounce + Direct WAV Export -->
         <div class="studio-toolbar">
@@ -324,22 +385,24 @@
               <button type="button" class="sm-btn mute-btn" data-layer="dust" aria-pressed="false" aria-label="Mute Dust (Air)" title="Mute Dust (Key: Shift+3)">M</button>
             </div>
             <button type="button" id="clear-sm-btn" class="btn btn-ghost btn-compact" title="Clear all layer Solo and Mute states">All Layers</button>
+            <span id="solo-preset-buttons" class="solo-preset-buttons"></span>
             <select id="stem-bit-depth" class="stem-depth-select" aria-label="Stem export bit depth" title="WAV bit depth for Export 3 Stems">
               <option value="16">16-bit</option>
               <option value="24" selected>24-bit</option>
               <option value="32">32-bit Float</option>
             </select>
-            <button type="button" id="export-stems-btn" class="btn btn-secondary btn-compact" disabled title="Export Body, Hits, and Dust stems">Export 3 Stems</button>
+            <button type="button" id="export-stems-btn" class="btn btn-secondary btn-compact" disabled title="Export individual Body, Hits, and Dust WAV files">Export 3 Stems</button>
+            <button type="button" id="export-stems-zip-btn" class="btn btn-secondary btn-compact" disabled title="Download all 3 stems bundled in one .zip archive">Download 3 Stems (.zip)</button>
           </div>
 
           <div class="bounce-bar">
             <button type="button" id="bounce-host-btn" class="btn btn-secondary btn-compact" disabled title="Render sculpted audio into Slot A Host for multi-pass resampling (Shift+B)">Bounce → Host (A)</button>
-            <button type="button" id="bounce-donor-btn" class="btn btn-secondary btn-compact" disabled title="Render sculpted audio into Slot B Donor and switch to Chimera mode">Bounce → Donor (B)</button>
+            <button type="button" id="bounce-donor-btn" class="btn btn-secondary btn-compact" disabled title="Render sculpted audio into Slot B Donor and switch to Chimera mode (Shift+D)">Bounce → Donor (B)</button>
             <label class="auto-check" title="Reset sculpting sliders after bouncing to Host so effects do not double up">
               <input type="checkbox" id="reset-after-bounce" checked>
               <span>Reset sliders after bounce</span>
             </label>
-            <button type="button" id="undo-bounce-btn" class="btn btn-ghost btn-compact" disabled title="Restore previous slot audio before last bounce">Undo Bounce</button>
+            <button type="button" id="undo-bounce-btn" class="btn btn-ghost btn-compact" disabled title="Restore previous slot audio before last bounce (Shift+U)">Undo Bounce</button>
           </div>
 
           <div class="export-group">
@@ -353,7 +416,7 @@
         <!-- Presets & Recipes -->
         <div class="preset-bar">
           <span class="preset-lbl">Sculpt Presets:</span>
-          <div id="preset-buttons" class="preset-buttons"></div>
+          <div id="preset-buttons" class="preset-buttons preset-groups"></div>
         </div>
         <div class="preset-summary" id="preset-summary" aria-live="polite" hidden></div>
         <div class="preset-bar" id="recipe-bar">
@@ -367,8 +430,18 @@
         </div>
 
         <div class="tools-bar">
-          <button type="button" id="mutate-btn" class="btn btn-secondary btn-compact" title="Nudge unlocked sliders by ±10% (Key: Shift+M)">Mutate (±10%)</button>
-          <span class="seed-readout" id="mutate-seed-readout" title="Last mutation seed for reproducible exploration">Seed: --</span>
+          <button type="button" id="mutate-btn" class="btn btn-secondary btn-compact" title="Nudge unlocked sliders randomly (Key: Shift+M)">Mutate</button>
+          <select id="mutate-intensity" class="mutate-select" aria-label="Mutate intensity" title="Mutation step size (% of slider range)">
+            <option value="0.05">±5%</option>
+            <option value="0.10" selected>±10%</option>
+            <option value="0.25">±25%</option>
+            <option value="0.50">±50%</option>
+          </select>
+          <label class="seed-input-wrap" title="Optional numeric seed for reproducible mutations (leave blank for random)">
+            <span class="lbl">Seed</span>
+            <input type="text" id="mutate-seed-input" class="seed-input" placeholder="auto" aria-label="Mutate random seed">
+          </label>
+          <button type="button" id="lock-all-btn" class="btn btn-ghost btn-compact" title="Lock or unlock all sliders for Mutate">Lock All</button>
           <button type="button" id="undo-btn" class="btn btn-ghost btn-compact" disabled title="Undo parameter edit (Cmd/Ctrl+Z)">Undo</button>
           <button type="button" id="redo-btn" class="btn btn-ghost btn-compact" disabled title="Redo parameter edit (Cmd/Ctrl+Shift+Z)">Redo</button>
           <button type="button" id="snap-a-btn" class="btn btn-ghost btn-compact" title="Click to save/recall Snapshot A · Shift+Click to overwrite">Snap A</button>
@@ -384,33 +457,109 @@
         <div class="export-status" id="export-status" role="status" aria-live="polite"></div>
       </section>
 
-      <!-- Sculpting Chambers (Exact DSP Stage Order: Stage 1 -> 2 -> 3 -> 4 -> 5) -->
-      <div class="chambers-grid">
-        <!-- Stage 2: Macro Lenses -->
-        <section class="panel chamber-panel" id="chamber-macros" aria-labelledby="h-phase1">
+      <!-- Sculpting Chambers (Exact DSP Stage Order: Stage 1 -> Stage 2 -> Stage 3 -> Stage 4 -> Stage 5) -->
+      <div class="chambers-grid is-unloaded" id="chambers-grid">
+        <!-- Stage 1: Source Blend / Chimera Graft -->
+        <section class="panel chamber-panel chimera-panel" id="chimera-panel" aria-labelledby="h-phase1">
           <div class="panel-head">
             <div>
-              <h2 id="h-phase1">Stage 2 · Macro Lenses</h2>
-              <p class="chamber-sub">Perceptual pitch, time stretch, brightness, vibrato drift, and Body/Hits/Dust balance.</p>
+              <h2 id="h-phase1">Stage 1 · Source Blend <span class="dsp-sub">(Chimera Graft)</span></h2>
+              <p class="chamber-sub">Cross-sound fusion: Host sets output length, sample rate, and channels; Donor lends tone, pitch drift, drum hits, or air texture.</p>
             </div>
             <div class="chamber-actions">
-              <button type="button" id="mutate-macros-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="macros" aria-label="Mutate Stage 2 Macro Lenses" title="Randomize unlocked Stage 2 sliders by ±10%">Mutate</button>
-              <button type="button" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="macros" aria-pressed="false" aria-label="Bypass Stage 2 Macro Lenses" title="Bypass all Stage 2 Macro Lenses">Bypass</button>
-              <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="macros" aria-label="Reset Stage 2 Macro Lenses" title="Reset all Stage 2 Macro Lenses to defaults">Reset</button>
+              <span class="phase-pill" id="chimera-state-pill">Standby (Single Mode)</span>
+              <button type="button" id="enable-chimera-panel-btn" class="btn btn-accent btn-compact">Enable Layer Blend (Chimera)</button>
+              <button type="button" id="chimera-swap-btn" class="btn btn-ghost btn-compact" disabled title="Swap Host (A) and Donor (B)">Swap A ↔ B</button>
+              <button type="button" id="mutate-chimera-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="chimera" aria-label="Mutate Stage 1 Source Blend" title="Randomize unlocked Stage 1 Chimera sliders">Mutate</button>
+              <button type="button" id="bypass-chimera-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="chimera" aria-pressed="false" aria-label="Bypass Stage 1 Source Blend" title="Bypass Chimera grafting while keeping Donor loaded">Bypass</button>
+              <button type="button" id="reset-chimera-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="chimera" aria-label="Reset Stage 1 Source Blend" title="Reset all Stage 1 Chimera sliders to defaults">Reset</button>
+            </div>
+          </div>
+
+          <div class="chimera-controls-body" id="chimera-controls-body">
+            <div class="align-row">
+              <label for="chimera-alignment">Donor Alignment</label>
+              <select id="chimera-alignment" title="Loop repeats shorter Donor; Stretch matches Donor duration; Trim cuts or zero-pads Donor to Host length">
+                <option value="loop">Loop Donor to Host</option>
+                <option value="stretch">Stretch Donor to Host</option>
+                <option value="trim">Trim / Zero-Pad to Host</option>
+              </select>
+            </div>
+
+            <div class="sliders-list">
+              <div class="slider-row" data-group="chimera" data-param="body_from_donor" data-default="0">
+                <div class="s-head">
+                  <div class="s-label-wrap">
+                    <label for="s-body_from_donor">Match Donor Tone Shape</label>
+                    <button type="button" class="lock-pin" data-lock-param="body_from_donor" aria-pressed="false" aria-label="Lock Match Donor Tone Shape during Mutate" title="Click to lock during Mutate">Lock</button>
+                  </div>
+                  <button type="button" class="s-val" id="v-body_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Match Donor Tone Shape: </span><span class="s-val-text">0%</span></button>
+                </div>
+                <input type="range" id="s-body_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-body_from_donor">
+                <p class="s-help" id="help-body_from_donor">Reshapes Host tonal partials per ERB band to match Donor spectral contour (requires active Host tones; CLI: --body).</p>
+              </div>
+              <div class="slider-row" data-group="chimera" data-param="drift_from_donor" data-default="0">
+                <div class="s-head">
+                  <div class="s-label-wrap">
+                    <label for="s-drift_from_donor">Vibrato / Pitch Drift from Donor</label>
+                    <button type="button" class="lock-pin" data-lock-param="drift_from_donor" aria-pressed="false" aria-label="Lock Vibrato / Pitch Drift from Donor during Mutate" title="Click to lock during Mutate">Lock</button>
+                  </div>
+                  <button type="button" class="s-val" id="v-drift_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Vibrato / Pitch Drift from Donor: </span><span class="s-val-text">0%</span></button>
+                </div>
+                <input type="range" id="s-drift_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-drift_from_donor">
+                <p class="s-help" id="help-drift_from_donor">Transfers Donor vibrato and pitch/volume micro-fluctuations onto Host tones (CLI: --drift).</p>
+              </div>
+              <div class="slider-row" data-group="chimera" data-param="transients_from_donor" data-default="0">
+                <div class="s-head">
+                  <div class="s-label-wrap">
+                    <label for="s-transients_from_donor">Hits (Transients) from Donor</label>
+                    <button type="button" class="lock-pin" data-lock-param="transients_from_donor" aria-pressed="false" aria-label="Lock Hits from Donor during Mutate" title="Click to lock during Mutate">Lock</button>
+                  </div>
+                  <button type="button" class="s-val" id="v-transients_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits from Donor: </span><span class="s-val-text">0%</span></button>
+                </div>
+                <input type="range" id="s-transients_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-transients_from_donor">
+                <p class="s-help" id="help-transients_from_donor">Crossfades and blends isolated Donor percussive hits over Host hits (CLI: --transients).</p>
+              </div>
+              <div class="slider-row" data-group="chimera" data-param="dust_from_donor" data-default="0">
+                <div class="s-head">
+                  <div class="s-label-wrap">
+                    <label for="s-dust_from_donor">Dust Grit from Donor</label>
+                    <button type="button" class="lock-pin" data-lock-param="dust_from_donor" aria-pressed="false" aria-label="Lock Dust Grit from Donor during Mutate" title="Click to lock during Mutate">Lock</button>
+                  </div>
+                  <button type="button" class="s-val" id="v-dust_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Dust Grit from Donor: </span><span class="s-val-text">0%</span></button>
+                </div>
+                <input type="range" id="s-dust_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-dust_from_donor">
+                <p class="s-help" id="help-dust_from_donor">Blends Donor air, foley grit, and vinyl texture bed into Host (CLI: --dust).</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Stage 2: Pitch, Time & Tone (Macro Lenses) -->
+        <section class="panel chamber-panel" id="chamber-macros" aria-labelledby="h-phase2">
+          <div class="panel-head">
+            <div>
+              <h2 id="h-phase2">Stage 2 · Pitch, Time &amp; Tone <span class="dsp-sub">(Macro Lenses)</span></h2>
+              <p class="chamber-sub">Musical pitch shift, time stretch, brightness tilt, vibrato drift, and Body/Hits/Dust balance.</p>
+            </div>
+            <div class="chamber-actions">
+              <button type="button" id="mutate-macros-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="macros" aria-label="Mutate Stage 2 Pitch, Time and Tone" title="Randomize unlocked Stage 2 sliders">Mutate</button>
+              <button type="button" id="bypass-macros-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="macros" aria-pressed="false" aria-label="Bypass Stage 2 Pitch, Time and Tone" title="Bypass all Stage 2 Macro Lenses">Bypass</button>
+              <button type="button" id="reset-macros-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="macros" aria-label="Reset Stage 2 Pitch, Time and Tone" title="Reset all Stage 2 sliders to defaults">Reset</button>
             </div>
           </div>
           <div class="sliders-list">
             <div class="slider-row" data-group="macros" data-param="pitch_shift_erb" data-default="0" data-locked="true">
               <div class="s-head">
                 <div class="s-label-wrap">
-                  <label for="s-pitch_shift_erb">Pitch Shift <span id="pitch-unit-label">(st / ERB)</span></label>
-                  <button type="button" id="pitch-unit-toggle" class="unit-toggle-btn" aria-pressed="true" title="Toggle Pitch Shift unit between Semitones (at 1 kHz) and ERB">st / ERB</button>
+                  <label for="s-pitch_shift_erb">Pitch Shift <span id="pitch-unit-label">(Semitones)</span></label>
+                  <button type="button" id="pitch-unit-toggle" class="unit-toggle-btn" aria-pressed="true" aria-label="Toggle pitch unit between Semitones and ERB" title="Switch Pitch Shift between true musical Semitones and inner-ear ERB Warp">Semitones</button>
                   <button type="button" class="lock-pin" data-lock-param="pitch_shift_erb" aria-pressed="true" aria-label="Lock Pitch Shift during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
                 </div>
-                <button type="button" class="s-val" id="v-pitch_shift_erb" aria-label="Edit Pitch Shift numeric value" title="Click to type exact value · Double-click slider or press R to reset">0.00 st (0.00 ERB)</button>
+                <button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st</span></button>
               </div>
-              <input type="range" id="s-pitch_shift_erb" min="-12" max="12" step="0.01" value="0" aria-describedby="help-pitch_shift_erb">
-              <p class="s-help" id="help-pitch_shift_erb">Shifts pitched tonal threads smoothly along the inner-ear ERB scale (1 ERB ≈ 2.26 semitones at 1 kHz; CLI: --pitch-erb).</p>
+              <input type="range" id="s-pitch_shift_erb" min="-24" max="24" step="0.5" value="0" aria-describedby="help-pitch_shift_erb">
+              <p class="s-help" id="help-pitch_shift_erb">Shifts pitched tones in true musical semitones (or toggle ERB Warp for inner-ear critical-band spacing; CLI: --pitch-semitones / --pitch-erb).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="dispersion_stretch" data-default="1">
               <div class="s-head">
@@ -418,7 +567,7 @@
                   <label for="s-dispersion_stretch">Bell / Glass Dispersion</label>
                   <button type="button" class="lock-pin" data-lock-param="dispersion_stretch" aria-pressed="false" aria-label="Lock Bell Dispersion during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-dispersion_stretch" aria-label="Edit Bell / Glass Dispersion numeric value" title="Click to type exact value · Double-click slider or press R to reset">1.00x</button>
+                <button type="button" class="s-val" id="v-dispersion_stretch" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Bell / Glass Dispersion: </span><span class="s-val-text">1.00x</span></button>
               </div>
               <input type="range" id="s-dispersion_stretch" min="0.25" max="3" step="0.01" value="1" aria-describedby="help-dispersion_stretch">
               <p class="s-help" id="help-dispersion_stretch">Stretches or compresses upper partial spacing around the lowest tracked note into bell or glass overtones (CLI: --dispersion).</p>
@@ -429,7 +578,7 @@
                   <label for="s-time_stretch">Time Stretch</label>
                   <button type="button" class="lock-pin" data-lock-param="time_stretch" aria-pressed="true" aria-label="Lock Time Stretch during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
                 </div>
-                <button type="button" class="s-val" id="v-time_stretch" aria-label="Edit Time Stretch numeric value" title="Click to type exact value · Double-click slider or press R to reset">1.00x</button>
+                <button type="button" class="s-val" id="v-time_stretch" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Time Stretch: </span><span class="s-val-text">1.00x</span></button>
               </div>
               <input type="range" id="s-time_stretch" min="0.25" max="8" step="0.01" value="1" aria-describedby="help-time_stretch">
               <p class="s-help" id="help-time_stretch">Repositions drum hits cleanly without smearing while stretching sustained Body and Dust air (CLI: --time-stretch).</p>
@@ -440,7 +589,7 @@
                   <label for="s-tone_body_tilt">Tone Brightness Tilt</label>
                   <button type="button" class="lock-pin" data-lock-param="tone_body_tilt" aria-pressed="false" aria-label="Lock Tone Brightness Tilt during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-tone_body_tilt" aria-label="Edit Tone Brightness Tilt numeric value" title="Click to type exact value · Double-click slider or press R to reset">0.00 Flat</button>
+                <button type="button" class="s-val" id="v-tone_body_tilt" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Tone Brightness Tilt: </span><span class="s-val-text">0.00 Flat</span></button>
               </div>
               <input type="range" id="s-tone_body_tilt" min="-1" max="1" step="0.01" value="0" aria-describedby="help-tone_body_tilt">
               <p class="s-help" id="help-tone_body_tilt">Tilts tonal Body brightness around 1 kHz (negative = dark/warm, positive = airy/bright) while honoring Sub-Bass Lock (CLI: --tone-tilt).</p>
@@ -448,10 +597,10 @@
             <div class="slider-row" data-group="macros" data-param="micro_drift_scale" data-default="1">
               <div class="s-head">
                 <div class="s-label-wrap">
-                  <label for="s-micro_drift_scale">Drift Volatility (Vibrato)</label>
-                  <button type="button" class="lock-pin" data-lock-param="micro_drift_scale" aria-pressed="false" aria-label="Lock Drift Volatility during Mutate" title="Click to lock during Mutate">Lock</button>
+                  <label for="s-micro_drift_scale">Vibrato / Pitch Drift</label>
+                  <button type="button" class="lock-pin" data-lock-param="micro_drift_scale" aria-pressed="false" aria-label="Lock Vibrato / Pitch Drift during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-micro_drift_scale" aria-label="Edit Drift Volatility numeric value" title="Click to type exact value · Double-click slider or press R to reset">100%</button>
+                <button type="button" class="s-val" id="v-micro_drift_scale" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Vibrato / Pitch Drift: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-micro_drift_scale" min="0" max="3" step="0.01" value="1" aria-describedby="help-micro_drift_scale">
               <p class="s-help" id="help-micro_drift_scale">Scales natural pitch and amplitude wobble (0% locks tones razor-still; &gt;100% increases shimmer; CLI: --micro-drift).</p>
@@ -462,7 +611,7 @@
                   <label for="s-hit_punch">Hits Punch (Transients)</label>
                   <button type="button" class="lock-pin" data-lock-param="hit_punch" aria-pressed="false" aria-label="Lock Hits Punch during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-hit_punch" aria-label="Edit Hits Punch numeric value" title="Click to type exact value · Double-click slider or press R to reset">100%</button>
+                <button type="button" class="s-val" id="v-hit_punch" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits Punch: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-hit_punch" min="0" max="3" step="0.01" value="1" aria-describedby="help-hit_punch">
               <p class="s-help" id="help-hit_punch">Scales isolated percussive drum attacks independently of sustained Body tones (CLI: --punch).</p>
@@ -473,10 +622,10 @@
                   <label for="s-tonal_mix">Body Mix (Tones)</label>
                   <button type="button" class="lock-pin" data-lock-param="tonal_mix" aria-pressed="false" aria-label="Lock Body Mix during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-tonal_mix" aria-label="Edit Body Mix numeric value" title="Click to type exact value · Double-click slider or press R to reset">100%</button>
+                <button type="button" class="s-val" id="v-tonal_mix" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Body Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-tonal_mix" min="0" max="2" step="0.01" value="1" aria-describedby="help-tonal_mix">
-              <p class="s-help" id="help-tonal_mix">Sets volume of coherent pitched Body harmonics (0% leaves only Hits and Dust; CLI: --tonal-mix).</p>
+              <p class="s-help" id="help-tonal_mix">Sets volume of pitched Body harmonics (0% leaves only Hits and Dust; CLI: --tonal-mix).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="dust_mix" data-default="1">
               <div class="s-head">
@@ -484,7 +633,7 @@
                   <label for="s-dust_mix">Dust Mix (Air &amp; Vinyl Texture)</label>
                   <button type="button" class="lock-pin" data-lock-param="dust_mix" aria-pressed="false" aria-label="Lock Dust Mix during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-dust_mix" aria-label="Edit Dust Mix numeric value" title="Click to type exact value · Double-click slider or press R to reset">100%</button>
+                <button type="button" class="s-val" id="v-dust_mix" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Dust Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-dust_mix" min="0" max="2.5" step="0.01" value="1" aria-describedby="help-dust_mix">
               <p class="s-help" id="help-dust_mix">Controls room air, breath, vinyl crackle, and unpitched texture bed (CLI: --dust-mix).</p>
@@ -492,27 +641,110 @@
           </div>
         </section>
 
-        <!-- Stage 4: Saturation, Squeeze & Glitch (Nonlinear Chamber) -->
-        <section class="panel chamber-panel" id="chamber-nonlinear" aria-labelledby="h-phase2">
+        <!-- Stage 3: Bass & Chord Polish (Psychoacoustics) -->
+        <section class="panel chamber-panel" id="chamber-psycho" aria-labelledby="h-phase3">
           <div class="panel-head">
             <div>
-              <h2 id="h-phase2">Stage 4 · Saturation, Squeeze &amp; Glitch</h2>
-              <p class="chamber-sub">Per-layer band compression, tape/tube saturation, digital stepping, and hit-driven ducking.</p>
+              <h2 id="h-phase3">Stage 3 · Bass &amp; Chord Polish <span class="dsp-sub">(Psychoacoustics)</span></h2>
+              <p class="chamber-sub">Cross-stage sub-bass protection, smooth vs. gritty chord tension, and small-speaker bass harmonics.</p>
             </div>
             <div class="chamber-actions">
-              <button type="button" id="mutate-nonlinear-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="nonlinear" aria-label="Mutate Stage 4 Saturation, Squeeze and Glitch" title="Randomize unlocked Stage 4 sliders by ±10%">Mutate</button>
-              <button type="button" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="nonlinear" aria-pressed="false" aria-label="Bypass Stage 4 Saturation, Squeeze and Glitch" title="Bypass all Stage 4 nonlinear effects">Bypass</button>
-              <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="nonlinear" aria-label="Reset Stage 4 Saturation, Squeeze and Glitch" title="Reset all Stage 4 sliders to defaults">Reset</button>
+              <button type="button" id="mutate-psycho-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="psycho" aria-label="Mutate Stage 3 Bass and Chord Polish" title="Randomize unlocked Stage 3 sliders">Mutate</button>
+              <button type="button" id="bypass-psycho-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="psycho" aria-pressed="false" aria-label="Bypass Stage 3 Bass and Chord Polish" title="Bypasses Chord Polish and Small-Speaker Bass while keeping Cross-Stage Sub-Bass Lock active">Bypass</button>
+              <button type="button" id="reset-psycho-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="psycho" aria-label="Reset Stage 3 Bass and Chord Polish" title="Reset all Stage 3 sliders to defaults">Reset</button>
             </div>
           </div>
           <div class="sliders-list">
+            <div class="sub-lock-zone" id="sub-lock-zone">
+              <div class="sub-lock-banner">
+                <span class="cross-stage-badge">Cross-Stage Sub-Bass Shield (Stages 2–4)</span>
+                <span class="bypass-exempt-badge" id="sub-bypass-exempt-badge" hidden>ACTIVE (BYPASS-EXEMPT)</span>
+              </div>
+              <div class="slider-row" data-group="psycho" data-param="sub_lock_unified" data-default="0" data-locked="true">
+                <div class="s-head">
+                  <div class="s-label-wrap">
+                    <label for="s-sub_lock_unified">Sub-Bass Lock</label>
+                    <button type="button" class="lock-pin" data-lock-param="sub_lock_unified" aria-pressed="true" aria-label="Lock Sub-Bass Lock during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
+                  </div>
+                  <button type="button" class="s-val" id="v-sub_lock_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Sub-Bass Lock: </span><span class="s-val-text">0%</span></button>
+                </div>
+                <input type="range" id="s-sub_lock_unified" min="0" max="1" step="0.01" value="0" aria-describedby="help-sub_lock_unified">
+                <p class="s-help" id="help-sub_lock_unified">Protects deep bass below Sub Cutoff across all stages: freezes pitch, tilt, squeeze, and glitch, trims wobble, and clears nearby clashing tones (CLI: --sub-clean).</p>
+              </div>
+              <div class="slider-row" data-group="psycho" data-param="sub_clean_cutoff_hz" data-default="100" data-locked="true">
+                <div class="s-head">
+                  <div class="s-label-wrap">
+                    <label for="s-sub_clean_cutoff_hz">Sub Cutoff (Hz)</label>
+                    <button type="button" class="lock-pin" data-lock-param="sub_clean_cutoff_hz" aria-pressed="true" aria-label="Lock Sub Cutoff during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
+                  </div>
+                  <button type="button" class="s-val" id="v-sub_clean_cutoff_hz" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Sub Cutoff: </span><span class="s-val-text">100 Hz</span></button>
+                </div>
+                <input type="range" id="s-sub_clean_cutoff_hz" min="40" max="160" step="1" value="100" aria-describedby="help-sub_clean_cutoff_hz">
+                <p class="s-help" id="help-sub_clean_cutoff_hz">Upper frequency boundary of the green Sub-Lock protection zone (CLI: --sub-clean-cutoff).</p>
+              </div>
+              <label class="ceiling-check" title="Folds stereo frequencies below Sub Cutoff into phase-aligned mono for tight club/PA bass (CLI: --sub-mono)">
+                <input type="checkbox" id="sub-mono-fold">
+                <span>Sub Mono-Fold (&lt; Cutoff Hz Stereo Alignment)</span>
+              </label>
+            </div>
+
+            <div class="slider-row" data-group="psycho" data-param="clash_unified" data-default="0">
+              <div class="s-head">
+                <div class="s-label-wrap">
+                  <label for="s-clash_unified">Chord Smooth ↔ Grit</label>
+                  <button type="button" class="lock-pin" data-lock-param="clash_unified" aria-pressed="false" aria-label="Lock Chord Smooth to Grit during Mutate" title="Click to lock during Mutate">Lock</button>
+                </div>
+                <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Grit: </span><span class="s-val-text">0.00 Neutral</span></button>
+              </div>
+              <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
+              <p class="s-help" id="help-clash_unified">Negative smooths beating notes into cleaner chords; positive nudges upper notes closer for gritty tension (CLI: --dissonance).</p>
+            </div>
+            <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
+              <div class="s-head">
+                <div class="s-label-wrap">
+                  <label for="s-roughness_boost">Critical-Band Buzz / Grit</label>
+                  <button type="button" class="lock-pin" data-lock-param="roughness_boost" aria-pressed="false" aria-label="Lock Critical-Band Buzz during Mutate" title="Click to lock during Mutate">Lock</button>
+                </div>
+                <button type="button" class="s-val" id="v-roughness_boost" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Critical-Band Buzz: </span><span class="s-val-text">0.00x Rough</span></button>
+              </div>
+              <input type="range" id="s-roughness_boost" min="0" max="2" step="0.01" value="0" aria-describedby="help-roughness_boost">
+              <p class="s-help" id="help-roughness_boost">Adds rapid 25–65 Hz amplitude flutter onto upper tones and air dust above Sub Cutoff (CLI: --roughness).</p>
+            </div>
+            <div class="slider-row" data-group="psycho" data-param="missing_fundamental" data-default="0">
+              <div class="s-head">
+                <div class="s-label-wrap">
+                  <label for="s-missing_fundamental">Small-Speaker Bass Harmonics</label>
+                  <button type="button" class="lock-pin" data-lock-param="missing_fundamental" aria-pressed="false" aria-label="Lock Small-Speaker Bass Harmonics during Mutate" title="Click to lock during Mutate">Lock</button>
+                </div>
+                <button type="button" class="s-val" id="v-missing_fundamental" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Small-Speaker Bass Harmonics: </span><span class="s-val-text">0%</span></button>
+              </div>
+              <input type="range" id="s-missing_fundamental" min="0" max="1" step="0.01" value="0" aria-describedby="help-missing_fundamental">
+              <p class="s-help" id="help-missing_fundamental">Synthesizes upper bass harmonics from deep 28–160 Hz bass so basslines remain audible on laptop and phone speakers (CLI: --missing-fund).</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Stage 4: Warmth, Squeeze & Glitch (Nonlinear Chamber) -->
+        <section class="panel chamber-panel" id="chamber-nonlinear" aria-labelledby="h-phase4">
+          <div class="panel-head">
+            <div>
+              <h2 id="h-phase4">Stage 4 · Warmth, Squeeze &amp; Glitch <span class="dsp-sub">(Nonlinear Chamber)</span></h2>
+              <p class="chamber-sub">Per-layer band compression, tape/tube saturation, digital stepping, and hit-driven pocket ducking.</p>
+            </div>
+            <div class="chamber-actions">
+              <button type="button" id="mutate-nonlinear-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="nonlinear" aria-label="Mutate Stage 4 Warmth, Squeeze and Glitch" title="Randomize unlocked Stage 4 sliders">Mutate</button>
+              <button type="button" id="bypass-nonlinear-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="nonlinear" aria-pressed="false" aria-label="Bypass Stage 4 Warmth, Squeeze and Glitch" title="Bypass all Stage 4 nonlinear effects">Bypass</button>
+              <button type="button" id="reset-nonlinear-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="nonlinear" aria-label="Reset Stage 4 Warmth, Squeeze and Glitch" title="Reset all Stage 4 sliders to defaults">Reset</button>
+            </div>
+          </div>
+          <div class="sliders-list sliders-list-2col">
             <div class="slider-row" data-group="nonlinear" data-param="squeeze_amount" data-default="0">
               <div class="s-head">
                 <div class="s-label-wrap">
                   <label for="s-squeeze_amount">Per-Band Squeeze</label>
                   <button type="button" class="lock-pin" data-lock-param="squeeze_amount" aria-pressed="false" aria-label="Lock Per-Band Squeeze during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-squeeze_amount" aria-label="Edit Per-Band Squeeze numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
+                <button type="button" class="s-val" id="v-squeeze_amount" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Per-Band Squeeze: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-squeeze_amount" min="0" max="1" step="0.01" value="0" aria-describedby="help-squeeze_amount">
               <p class="s-help" id="help-squeeze_amount">Stereo-linked dynamic leveling per ERB band with automatic 1.0x–2.5x makeup gain for thick acoustic glue (CLI: --squeeze).</p>
@@ -523,7 +755,7 @@
                   <label for="s-squeeze_ratio">Squeeze Ratio</label>
                   <button type="button" class="lock-pin" data-lock-param="squeeze_ratio" aria-pressed="false" aria-label="Lock Squeeze Ratio during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-squeeze_ratio" aria-label="Edit Squeeze Ratio numeric value" title="Click to type exact value · Double-click slider or press R to reset">1.0:1</button>
+                <button type="button" class="s-val" id="v-squeeze_ratio" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Squeeze Ratio: </span><span class="s-val-text">1.0:1</span></button>
               </div>
               <input type="range" id="s-squeeze_ratio" min="1" max="16" step="0.1" value="1" aria-describedby="help-squeeze_ratio">
               <p class="s-help" id="help-squeeze_ratio">Compression slope inside each ERB band when Per-Band Squeeze is above 0% (CLI: --squeeze-ratio).</p>
@@ -534,10 +766,10 @@
                   <label for="s-warmth_drive">Harmonic Warmth Drive</label>
                   <button type="button" class="lock-pin" data-lock-param="warmth_drive" aria-pressed="false" aria-label="Lock Harmonic Warmth Drive during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-warmth_drive" aria-label="Edit Harmonic Warmth Drive numeric value" title="Click to type exact value · Double-click slider or press R to reset">0.00x Drive</button>
+                <button type="button" class="s-val" id="v-warmth_drive" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Harmonic Warmth Drive: </span><span class="s-val-text">0.00x Drive</span></button>
               </div>
               <input type="range" id="s-warmth_drive" min="0" max="4" step="0.01" value="0" aria-describedby="help-warmth_drive">
-              <p class="s-help" id="help-warmth_drive">Smooth unity-loudness saturation applied per layer before mixing so chords stay clear instead of muddy (CLI: --warmth).</p>
+              <p class="s-help" id="help-warmth_drive">Smooth loudness-matched saturation applied per layer before mixing so chords stay clear instead of muddy (CLI: --warmth).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="warmth_asymmetry" data-default="0">
               <div class="s-head">
@@ -545,7 +777,7 @@
                   <label for="s-warmth_asymmetry">Warmth Bias (Tape Odd ↔ Tube Even)</label>
                   <button type="button" class="lock-pin" data-lock-param="warmth_asymmetry" aria-pressed="false" aria-label="Lock Warmth Bias during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-warmth_asymmetry" aria-label="Edit Warmth Bias numeric value" title="Click to type exact value · Double-click slider or press R to reset">0.00 Balanced</button>
+                <button type="button" class="s-val" id="v-warmth_asymmetry" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Warmth Bias: </span><span class="s-val-text">0.00 Balanced</span></button>
               </div>
               <input type="range" id="s-warmth_asymmetry" min="-1" max="1" step="0.01" value="0" aria-describedby="help-warmth_asymmetry">
               <p class="s-help" id="help-warmth_asymmetry">-1.0 emphasizes odd tape saturation; +1.0 emphasizes even-order triode tube warmth (CLI: --asymmetry).</p>
@@ -556,10 +788,10 @@
                   <label for="s-fracture_steps">Lo-Fi Glitch / Pitch &amp; Level Steps</label>
                   <button type="button" class="lock-pin" data-lock-param="fracture_steps" aria-pressed="false" aria-label="Lock Lo-Fi Glitch Steps during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-fracture_steps" aria-label="Edit Lo-Fi Glitch Steps numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
+                <button type="button" class="s-val" id="v-fracture_steps" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Lo-Fi Glitch Steps: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-fracture_steps" min="0" max="1" step="0.01" value="0" aria-describedby="help-fracture_steps">
-              <p class="s-help" id="help-fracture_steps">Snaps partial pitches (0.15–1.35 ERB steps) and amplitudes onto a crisp digital grid while honoring Sub-Lock (CLI: --fracture).</p>
+              <p class="s-help" id="help-fracture_steps">Snaps partial pitches and volumes onto a crisp digital grid while honoring Sub-Lock (CLI: --fracture).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="transient_duck_tonal" data-default="0">
               <div class="s-head">
@@ -567,7 +799,7 @@
                   <label for="s-transient_duck_tonal">Hits → Body Ducking</label>
                   <button type="button" class="lock-pin" data-lock-param="transient_duck_tonal" aria-pressed="false" aria-label="Lock Hits to Body Ducking during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-transient_duck_tonal" aria-label="Edit Hits to Body Ducking numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
+                <button type="button" class="s-val" id="v-transient_duck_tonal" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits to Body Ducking: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-transient_duck_tonal" min="0" max="1" step="0.01" value="0" aria-describedby="help-transient_duck_tonal">
               <p class="s-help" id="help-transient_duck_tonal">Ducks sustained Body tones around drum strikes to carve clean kick/snare pocket (CLI: --duck).</p>
@@ -578,7 +810,7 @@
                   <label for="s-duck_dust">Hits → Dust Ducking</label>
                   <button type="button" class="lock-pin" data-lock-param="duck_dust" aria-pressed="false" aria-label="Lock Hits to Dust Ducking during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-duck_dust" aria-label="Edit Hits to Dust Ducking numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
+                <button type="button" class="s-val" id="v-duck_dust" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits to Dust Ducking: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-duck_dust" min="0" max="1" step="0.01" value="0" aria-describedby="help-duck_dust">
               <p class="s-help" id="help-duck_dust">Tightens drum pocket by ducking air and vinyl dust around transient peaks (CLI: --duck-dust).</p>
@@ -589,7 +821,7 @@
                   <label for="s-duck_release_ms">Duck Release (ms)</label>
                   <button type="button" class="lock-pin" data-lock-param="duck_release_ms" aria-pressed="false" aria-label="Lock Duck Release during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-duck_release_ms" aria-label="Edit Duck Release numeric value" title="Click to type exact value · Double-click slider or press R to reset">120 ms</button>
+                <button type="button" class="s-val" id="v-duck_release_ms" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Duck Release: </span><span class="s-val-text">120 ms</span></button>
               </div>
               <input type="range" id="s-duck_release_ms" min="20" max="500" step="1" value="120" aria-describedby="help-duck_release_ms">
               <p class="s-help" id="help-duck_release_ms">Release recovery time constant (20–500 ms) for Hits → Body and Hits → Dust ducking (CLI: --duck-release-ms).</p>
@@ -600,7 +832,7 @@
                   <label for="s-tonal_excite_dust">Body → Dust Shimmer</label>
                   <button type="button" class="lock-pin" data-lock-param="tonal_excite_dust" aria-pressed="false" aria-label="Lock Body to Dust Shimmer during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-tonal_excite_dust" aria-label="Edit Body to Dust Shimmer numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
+                <button type="button" class="s-val" id="v-tonal_excite_dust" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Body to Dust Shimmer: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-tonal_excite_dust" min="0" max="1" step="0.01" value="0" aria-describedby="help-tonal_excite_dust">
               <p class="s-help" id="help-tonal_excite_dust">Excites air/dust energy across ERB bands with active tonal partials (stays silent when Dust Mix = 0%; CLI: --shimmer).</p>
@@ -611,7 +843,7 @@
                   <label for="s-tonal_nonlinear">Body FX Mix</label>
                   <button type="button" class="lock-pin" data-lock-param="tonal_nonlinear" aria-pressed="false" aria-label="Lock Body FX Mix during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-tonal_nonlinear" aria-label="Edit Body FX Mix numeric value" title="Click to type exact value · Double-click slider or press R to reset">100%</button>
+                <button type="button" class="s-val" id="v-tonal_nonlinear" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Body FX Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-tonal_nonlinear" min="0" max="1" step="0.01" value="1" aria-describedby="help-tonal_nonlinear">
               <p class="s-help" id="help-tonal_nonlinear">Scales Stage 4 squeeze, glitch stepping, and warmth applied to pitched Body tones (CLI: --tonal-nl).</p>
@@ -622,7 +854,7 @@
                   <label for="s-transient_nonlinear">Hits FX Mix</label>
                   <button type="button" class="lock-pin" data-lock-param="transient_nonlinear" aria-pressed="false" aria-label="Lock Hits FX Mix during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-transient_nonlinear" aria-label="Edit Hits FX Mix numeric value" title="Click to type exact value · Double-click slider or press R to reset">100%</button>
+                <button type="button" class="s-val" id="v-transient_nonlinear" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits FX Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-transient_nonlinear" min="0" max="1" step="0.01" value="1" aria-describedby="help-transient_nonlinear">
               <p class="s-help" id="help-transient_nonlinear">Set to 0% to keep raw transient drum attacks completely untouched while saturating Body and Dust (CLI: --transient-nl).</p>
@@ -633,237 +865,149 @@
                   <label for="s-dust_nonlinear">Dust FX Mix</label>
                   <button type="button" class="lock-pin" data-lock-param="dust_nonlinear" aria-pressed="false" aria-label="Lock Dust FX Mix during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-dust_nonlinear" aria-label="Edit Dust FX Mix numeric value" title="Click to type exact value · Double-click slider or press R to reset">100%</button>
+                <button type="button" class="s-val" id="v-dust_nonlinear" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Dust FX Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-dust_nonlinear" min="0" max="1" step="0.01" value="1" aria-describedby="help-dust_nonlinear">
               <p class="s-help" id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed (CLI: --dust-nl).</p>
             </div>
-            <label class="ceiling-check" title="Skips dynamic squeeze compression on Hits while still allowing harmonic warmth when Hits FX Mix > 0% (CLI: --preserve-transient-crest)">
+            <label class="ceiling-check ceiling-check-full" title="Skips dynamic squeeze compression on Hits while still allowing harmonic warmth when Hits FX Mix > 0% (CLI: --bypass-hits-squeeze)">
               <input type="checkbox" id="preserve-transient-crest">
-              <span>Preserve Hit Crest (Skip Squeeze on Hits, Keep Warmth)</span>
+              <span>Keep Drum Snap (Skip Squeeze on Hits, Keep Warmth)</span>
             </label>
           </div>
         </section>
 
-        <!-- Stage 3 (Bass & Chord Polish), Stage 1 (Chimera Graft), & Stage 5 (Output Trim) -->
-        <div class="right-stack">
-          <section class="panel chamber-panel" id="chamber-psycho" aria-labelledby="h-phase3">
-            <div class="panel-head">
-              <div>
-                <h2 id="h-phase3">Stage 3 · Bass &amp; Chord Polish</h2>
-                <p class="chamber-sub">Cross-stage sub-bass protection, critical-band blend vs. clash, and small-speaker bass harmonics.</p>
-              </div>
-              <div class="chamber-actions">
-                <button type="button" id="mutate-psycho-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="psycho" aria-label="Mutate Stage 3 Bass and Chord Polish" title="Randomize unlocked Stage 3 sliders by ±10%">Mutate</button>
-                <button type="button" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="psycho" aria-pressed="false" aria-label="Bypass Stage 3 Bass and Chord Polish" title="Bypasses Roughness/Clash and Missing Fundamental while keeping Cross-Stage Sub-Bass Lock active">Bypass</button>
-                <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="psycho" aria-label="Reset Stage 3 Bass and Chord Polish" title="Reset all Stage 3 sliders to defaults">Reset</button>
-              </div>
+        <!-- Stage 5: Output Trim & Ceiling -->
+        <section class="panel chamber-panel" id="chamber-output" aria-labelledby="h-phase5">
+          <div class="panel-head">
+            <div>
+              <h2 id="h-phase5">Stage 5 · Output Trim &amp; Ceiling <span class="dsp-sub">(Master Stage)</span></h2>
+              <p class="chamber-sub">Pre-ceiling master gain trim and 32-bit float headroom control.</p>
             </div>
-            <div class="sliders-list">
-              <div class="slider-row" data-group="psycho" data-param="sub_lock_unified" data-default="0" data-locked="true">
-                <div class="s-head">
-                  <div class="s-label-wrap">
-                    <label for="s-sub_lock_unified">Sub-Bass Lock <span class="cross-stage-badge">(All Stages)</span></label>
-                    <button type="button" class="lock-pin" data-lock-param="sub_lock_unified" aria-pressed="true" aria-label="Lock Sub-Bass Lock during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
-                  </div>
-                  <button type="button" class="s-val" id="v-sub_lock_unified" aria-label="Edit Sub-Bass Lock numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
-                </div>
-                <input type="range" id="s-sub_lock_unified" min="0" max="1" step="0.01" value="0" aria-describedby="help-sub_lock_unified">
-                <p class="s-help" id="help-sub_lock_unified">Cross-stage protection below Sub Cutoff: locks pitch, dispersion, tilt, fracture, and clash, reduces micro-drift, and tames beaters within 0.35 ERB (CLI: --sub-clean).</p>
-              </div>
-              <div class="slider-row" data-group="psycho" data-param="sub_clean_cutoff_hz" data-default="100" data-locked="true">
-                <div class="s-head">
-                  <div class="s-label-wrap">
-                    <label for="s-sub_clean_cutoff_hz">Sub Cutoff (Hz)</label>
-                    <button type="button" class="lock-pin" data-lock-param="sub_clean_cutoff_hz" aria-pressed="true" aria-label="Lock Sub Cutoff during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
-                  </div>
-                  <button type="button" class="s-val" id="v-sub_clean_cutoff_hz" aria-label="Edit Sub Cutoff numeric value" title="Click to type exact value · Double-click slider or press R to reset">100 Hz</button>
-                </div>
-                <input type="range" id="s-sub_clean_cutoff_hz" min="40" max="160" step="1" value="100" aria-describedby="help-sub_clean_cutoff_hz">
-                <p class="s-help" id="help-sub_clean_cutoff_hz">Upper frequency boundary of the green Sub-Lock protection zone (CLI: --sub-clean-cutoff).</p>
-              </div>
-              <label class="ceiling-check" title="Folds stereo frequencies below Sub Cutoff into phase-aligned mono for tight club/PA bass (CLI: --sub-mono)">
-                <input type="checkbox" id="sub-mono-fold">
-                <span>Sub Mono-Fold (&lt; Cutoff Hz Stereo Alignment)</span>
-              </label>
-              <div class="slider-row" data-group="psycho" data-param="clash_unified" data-default="0">
-                <div class="s-head">
-                  <div class="s-label-wrap">
-                    <label for="s-clash_unified">Roughness Smooth ↔ Clash</label>
-                    <button type="button" class="lock-pin" data-lock-param="clash_unified" aria-pressed="false" aria-label="Lock Roughness Smooth to Clash during Mutate" title="Click to lock during Mutate">Lock</button>
-                  </div>
-                  <button type="button" class="s-val" id="v-clash_unified" aria-label="Edit Roughness Smooth to Clash numeric value" title="Click to type exact value · Double-click slider or press R to reset">0.00 Neutral</button>
-                </div>
-                <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-                <p class="s-help" id="help-clash_unified">Negative smooths beating partials away from the 0.25 ERB roughness peak; positive nudges upper partials into gritty rub (CLI: --dissonance).</p>
-              </div>
-              <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
-                <div class="s-head">
-                  <div class="s-label-wrap">
-                    <label for="s-roughness_boost">Critical-Band Buzz / Grit</label>
-                    <button type="button" class="lock-pin" data-lock-param="roughness_boost" aria-pressed="false" aria-label="Lock Critical-Band Buzz during Mutate" title="Click to lock during Mutate">Lock</button>
-                  </div>
-                  <button type="button" class="s-val" id="v-roughness_boost" aria-label="Edit Critical-Band Buzz numeric value" title="Click to type exact value · Double-click slider or press R to reset">0.00x Rough</button>
-                </div>
-                <input type="range" id="s-roughness_boost" min="0" max="2" step="0.01" value="0" aria-describedby="help-roughness_boost">
-                <p class="s-help" id="help-roughness_boost">Adds 25–65 Hz critical-band amplitude flutter onto upper partials and dust above Sub Cutoff (CLI: --roughness).</p>
-              </div>
-              <div class="slider-row" data-group="psycho" data-param="missing_fundamental" data-default="0">
-                <div class="s-head">
-                  <div class="s-label-wrap">
-                    <label for="s-missing_fundamental">Small-Speaker Bass Harmonics</label>
-                    <button type="button" class="lock-pin" data-lock-param="missing_fundamental" aria-pressed="false" aria-label="Lock Small-Speaker Bass Harmonics during Mutate" title="Click to lock during Mutate">Lock</button>
-                  </div>
-                  <button type="button" class="s-val" id="v-missing_fundamental" aria-label="Edit Small-Speaker Bass Harmonics numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
-                </div>
-                <input type="range" id="s-missing_fundamental" min="0" max="1" step="0.01" value="0" aria-describedby="help-missing_fundamental">
-                <p class="s-help" id="help-missing_fundamental">Synthesizes 2f0–4f0 upper overtones from 28–160 Hz bass so sub notes stay audible on laptop and phone speakers (CLI: --missing-fund).</p>
-              </div>
+            <div class="chamber-actions">
+              <button type="button" id="bypass-output-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="output" aria-pressed="false" aria-label="Bypass Stage 5 Output Trim and Ceiling" title="Bypass Stage 5 gain trim and ceiling override (unity 0.0 dB with soft-ceiling)">Bypass</button>
+              <button type="button" id="reset-output-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="output" aria-label="Reset Stage 5 Output Trim and Ceiling" title="Reset Stage 5 output gain and ceiling bypass">Reset</button>
             </div>
-          </section>
-
-          <section class="panel chamber-panel chimera-panel" id="chimera-panel" aria-labelledby="h-phase4">
-            <div class="panel-head">
-              <div>
-                <h2 id="h-phase4">Stage 1 · Chimera Graft (Layer Blend)</h2>
-                <p class="chamber-sub">Cross-sound fusion: Host sets output length, sample rate, and channel count; Donor lends tone, drift, hits, or texture.</p>
+          </div>
+          <div class="sliders-list">
+            <div class="slider-row" data-group="output" data-param="output_gain_db" data-default="0">
+              <div class="s-head">
+                <label for="s-output_gain_db">Master Output Gain (dB)</label>
+                <button type="button" class="s-val" id="v-output_gain_db" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Master Output Gain: </span><span class="s-val-text">0.0 dB</span></button>
               </div>
-              <div class="chamber-actions">
-                <span class="phase-pill" id="chimera-state-pill">Standby (Single Mode)</span>
-                <button type="button" id="enable-chimera-panel-btn" class="btn btn-accent btn-compact">Enable Layer Blend (Chimera)</button>
-                <button type="button" id="chimera-swap-btn" class="btn btn-ghost btn-compact" disabled title="Swap Host (A) and Donor (B)">Swap A ↔ B</button>
-                <button type="button" id="mutate-chimera-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="chimera" aria-label="Mutate Stage 1 Chimera Graft" title="Randomize unlocked Stage 1 Chimera sliders by ±10%">Mutate</button>
-                <button type="button" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="chimera" aria-pressed="false" aria-label="Bypass Stage 1 Chimera Graft" title="Bypass Chimera grafting while keeping Donor loaded">Bypass</button>
-                <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="chimera" aria-label="Reset Stage 1 Chimera Graft" title="Reset all Stage 1 Chimera sliders to defaults">Reset</button>
-              </div>
+              <input type="range" id="s-output_gain_db" min="-24" max="12" step="0.1" value="0" aria-describedby="help-output_gain_db">
+              <p class="s-help" id="help-output_gain_db">Clean output trim before the 0.9999 transparent soft-ceiling (CLI: --output-gain-db).</p>
             </div>
-
-            <div class="chimera-controls-body" id="chimera-controls-body">
-              <div class="align-row">
-                <label for="chimera-alignment">Donor Alignment</label>
-                <select id="chimera-alignment" title="Loop repeats shorter Donor; Stretch matches Donor duration; Trim cuts or zero-pads Donor to Host length">
-                  <option value="loop">Loop Donor to Host</option>
-                  <option value="stretch">Stretch Donor to Host</option>
-                  <option value="trim">Trim / Zero-Pad to Host</option>
-                </select>
-              </div>
-
-              <div class="sliders-list">
-                <div class="slider-row" data-group="chimera" data-param="body_from_donor" data-default="0">
-                  <div class="s-head">
-                    <div class="s-label-wrap">
-                      <label for="s-body_from_donor">Match Donor Tone Shape</label>
-                      <button type="button" class="lock-pin" data-lock-param="body_from_donor" aria-pressed="false" aria-label="Lock Match Donor Tone Shape during Mutate" title="Click to lock during Mutate">Lock</button>
-                    </div>
-                    <button type="button" class="s-val" id="v-body_from_donor" aria-label="Edit Match Donor Tone Shape numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
-                  </div>
-                  <input type="range" id="s-body_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-body_from_donor">
-                  <p class="s-help" id="help-body_from_donor">Re-weights existing Host partials per ERB band to match Donor spectral contour (requires active Host tones; CLI: --body).</p>
-                </div>
-                <div class="slider-row" data-group="chimera" data-param="drift_from_donor" data-default="0">
-                  <div class="s-head">
-                    <div class="s-label-wrap">
-                      <label for="s-drift_from_donor">Micro-Drift from Donor</label>
-                      <button type="button" class="lock-pin" data-lock-param="drift_from_donor" aria-pressed="false" aria-label="Lock Micro-Drift from Donor during Mutate" title="Click to lock during Mutate">Lock</button>
-                    </div>
-                    <button type="button" class="s-val" id="v-drift_from_donor" aria-label="Edit Micro-Drift from Donor numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
-                  </div>
-                  <input type="range" id="s-drift_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-drift_from_donor">
-                  <p class="s-help" id="help-drift_from_donor">Transfers Donor vibrato and pitch/amp micro-fluctuations onto Host partials (CLI: --drift).</p>
-                </div>
-                <div class="slider-row" data-group="chimera" data-param="transients_from_donor" data-default="0">
-                  <div class="s-head">
-                    <div class="s-label-wrap">
-                      <label for="s-transients_from_donor">Hits (Transients) from Donor</label>
-                      <button type="button" class="lock-pin" data-lock-param="transients_from_donor" aria-pressed="false" aria-label="Lock Hits from Donor during Mutate" title="Click to lock during Mutate">Lock</button>
-                    </div>
-                    <button type="button" class="s-val" id="v-transients_from_donor" aria-label="Edit Hits from Donor numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
-                  </div>
-                  <input type="range" id="s-transients_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-transients_from_donor">
-                  <p class="s-help" id="help-transients_from_donor">Crossfades and blends isolated Donor percussive hits over Host hits (CLI: --transients).</p>
-                </div>
-                <div class="slider-row" data-group="chimera" data-param="dust_from_donor" data-default="0">
-                  <div class="s-head">
-                    <div class="s-label-wrap">
-                      <label for="s-dust_from_donor">Dust Grit from Donor</label>
-                      <button type="button" class="lock-pin" data-lock-param="dust_from_donor" aria-pressed="false" aria-label="Lock Dust Grit from Donor during Mutate" title="Click to lock during Mutate">Lock</button>
-                    </div>
-                    <button type="button" class="s-val" id="v-dust_from_donor" aria-label="Edit Dust Grit from Donor numeric value" title="Click to type exact value · Double-click slider or press R to reset">0%</button>
-                  </div>
-                  <input type="range" id="s-dust_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-dust_from_donor">
-                  <p class="s-help" id="help-dust_from_donor">Blends Donor air, foley grit, and vinyl texture bed into Host (CLI: --dust).</p>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section class="panel chamber-panel" id="chamber-output" aria-labelledby="h-phase5">
-            <div class="panel-head">
-              <div>
-                <h2 id="h-phase5">Stage 5 · Output Trim &amp; Ceiling</h2>
-                <p class="chamber-sub">Pre-ceiling master gain trim and 32-bit float headroom control.</p>
-              </div>
-              <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="output" aria-label="Reset Stage 5 Output Trim and Ceiling" title="Reset Stage 5 output gain and ceiling bypass">Reset</button>
-            </div>
-            <div class="sliders-list">
-              <div class="slider-row" data-group="output" data-param="output_gain_db" data-default="0">
-                <div class="s-head">
-                  <label for="s-output_gain_db">Master Output Gain (dB)</label>
-                  <button type="button" class="s-val" id="v-output_gain_db" aria-label="Edit Master Output Gain numeric value" title="Click to type exact value · Double-click slider or press R to reset">0.0 dB</button>
-                </div>
-                <input type="range" id="s-output_gain_db" min="-24" max="12" step="0.1" value="0" aria-describedby="help-output_gain_db">
-                <p class="s-help" id="help-output_gain_db">Clean output trim before the 0.9999 transparent soft-ceiling (CLI: --output-gain-db).</p>
-              </div>
-              <label class="ceiling-check" title="Bypasses 0.9999 soft-ceiling limiter; WebAudio auditions at attenuated safe DAC level while 32-bit Float export retains >0 dBFS peaks (CLI: --bypass-ceiling)">
-                <input type="checkbox" id="bypass-ceiling">
-                <span>Bypass Soft-Ceiling Limiter (32-bit Float Headroom)</span>
-              </label>
-            </div>
-          </section>
-        </div>
+            <label class="ceiling-check" title="Bypasses 0.9999 soft-ceiling limiter; WebAudio auditions at attenuated safe DAC level while 32-bit Float export retains >0 dBFS headroom (CLI: --bypass-ceiling)">
+              <input type="checkbox" id="bypass-ceiling">
+              <span>Bypass Soft-Ceiling Limiter (32-bit Float Headroom)</span>
+            </label>
+          </div>
+        </section>
       </div>
     </main>
 
     <footer class="shortcut-footer" aria-label="Keyboard Shortcuts Summary">
       <span><kbd>Space</kbd> Play/Pause</span>
-      <span><kbd>A</kbd>/<kbd>B</kbd> Dry/Wet</span>
+      <span><kbd>A</kbd>/<kbd>B</kbd>/<kbd>N</kbd> Dry/Wet/Null</span>
       <span><kbd>L</kbd> Loop</span>
       <span><kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> Solo</span>
       <span><kbd>Shift+1/2/3</kbd> Mute</span>
       <span><kbd>Shift+M</kbd> Mutate</span>
       <span><kbd>Shift+B</kbd> Bounce→Host</span>
+      <span><kbd>Shift+D</kbd> Bounce→Donor</span>
+      <span><kbd>Shift+U</kbd> Undo Bounce</span>
       <span><kbd>Shift+S</kbd> Swap A↔B</span>
-      <span><kbd>R</kbd> Reset Slider</span>
+      <span><kbd>R</kbd> / <kbd>Alt+Click</kbd> Reset Slider</span>
       <span><kbd>Shift+R</kbd> Reset All</span>
       <span><kbd>Cmd/Ctrl+Z</kbd> Undo</span>
-      <span><kbd>?</kbd> Help</span>
+      <span><kbd>?</kbd> Guide</span>
     </footer>
   </div>
 
-  <!-- Keyboard Shortcuts Modal -->
+  <!-- Keyboard Shortcuts & Concept Guide Modal -->
   <dialog id="shortcuts-modal" class="shortcuts-modal" aria-labelledby="shortcuts-title">
     <div class="modal-head">
-      <h2 id="shortcuts-title">Workbench Keyboard &amp; Mouse Shortcuts</h2>
-      <button type="button" id="close-shortcuts-btn" class="btn btn-ghost btn-compact" aria-label="Close shortcuts">Close</button>
+      <div class="modal-tabs" role="tablist" aria-label="Help Modal Sections">
+        <button type="button" id="tab-shortcuts-btn" class="seg-btn active" role="tab" aria-selected="true" aria-controls="panel-shortcuts-tab">Shortcuts</button>
+        <button type="button" id="tab-concepts-btn" class="seg-btn" role="tab" aria-selected="false" aria-controls="panel-concepts-tab">Concept Guide</button>
+      </div>
+      <h2 id="shortcuts-title" class="sr-only">Workbench Shortcuts and Concept Guide</h2>
+      <button type="button" id="close-shortcuts-btn" class="btn btn-ghost btn-compact" aria-label="Close modal">Close</button>
     </div>
-    <dl class="shortcuts-list">
-      <div><dt><kbd>Space</kbd></dt><dd>Play / Pause audition (when not focused on a button or checkbox)</dd></div>
-      <div><dt><kbd>A</kbd> / <kbd>B</kbd></dt><dd>Gaplessly switch Dry (Original) vs Wet (Sculpted) audition</dd></div>
-      <div><dt><kbd>L</kbd></dt><dd>Toggle playback loop</dd></div>
-      <div><dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Solo on Body / Hits / Dust layer</dd></div>
-      <div><dt><kbd>Shift+1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Mute on Body / Hits / Dust layer</dd></div>
-      <div><dt><kbd>Shift+M</kbd></dt><dd>Mutate unlocked sculpting sliders (±10%)</dd></div>
-      <div><dt><kbd>Shift+B</kbd></dt><dd>Bounce current sculpted mix into Slot A (Host)</dd></div>
-      <div><dt><kbd>Shift+S</kbd></dt><dd>Swap Slot A (Host) and Slot B (Donor) in memory</dd></div>
-      <div><dt><kbd>R</kbd> / Double-click track</dt><dd>Reset focused slider to default</dd></div>
-      <div><dt><kbd>Shift+R</kbd></dt><dd>Reset all sculpting sliders to identity</dd></div>
-      <div><dt><kbd>Cmd/Ctrl+Z</kbd> / <kbd>Shift+Z</kbd></dt><dd>Undo / Redo parameter edit</dd></div>
-      <div><dt><kbd>Shift+Click</kbd> Snap A/B</dt><dd>Overwrite existing Snapshot A or Snapshot B</dd></div>
-      <div><dt><kbd>Shift+Drag</kbd> / <kbd>Shift+Arrow</kbd></dt><dd>Fine 0.1× slider drag / coarse 10× keyboard step</dd></div>
-      <div><dt>Canvas <kbd>←</kbd> / <kbd>→</kbd></dt><dd>Inspect 48 ERB bands or waveform bins via keyboard</dd></div>
-      <div><dt>Click numeric readout</dt><dd>Type an exact numeric value inline (Enter confirms, Escape cancels)</dd></div>
-      <div><dt><kbd>?</kbd></dt><dd>Open or close this shortcuts dialog</dd></div>
-    </dl>
+
+    <div id="panel-shortcuts-tab" role="tabpanel" aria-labelledby="tab-shortcuts-btn">
+      <dl class="shortcuts-list">
+        <div><dt><kbd>Space</kbd></dt><dd>Play / Pause audition (loads demo automatically if empty)</dd></div>
+        <div><dt><kbd>A</kbd> / <kbd>B</kbd> / <kbd>N</kbd></dt><dd>Gaplessly switch Dry (Original), Wet (Sculpted), or Null (Wet − Dry)</dd></div>
+        <div><dt><kbd>L</kbd></dt><dd>Toggle playback loop</dd></div>
+        <div><dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Solo on Body / Hits / Dust layer</dd></div>
+        <div><dt><kbd>Shift+1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Mute on Body / Hits / Dust layer</dd></div>
+        <div><dt><kbd>Shift+M</kbd></dt><dd>Mutate unlocked sculpting sliders by selected intensity</dd></div>
+        <div><dt><kbd>Shift+B</kbd> / <kbd>Shift+D</kbd></dt><dd>Bounce current sculpted mix into Slot A (Host) or Slot B (Donor)</dd></div>
+        <div><dt><kbd>Shift+U</kbd></dt><dd>Undo last bounce on Host or Donor</dd></div>
+        <div><dt><kbd>Shift+S</kbd></dt><dd>Swap Slot A (Host) and Slot B (Donor) in memory</dd></div>
+        <div><dt><kbd>R</kbd> / <kbd>Alt+Click</kbd> / Double-click track</dt><dd>Reset focused or clicked slider to default</dd></div>
+        <div><dt><kbd>Shift+R</kbd></dt><dd>Reset all sculpting sliders to identity</dd></div>
+        <div><dt><kbd>Cmd/Ctrl+Z</kbd> / <kbd>Shift+Z</kbd></dt><dd>Undo / Redo parameter edit</dd></div>
+        <div><dt><kbd>Shift+Click</kbd> Snap A/B</dt><dd>Overwrite existing Snapshot A or Snapshot B</dd></div>
+        <div><dt><kbd>Shift+Drag</kbd> / <kbd>Shift+Arrow</kbd></dt><dd>Fine 0.1× sub-step slider drag / coarse 10× keyboard step</dd></div>
+        <div><dt>Canvas <kbd>←</kbd> / <kbd>→</kbd></dt><dd>Inspect 48 ERB bands or waveform bins via keyboard</dd></div>
+        <div><dt>Click numeric readout</dt><dd>Type an exact numeric value inline (Enter confirms, Escape cancels)</dd></div>
+        <div><dt><kbd>?</kbd></dt><dd>Open or close this guide</dd></div>
+      </dl>
+    </div>
+
+    <div id="panel-concepts-tab" role="tabpanel" aria-labelledby="tab-concepts-btn" hidden>
+      <div class="concept-guide">
+        <section>
+          <h3>1. The 3-Layer Splitter (Body · Hits · Dust)</h3>
+          <p>Every sound is separated deterministically (zero AI) into three physical layers: <strong>Body</strong> (pitched sustained harmonics), <strong>Hits</strong> (sharp percussive attacks that stay crisp under time stretch), and <strong>Dust</strong> (room air, breath, vinyl crackle, and unpitched texture).</p>
+        </section>
+        <section>
+          <h3>2. What is ERB?</h3>
+          <p><strong>ERB</strong> (Equivalent Rectangular Bandwidth) is human inner-ear pitch spacing — each unit is roughly one critical listening band along the cochlea. Unlike fixed Hz bins, ERB keeps bass resolution tight and chord spacing natural.</p>
+        </section>
+        <section>
+          <h3>3. Stage 1–5 Signal Flow</h3>
+          <p><strong>Stage 1 (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2</strong> adjusts pitch, time, and brightness. <strong>Stage 3</strong> locks deep sub-bass solid and smooths or sharpens chord tension. <strong>Stage 4</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5</strong> sets output trim and 32-bit float headroom.</p>
+        </section>
+        <section>
+          <h3>4. Sub-Bass Lock &amp; 32-bit Float Headroom</h3>
+          <p><strong>Sub-Bass Lock</strong> protects frequencies below the cutoff across Stages 2–4 even if Stage 3 is bypassed. When <strong>Bypass Soft-Ceiling Limiter</strong> is checked, export as <strong>32-bit Float WAV</strong> so peaks above 0 dBFS stay unclipped for your DAW.</p>
+        </section>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Inline User Preset Dialog (Replaces window.prompt) -->
+  <dialog id="user-preset-dialog" class="shortcuts-modal user-preset-dialog" aria-labelledby="user-preset-dialog-title">
+    <form method="dialog" id="user-preset-form">
+      <div class="modal-head">
+        <h2 id="user-preset-dialog-title">Save User Preset</h2>
+        <button type="button" id="user-preset-cancel" class="btn btn-ghost btn-compact">Cancel</button>
+      </div>
+      <label class="dialog-field">
+        <span class="lbl">Preset Name</span>
+        <input type="text" id="user-preset-name-input" required maxlength="64" placeholder="e.g. Warm Tape Rhodes">
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" id="user-preset-save-confirm" class="btn btn-primary btn-compact">Save Preset</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 16/24-bit Clipping Guard Dialog -->
+  <dialog id="clip-warn-dialog" class="shortcuts-modal user-preset-dialog" aria-labelledby="clip-warn-title">
+    <div class="modal-head">
+      <h2 id="clip-warn-title">Headroom Warning: Peaks Exceed 0 dBFS</h2>
+      <button type="button" id="clip-warn-cancel-btn" class="btn btn-ghost btn-compact">Cancel</button>
+    </div>
+    <p id="clip-warn-msg" class="dialog-body-copy"></p>
+    <div class="dialog-actions">
+      <button type="button" id="clip-warn-32f-btn" class="btn btn-primary btn-compact">Download 32-bit Float (Recommended)</button>
+      <button type="button" id="clip-warn-proceed-btn" class="btn btn-secondary btn-compact">Export Clipped WAV Anyway</button>
+    </div>
   </dialog>
 
   <script src="/app.js"></script>

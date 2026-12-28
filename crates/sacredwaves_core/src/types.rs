@@ -23,10 +23,63 @@ impl AudioBuffer {
 
     /// Constructs a stereo `AudioBuffer` from `sample_rate` (Hz) and equal-length `left`/`right` channels.
     pub fn stereo(sample_rate: u32, left: Vec<f64>, right: Vec<f64>) -> Self {
+        assert_eq!(
+            left.len(),
+            right.len(),
+            "stereo channels must have equal length"
+        );
         Self {
             sample_rate,
             channels: vec![left, right],
         }
+    }
+
+    /// Constructs an `AudioBuffer` from interleaved multi-channel PCM samples.
+    pub fn from_interleaved(
+        sample_rate: u32,
+        channels: usize,
+        data: &[f64],
+    ) -> Result<Self, SculptError> {
+        if sample_rate == 0 {
+            return Err(SculptError::InvalidAudio(
+                "sample_rate must be non-zero".to_string(),
+            ));
+        }
+        if channels == 0 {
+            return Err(SculptError::InvalidAudio(
+                "channels must be non-zero".to_string(),
+            ));
+        }
+        if data.len() % channels != 0 {
+            return Err(SculptError::InvalidAudio(format!(
+                "interleaved sample count {} is not divisible by {channels} channels",
+                data.len()
+            )));
+        }
+        let num_frames = data.len() / channels;
+        let mut planar = vec![Vec::with_capacity(num_frames); channels];
+        for frame in data.chunks_exact(channels) {
+            for (ch, &sample) in frame.iter().enumerate() {
+                planar[ch].push(sample);
+            }
+        }
+        Ok(Self {
+            sample_rate,
+            channels: planar,
+        })
+    }
+
+    /// Converts planar channels into an interleaved `Vec<f64>` (`frame * channels + ch`).
+    pub fn to_interleaved(&self) -> Vec<f64> {
+        let num_channels = self.channels.len();
+        let num_frames = self.num_frames();
+        let mut out = Vec::with_capacity(num_channels * num_frames);
+        for f in 0..num_frames {
+            for ch in &self.channels {
+                out.push(ch.get(f).copied().unwrap_or(0.0));
+            }
+        }
+        out
     }
 
     /// Returns the number of audio channels in the buffer.
@@ -266,6 +319,8 @@ pub struct SoundAnatomy {
 pub struct MacroControls {
     /// Tonal pitch shift in ERB units (default `0.0`, nominal `[-12.0, 12.0]`, extreme `[-24.0, 24.0]`).
     pub pitch_shift_erb: f64,
+    /// Musical semitone pitch shift (`2^(st/12)` Hz ratio on non-sub tonal partials; default `0.0`, nominal `[-24.0, 24.0]`, extreme `[-48.0, 48.0]`).
+    pub pitch_shift_semitones: f64,
     /// Inharmonic dispersion stretch around lowest partial (default `1.0`, nominal `[0.25, 3.0]`, extreme `[0.05, 8.0]`).
     pub dispersion_stretch: f64,
     /// Onset-locked time stretch factor (default `1.0`, nominal `[0.25, 8.0]`, extreme `[0.1, 12.0]`).
@@ -290,6 +345,7 @@ impl Default for MacroControls {
     fn default() -> Self {
         Self {
             pitch_shift_erb: 0.0,
+            pitch_shift_semitones: 0.0,
             dispersion_stretch: 1.0,
             time_stretch: 1.0,
             tone_body_tilt: 0.0,
@@ -332,6 +388,18 @@ pub struct NonlinearParams {
     pub duck_release_ms: f64,
     /// Skips dynamic `bucket_squeeze` on transients while still allowing warmth when `transient_nonlinear > 0.0` (default `false`).
     pub preserve_transient_crest: bool,
+    /// Optional per-layer tonal Body squeeze override `[0.0, 1.0]` (default `None` uses `squeeze_amount * tonal_nonlinear`).
+    pub body_squeeze: Option<f64>,
+    /// Optional per-layer transient Hits squeeze override `[0.0, 1.0]` (default `None` uses `squeeze_amount * transient_nonlinear`).
+    pub hits_squeeze: Option<f64>,
+    /// Optional per-layer stochastic Dust squeeze override `[0.0, 1.0]` (default `None` uses `squeeze_amount * dust_nonlinear`).
+    pub dust_squeeze: Option<f64>,
+    /// Optional per-layer tonal Body warmth drive override `[0.0, 4.0|12.0]` (default `None` uses `warmth_drive * tonal_nonlinear`).
+    pub body_warmth: Option<f64>,
+    /// Optional per-layer transient Hits warmth drive override `[0.0, 4.0|12.0]` (default `None` uses `warmth_drive * transient_nonlinear`).
+    pub hits_warmth: Option<f64>,
+    /// Optional per-layer stochastic Dust warmth drive override `[0.0, 4.0|12.0]` (default `None` uses `warmth_drive * dust_nonlinear`).
+    pub dust_warmth: Option<f64>,
 }
 
 impl Default for NonlinearParams {
@@ -350,6 +418,12 @@ impl Default for NonlinearParams {
             duck_dust: 0.0,
             duck_release_ms: 120.0,
             preserve_transient_crest: false,
+            body_squeeze: None,
+            hits_squeeze: None,
+            dust_squeeze: None,
+            body_warmth: None,
+            hits_warmth: None,
+            dust_warmth: None,
         }
     }
 }
@@ -423,6 +497,18 @@ impl Default for ChimeraParams {
             dust_from_donor: 0.0,
             extreme_physics: false,
         }
+    }
+}
+
+impl ChimeraParams {
+    /// Parses a bare `ChimeraParams` JSON object or a wrapped `{"chimera": ...}` patch into `ChimeraParams`.
+    pub fn from_json(json: &str) -> Result<Self, SculptError> {
+        crate::presets::parse_chimera_params_json(json)
+    }
+
+    /// Serializes `ChimeraParams` to a deterministic JSON object string.
+    pub fn to_json(&self) -> String {
+        crate::presets::format_chimera_params_json(self)
     }
 }
 
@@ -547,6 +633,8 @@ pub struct ExtractedMacroProfile {
     pub dust_energy_ratio: f64,
     /// Energy-weighted spectral centroid in ERB coordinates.
     pub mean_erb_centroid: f64,
+    /// Energy-weighted spectral centroid in Hz (`hz_from_erb(mean_erb_centroid)`, `0.0` when silent).
+    pub mean_centroid_hz: f64,
     /// Energy-weighted RMS ERB micro-drift volatility across tonal partials.
     pub drift_volatility: f64,
     /// Mean normalized Plomp-Levelt critical-band roughness index (`[0.0, 1.0]`).
@@ -610,4 +698,22 @@ pub trait ChimeraComposer {
 pub trait CoherentSynthesizer {
     /// Synthesizes `anatomy` back into PCM audio with onset-locked `time_stretch`.
     fn synthesize(&self, anatomy: &SoundAnatomy, time_stretch: f64) -> AudioBuffer;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interleaved_roundtrip_and_validation() {
+        let interleaved = vec![0.1, -0.1, 0.25, -0.25, 0.5, -0.5];
+        let buf = AudioBuffer::from_interleaved(48_000, 2, &interleaved).unwrap();
+        assert_eq!(buf.num_channels(), 2);
+        assert_eq!(buf.num_frames(), 3);
+        assert_eq!(buf.to_interleaved(), interleaved);
+
+        assert!(AudioBuffer::from_interleaved(0, 2, &interleaved).is_err());
+        assert!(AudioBuffer::from_interleaved(48_000, 0, &interleaved).is_err());
+        assert!(AudioBuffer::from_interleaved(48_000, 2, &[0.1, 0.2, 0.3]).is_err());
+    }
 }

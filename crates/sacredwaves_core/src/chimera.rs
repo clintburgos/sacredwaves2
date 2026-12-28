@@ -649,13 +649,12 @@ fn map_band_envelopes_erb(
             }
             let mut col = vec![0.0; donor_bands];
             for f in 0..num_frames {
-                for b in 0..donor_bands {
-                    col[b] = ch_bands[b].get(f).copied().unwrap_or(0.0);
+                for (slot, ch_band) in col.iter_mut().zip(ch_bands.iter()) {
+                    *slot = ch_band.get(f).copied().unwrap_or(0.0);
                 }
-                for hb in 0..host_bands {
-                    out_ch[hb][f] =
-                        piecewise_linear_interp(&donor_erb[..donor_bands], &col, host_erb[hb])
-                            .max(0.0);
+                for (out_row, &hb_erb) in out_ch.iter_mut().zip(host_erb.iter()) {
+                    out_row[f] =
+                        piecewise_linear_interp(&donor_erb[..donor_bands], &col, hb_erb).max(0.0);
                 }
             }
             out_ch
@@ -1090,9 +1089,9 @@ fn stretch_residual_hann_ola(src: &[f64], target_len: usize) -> Vec<f64> {
         out_pos += syn_hop;
     }
 
-    for i in 0..target_len {
-        if w_sum[i] > 1e-12 {
-            out[i] /= w_sum[i];
+    for (out_slot, &w) in out.iter_mut().zip(w_sum.iter()) {
+        if w > 1e-12 {
+            *out_slot /= w;
         }
     }
     out
@@ -1282,11 +1281,11 @@ fn apply_drift_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_drift: f64
             }
         }
     }
-    for ch in 0..num_channels {
-        for frame_list in &mut donor_at_frame[ch] {
+    for (ch_frames, ch_all) in donor_at_frame.iter_mut().zip(donor_all_channel.iter_mut()) {
+        for frame_list in ch_frames {
             frame_list.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        donor_all_channel[ch].sort_by(|a, b| a.0.total_cmp(&b.0));
+        ch_all.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
 
     for tr in &mut host.tonal.tracks {
@@ -1303,7 +1302,7 @@ fn apply_drift_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_drift: f64
             } else if !donor_all_channel[tr.channel].is_empty() {
                 find_nearest_erb(&donor_all_channel[tr.channel], pt.erb_smooth)
             } else {
-                (pt.erb_smooth, 0.0, 0.0)
+                (pt.erb_smooth, pt.erb_drift, pt.amp_drift)
             };
             pt.erb_drift = (1.0 - t_drift) * pt.erb_drift + t_drift * nearest.1;
             pt.amp_drift = (1.0 - t_drift) * pt.amp_drift + t_drift * nearest.2;
@@ -1490,8 +1489,8 @@ fn apply_dust_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_dust: f64) 
                 } else {
                     normalize_distribution(&h_target_col, num_bands)
                 };
-                for b in 0..num_bands {
-                    target_blended[b][f] = total_mass * transported[b];
+                for (row, &tr_val) in target_blended.iter_mut().zip(transported.iter()) {
+                    row[f] = total_mass * tr_val;
                 }
             }
         }
@@ -1673,5 +1672,38 @@ mod tests {
             assert_eq!(out.dust.raw_residual[0].len(), host.total_samples);
             assert!(!out.transients.events.is_empty());
         }
+    }
+
+    #[test]
+    fn drift_graft_preserves_host_when_donor_has_no_tonal_tracks() {
+        let mut host = make_test_anatomy(48_000, 1, 8, 512);
+        let donor = make_test_anatomy(48_000, 1, 8, 512);
+        host.tonal.tracks.push(PartialTrack {
+            id: 1,
+            channel: 0,
+            onset_frame: 0,
+            onset_phase: 0.0,
+            points: vec![PartialPoint {
+                frame: 0,
+                erb_smooth: 10.0,
+                erb_drift: 0.12,
+                amp_smooth: 0.5,
+                amp_drift: 0.03,
+                inst_phase: 0.0,
+            }],
+        });
+
+        let out = DefaultChimeraComposer::new()
+            .compose(
+                &host,
+                &donor,
+                &ChimeraParams {
+                    drift_from_donor: 1.0,
+                    ..ChimeraParams::default()
+                },
+            )
+            .unwrap();
+        assert!((out.tonal.tracks[0].points[0].erb_drift - 0.12).abs() < 1e-12);
+        assert!((out.tonal.tracks[0].points[0].amp_drift - 0.03).abs() < 1e-12);
     }
 }

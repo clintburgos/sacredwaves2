@@ -52,6 +52,66 @@ fn soft_ceiling(x: f64) -> f64 {
     x.signum() * compressed
 }
 
+fn compensate_warmth_channel(
+    pre_ch: &[f64],
+    post_ch: &mut [f64],
+    warmth: LayerWarmthState,
+    sample_rate: u32,
+) {
+    if !warmth.drive.is_finite() || warmth.drive <= 0.0 || post_ch.is_empty() {
+        return;
+    }
+    if warmth.asymmetry.is_finite() && warmth.asymmetry.abs() > 1e-6 {
+        let sr = sample_rate.max(1) as f64;
+        let r = (-2.0 * PI * 7.0 / sr).exp();
+        let mut prev_x = 0.0_f64;
+        let mut prev_y = 0.0_f64;
+        for slot in post_ch.iter_mut() {
+            let x = if slot.is_finite() { *slot } else { 0.0 };
+            let y = x - prev_x + r * prev_y;
+            prev_x = x;
+            prev_y = y;
+            *slot = y;
+        }
+    }
+    let n = pre_ch.len().min(post_ch.len());
+    if n == 0 {
+        return;
+    }
+    let pre_sq: f64 = pre_ch[..n]
+        .iter()
+        .filter(|s| s.is_finite())
+        .map(|s| s * s)
+        .sum();
+    let post_sq: f64 = post_ch[..n]
+        .iter()
+        .filter(|s| s.is_finite())
+        .map(|s| s * s)
+        .sum();
+    let pre_rms = (pre_sq / n as f64).sqrt();
+    let post_rms = (post_sq / n as f64).sqrt();
+    if pre_rms > 1e-12 && post_rms > 1e-12 {
+        let gain = (pre_rms / post_rms).clamp(0.25, 4.0);
+        for slot in post_ch.iter_mut() {
+            *slot *= gain;
+        }
+    }
+}
+
+fn compensate_warmth_channels(
+    pre_out: &[Vec<f64>],
+    out: &mut [Vec<f64>],
+    warmth: LayerWarmthState,
+    sample_rate: u32,
+) {
+    if !warmth.drive.is_finite() || warmth.drive <= 0.0 {
+        return;
+    }
+    for (pre_ch, post_ch) in pre_out.iter().zip(out.iter_mut()) {
+        compensate_warmth_channel(pre_ch, post_ch, warmth, sample_rate);
+    }
+}
+
 /// Synthesizes the tonal partial-track layer via sample-by-sample onset-locked phase integration.
 /// Applies `apply_audio_warmth` to each individual partial waveform before summing across partials.
 pub fn synthesize_tonal_layer(
@@ -98,6 +158,11 @@ fn synthesize_tonal_layer_cancellable(
     let nyquist = 0.5 * sr;
     let aa_start = 0.45 * sr;
     let has_warmth = warmth.drive.is_finite() && warmth.drive > 0.0;
+    let mut pre_out = if has_warmth {
+        vec![vec![0.0; total_samples]; num_channels]
+    } else {
+        Vec::new()
+    };
 
     for track in &tonal.tracks {
         if is_cancelled(cancel) {
@@ -159,11 +224,13 @@ fn synthesize_tonal_layer_cancellable(
         };
 
         let (mut t0, mut t1, mut f0, mut f1, mut a0, mut a1) = load_seg(seg);
+        let ch_out = &mut out[track.channel][start_sample..end_sample];
 
-        for n in start_sample..end_sample {
-            if ((n - start_sample) & 2047) == 0 && is_cancelled(cancel) {
+        for (rel, out_slot) in ch_out.iter_mut().enumerate() {
+            if (rel & 2047) == 0 && is_cancelled(cancel) {
                 return None;
             }
+            let n = start_sample + rel;
             let t_n = n as f64;
             let mut seg_changed = false;
             while seg + 1 < pts.len() && (pts[seg + 1].frame as f64) * hop * stretch <= t_n {
@@ -200,8 +267,7 @@ fn synthesize_tonal_layer_cancellable(
 
             let mut fade = 1.0;
             if fade_samples > 0 {
-                let rel = n - start_sample;
-                let rem = end_sample - 1 - n;
+                let rem = track_len - 1 - rel;
                 if rel < fade_samples {
                     let u = (rel as f64 + 0.5) / fade_samples as f64;
                     fade *= 0.5 * (1.0 - (PI * u).cos());
@@ -213,16 +279,23 @@ fn synthesize_tonal_layer_cancellable(
             }
 
             let raw_sample = amp_total * aa_gain * fade * phase.cos();
-            let warped = if has_warmth {
-                apply_audio_warmth(warmth.drive, warmth.asymmetry, raw_sample)
-            } else {
-                raw_sample
-            };
-            if warped.is_finite() {
-                out[track.channel][n] += warped;
+            if has_warmth {
+                if raw_sample.is_finite() {
+                    pre_out[track.channel][n] += raw_sample;
+                }
+                let warped = apply_audio_warmth(warmth.drive, warmth.asymmetry, raw_sample);
+                if warped.is_finite() {
+                    *out_slot += warped;
+                }
+            } else if raw_sample.is_finite() {
+                *out_slot += raw_sample;
             }
             phase = integrate_phase(phase, freq_clamped, sr);
         }
+    }
+
+    if has_warmth {
+        compensate_warmth_channels(&pre_out, &mut out, warmth, grid.sample_rate);
     }
 
     Some(out)
@@ -243,6 +316,7 @@ pub fn synthesize_transient_layer(
         num_channels,
         time_stretch,
         warmth,
+        48_000,
         None,
     )
     .unwrap_or_default()
@@ -254,6 +328,7 @@ fn synthesize_transient_layer_cancellable(
     num_channels: usize,
     time_stretch: f64,
     warmth: LayerWarmthState,
+    sample_rate: u32,
     cancel: Option<(&AtomicU64, u64)>,
 ) -> Option<Vec<Vec<f64>>> {
     let mut out = vec![vec![0.0; total_samples]; num_channels];
@@ -275,6 +350,11 @@ fn synthesize_transient_layer_cancellable(
         1.0
     };
     let has_warmth = warmth.drive.is_finite() && warmth.drive > 0.0;
+    let mut pre_out = if has_warmth {
+        vec![vec![0.0; total_samples]; num_channels]
+    } else {
+        Vec::new()
+    };
 
     for event in &transients.events {
         if is_cancelled(cancel) {
@@ -289,16 +369,24 @@ fn synthesize_transient_layer_cancellable(
         for (i, &sample) in event.local_waveform.iter().enumerate() {
             let pos = peak_sample_out + (i as isize - half);
             if pos >= 0 && (pos as usize) < total_samples {
-                let warped = if has_warmth {
-                    apply_audio_warmth(warmth.drive, warmth.asymmetry, sample)
-                } else {
-                    sample
-                };
-                if warped.is_finite() {
-                    out[event.channel][pos as usize] += warped;
+                let idx = pos as usize;
+                if has_warmth {
+                    if sample.is_finite() {
+                        pre_out[event.channel][idx] += sample;
+                    }
+                    let warped = apply_audio_warmth(warmth.drive, warmth.asymmetry, sample);
+                    if warped.is_finite() {
+                        out[event.channel][idx] += warped;
+                    }
+                } else if sample.is_finite() {
+                    out[event.channel][idx] += sample;
                 }
             }
         }
+    }
+
+    if has_warmth {
+        compensate_warmth_channels(&pre_out, &mut out, warmth, sample_rate);
     }
 
     Some(out)
@@ -411,18 +499,20 @@ fn stretch_residual_ola_cancellable(
     }
 
     let mut out = vec![0.0; total_samples];
-    for n in 0..total_samples {
-        let dc = if dc_norm[n] > 1e-12 {
-            dc_out[n] / dc_norm[n]
+    for (out_slot, (((&dc_v, &dc_n), &ac_v), &ac_n)) in out.iter_mut().zip(
+        dc_out
+            .iter()
+            .zip(dc_norm.iter())
+            .zip(ac_out.iter())
+            .zip(ac_norm_sq.iter()),
+    ) {
+        let dc = if dc_n > 1e-12 { dc_v / dc_n } else { 0.0 };
+        let ac = if ac_n > 1e-24 {
+            ac_v / ac_n.sqrt()
         } else {
             0.0
         };
-        let ac = if ac_norm_sq[n] > 1e-24 {
-            ac_out[n] / ac_norm_sq[n].sqrt()
-        } else {
-            0.0
-        };
-        out[n] = dc + ac;
+        *out_slot = dc + ac;
     }
 
     Some(out)
@@ -479,10 +569,13 @@ fn shape_bands_time_cancellable(
             return None;
         }
         let start = frame_idx * hop_size;
-        for n in 0..fft_size {
-            let w = window[n];
-            fft_buf[n] = Complex::new(x_pad[start + n] * w, 0.0);
-            norm[start + n] += w * w;
+        for ((fft_slot, &w), (&x_val, norm_slot)) in fft_buf.iter_mut().zip(window.iter()).zip(
+            x_pad[start..start + fft_size]
+                .iter()
+                .zip(norm[start..start + fft_size].iter_mut()),
+        ) {
+            *fft_slot = Complex::new(x_val * w, 0.0);
+            *norm_slot += w * w;
         }
 
         fft_forward.process(&mut fft_buf);
@@ -534,16 +627,19 @@ fn shape_bands_time_cancellable(
         fft_inverse.process(&mut fft_buf);
 
         let dst = &mut out_pad[start..start + fft_size];
-        for n in 0..fft_size {
-            dst[n] += fft_buf[n].re * inv_n * window[n];
+        for (dst_slot, (c, &w)) in dst.iter_mut().zip(fft_buf.iter().zip(window.iter())) {
+            *dst_slot += c.re * inv_n * w;
         }
     }
 
     let mut out = vec![0.0_f64; len];
-    for i in 0..len {
-        let denom = norm[pad + i];
+    for (out_slot, (&out_v, &denom)) in out.iter_mut().zip(
+        out_pad[pad..pad + len]
+            .iter()
+            .zip(norm[pad..pad + len].iter()),
+    ) {
         if denom > 1e-15 {
-            out[i] = out_pad[pad + i] / denom;
+            *out_slot = out_v / denom;
         }
     }
     Some(out)
@@ -683,17 +779,21 @@ fn synthesize_dust_layer_cancellable(
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
 
-            for f in 0..out_frames {
+            for (f, (r_slot, e_slot)) in ratio_gains[b]
+                .iter_mut()
+                .zip(excite_gains[b].iter_mut())
+                .enumerate()
+            {
                 let orig = sample_envelope_linear(orig_band, f, stretch).max(0.0);
                 let target = sample_envelope_linear(target_band, f, stretch).max(0.0);
                 if orig > 1e-12 {
-                    ratio_gains[b][f] = (target / orig).clamp(0.0, 16.0);
+                    *r_slot = (target / orig).clamp(0.0, 16.0);
                 } else if target > 1e-12 {
-                    ratio_gains[b][f] = 0.0;
-                    excite_gains[b][f] = target.clamp(0.0, 1.0);
+                    *r_slot = 0.0;
+                    *e_slot = target.clamp(0.0, 1.0);
                     has_unseeded_excite = true;
                 } else {
-                    ratio_gains[b][f] = 0.0;
+                    *r_slot = 0.0;
                 }
             }
         }
@@ -719,10 +819,9 @@ fn synthesize_dust_layer_cancellable(
             } else {
                 filterbank.shape_bands_time(&seed, &excite_gains)
             };
-            let n_copy = excited.len().min(total_samples);
-            for n in 0..n_copy {
-                if excited[n].is_finite() {
-                    shaped[n] += excited[n];
+            for (sh_slot, &ex_val) in shaped.iter_mut().zip(excited.iter()) {
+                if ex_val.is_finite() {
+                    *sh_slot += ex_val;
                 }
             }
         }
@@ -734,6 +833,9 @@ fn synthesize_dust_layer_cancellable(
                 s_sh
             };
             *slot = if s.is_finite() { s } else { 0.0 };
+        }
+        if has_warmth {
+            compensate_warmth_channel(&shaped, ch_out, warmth, grid.sample_rate);
         }
     }
 
@@ -841,6 +943,7 @@ impl PhaseCoherentSynthesizer {
                 num_channels,
                 stretch,
                 anatomy.transient_warmth,
+                anatomy.sample_rate,
                 cancel,
             )?
         } else {
@@ -1258,5 +1361,47 @@ mod tests {
             Some((&gen, 1)),
         );
         assert!(cancelled.is_none());
+    }
+
+    #[test]
+    fn asymmetric_warmth_removes_dc_and_matches_rms() {
+        use crate::types::{AnatomyOperator, MorphologyDecomposer};
+        let sr = 48_000u32;
+        let len = 48_000usize;
+        let sig: Vec<f64> = (0..len)
+            .map(|n| 0.45 * (2.0 * PI * 220.0 * n as f64 / sr as f64).sin())
+            .collect();
+        let buf = AudioBuffer::mono(sr, sig);
+        let anat = crate::DefaultMorphologyDecomposer::new()
+            .decompose(&buf)
+            .unwrap();
+        let syn = PhaseCoherentSynthesizer::new();
+        let op = crate::UnifiedAnatomyOperator::new();
+
+        let ref_res = syn.synthesize_params(&anat, &SculptParams::default());
+        let ref_rms = ref_res.audio.rms();
+
+        let warm_params = SculptParams {
+            nonlinear: crate::NonlinearParams {
+                warmth_drive: 2.8,
+                warmth_asymmetry: -0.6,
+                ..crate::NonlinearParams::default()
+            },
+            ..SculptParams::default()
+        };
+        let warm_anat = op.apply(&anat, &warm_params);
+        let warm_res = syn.synthesize_params(&warm_anat, &warm_params);
+        let warm_rms = warm_res.audio.rms();
+        let dc_mean = warm_res.audio.channels[0][4096..].iter().sum::<f64>() / (len - 4096) as f64;
+        let rms_delta_db = 20.0 * (warm_rms / ref_rms.max(1e-18)).log10();
+
+        assert!(
+            dc_mean.abs() < 2e-3,
+            "asymmetric warmth DC offset too large: {dc_mean}"
+        );
+        assert!(
+            rms_delta_db.abs() < 1.0,
+            "asymmetric warmth shifted RMS by {rms_delta_db:.2} dB"
+        );
     }
 }

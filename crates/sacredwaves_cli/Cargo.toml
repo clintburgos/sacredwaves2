@@ -7,10 +7,9 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
+documentation = "https://docs.rs/sacredwaves_cli"
 keywords.workspace = true
 categories.workspace = true
-exclude.workspace = true
 description = "CLI and local HTTP workbench server for SacredWaves deterministic audio sculpting."
 readme = "../../README.md"
 
@@ -19,4 +18,4 @@ name = "sacredwaves"
 path = "src/main.rs"
 
 [dependencies]
-sacredwaves_core = { path = "../sacredwaves_core", version = "0.1.0" }
+sacredwaves_core = { path = "../sacredwaves_core", version = "0.1.0", features = ["workbench"] }

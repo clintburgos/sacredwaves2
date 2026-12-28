@@ -278,8 +278,61 @@ fn strip_rust_comments(src: &str) -> String {
     out
 }
 
-fn has_active_prop_test_fn(gate_src: &str, snake_name: &str) -> bool {
-    let cleaned = strip_rust_comments(gate_src);
+const BOUND_SYMBOLS: &[(&str, &[&str])] = &[
+    ("erb_from_hz_zero", &["erb_from_hz"]),
+    ("erb_from_hz_strict_mono", &["erb_from_hz"]),
+    ("hz_from_erb_left_inverse", &["hz_from_erb", "erb_from_hz"]),
+    ("erb_from_hz_right_inverse", &["erb_from_hz", "hz_from_erb"]),
+    ("erb_scale_subadditive_nonneg", &["erb_from_hz"]),
+    ("loudness_map_unit_bounds", &["loudness_map"]),
+    (
+        "filterbank_perfect_reconstruction",
+        &["analyze_channel", "synthesize_channel", "shape_bands_time"],
+    ),
+    ("filterbank_energy_conservation", &["band_weights"]),
+    (
+        "filterbank_band_bounded",
+        &["analyze_channel", "band_weights"],
+    ),
+    (
+        "morphology_split_identity",
+        &["analyze_channel", "synthesize_channel"],
+    ),
+    ("phase_step_bounded", &["integrate_phase"]),
+    ("phase_accumulator_telescope", &["integrate_phase"]),
+    (
+        "phase_unit_circle_bounded",
+        &["integrate_phase", "synthesize_tonal_layer"],
+    ),
+    (
+        "onset_phase_alignment",
+        &["integrate_phase", "synthesize_tonal_layer"],
+    ),
+    ("stretch_phase_continuity", &["synthesize_tonal_layer"]),
+    ("warmth_zero_at_zero", &["asymmetric_warmth"]),
+    ("warmth_strictly_bounded", &["asymmetric_warmth"]),
+    ("warmth_strictly_mono", &["asymmetric_warmth"]),
+    ("squeeze_bounded_gain", &["bucket_squeeze"]),
+    ("fracture_passive_bound", &["stepped_fracture"]),
+    ("coupled_layer_finite_bound", &["transient_duck_gain"]),
+    ("transient_duck_envelope_bounded", &["transient_duck_gain"]),
+    ("nearest_fracture_error_bound", &["nearest_fracture"]),
+    ("audio_warmth_zero_at_zero", &["apply_audio_warmth"]),
+    ("audio_warmth_bounded", &["apply_audio_warmth"]),
+    ("envelope_lerp_mass_conserved", &["envelope_lerp"]),
+    (
+        "quantile_transport_mass_conserved",
+        &["transport_distribution"],
+    ),
+    ("envelope_transport_constant_speed", &["quantile_displace"]),
+    (
+        "plomp_levelt_roughness_bounded",
+        &["plomp_levelt_roughness"],
+    ),
+    ("sub_lock_preserves_fundamental", &["apply_sub_clean_lock"]),
+];
+
+fn extract_active_prop_fn_body<'a>(cleaned: &'a str, snake_name: &str) -> Option<&'a str> {
     let needle = format!("fn prop_{snake_name}");
     let mut search_from = 0usize;
 
@@ -332,26 +385,61 @@ fn has_active_prop_test_fn(gate_src: &str, snake_name: &str) -> bool {
         }
 
         if has_test_attr && !has_ignore_attr {
-            return true;
+            let mut paren_depth = 0usize;
+            let mut body_open = None;
+            for (rel_b, b) in cleaned[after_idx..].bytes().enumerate() {
+                match b {
+                    b'(' => paren_depth += 1,
+                    b')' => paren_depth = paren_depth.saturating_sub(1),
+                    b'{' if paren_depth == 0 => {
+                        body_open = Some(after_idx + rel_b);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let open_idx = body_open?;
+            let mut brace_depth = 0usize;
+            for (rel_b, b) in cleaned[open_idx..].bytes().enumerate() {
+                match b {
+                    b'{' => brace_depth += 1,
+                    b'}' => {
+                        brace_depth -= 1;
+                        if brace_depth == 0 {
+                            return Some(&cleaned[open_idx..=open_idx + rel_b]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
-    false
+    None
 }
 
 #[test]
 fn lean_rust_1to1_theorem_coverage() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let proofs_root = repo_root.join("proofs");
-    if !proofs_root.join("SacredWaves.lean").exists() && !repo_root.join(".git").exists() {
+    let in_workspace = repo_root.join("Cargo.toml").exists() || repo_root.join(".git").exists();
+    if !proofs_root.join("SacredWaves.lean").exists() {
+        if in_workspace {
+            panic!(
+                "Missing {} inside workspace; Lean-to-Rust theorem coverage gate failed",
+                proofs_root.join("SacredWaves.lean").display()
+            );
+        }
         return;
     }
     let proofs_dir = proofs_root.join("SacredWaves");
     let modules = discover_lean_modules(&proofs_root);
     let gate_src = include_str!("theorem_gate.rs");
+    let cleaned_gate = strip_rust_comments(gate_src);
 
     let mut total_theorems = 0usize;
     let mut missing_props = Vec::new();
+    let mut missing_bindings = Vec::new();
     let mut forbidden_tokens = Vec::new();
     let mut empty_modules = Vec::new();
 
@@ -376,8 +464,21 @@ fn lean_rust_1to1_theorem_coverage() {
         for thm in theorems {
             total_theorems += 1;
             let snake = camel_to_snake(&thm);
-            if !has_active_prop_test_fn(gate_src, &snake) {
+            let Some(body) = extract_active_prop_fn_body(&cleaned_gate, &snake) else {
                 missing_props.push(format!("{module}::{thm} -> prop_{snake}"));
+                continue;
+            };
+            let Some((_, expected_syms)) = BOUND_SYMBOLS.iter().find(|&&(k, _)| k == snake) else {
+                missing_bindings.push(format!(
+                    "{module}::{thm} (prop_{snake}) missing from BOUND_SYMBOLS"
+                ));
+                continue;
+            };
+            for &sym in *expected_syms {
+                if !body.contains(sym) {
+                    missing_bindings
+                        .push(format!("prop_{snake} does not invoke bound symbol `{sym}`"));
+                }
             }
         }
     }
@@ -400,6 +501,11 @@ fn lean_rust_1to1_theorem_coverage() {
         missing_props.is_empty(),
         "Lean theorems missing active 1-to-1 #[test] proptest in theorem_gate.rs:\n{}",
         missing_props.join("\n")
+    );
+    assert!(
+        missing_bindings.is_empty(),
+        "Lean-to-Rust BOUND_SYMBOLS verification failures:\n{}",
+        missing_bindings.join("\n")
     );
 }
 
@@ -753,6 +859,25 @@ proptest! {
         prop_assert!(max_sum < 1e-9, "onset phase inversion did not cancel: max_sum={max_sum}");
         let active_rms = rms(&y_pos[0][onset_sample..]);
         prop_assert!(active_rms > 0.1, "active tonal region unexpectedly silent: {active_rms}");
+
+        // Verify phase continuity past the 5 ms Hann fade-in window (`fade_samples`).
+        let sr = grid.sample_rate as f64;
+        let track_len = total_samples - onset_sample;
+        let fade_samples = ((0.005 * sr).round() as usize).min(track_len / 2);
+        let inner_start = onset_sample + fade_samples + 1;
+        let inner_end = total_samples.saturating_sub(fade_samples + 1);
+        if inner_end > inner_start + 2 {
+            let omega = 2.0 * PI * freq / sr;
+            let analytic_d2 = 0.8 * (2.0 * (omega * 0.5).sin()).powi(2);
+            let y = &y_pos[0];
+            for n in inner_start..inner_end {
+                let d2 = (y[n + 1] - 2.0 * y[n] + y[n - 1]).abs();
+                prop_assert!(
+                    d2 <= analytic_d2 + 1e-3,
+                    "phase discontinuity after fade_samples={fade_samples} at n={n}: d2={d2}, analytic={analytic_d2}"
+                );
+            }
+        }
     }
 
     #[test]

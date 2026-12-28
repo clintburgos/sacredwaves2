@@ -249,14 +249,12 @@ fn finalize_track(
     }
     // Also replace boundary-frame amplitude distortion when interior frames exist
     if let Some(first_int) = raw.points.iter().position(|p| p.is_interior) {
-        for i in 0..first_int {
-            amps[i] = amps[first_int];
-        }
+        let a_first = amps[first_int];
+        amps[..first_int].fill(a_first);
     }
     if let Some(last_int) = raw.points.iter().rposition(|p| p.is_interior) {
-        for i in (last_int + 1)..n {
-            amps[i] = amps[last_int];
-        }
+        let a_last = amps[last_int];
+        amps[(last_int + 1)..n].fill(a_last);
     }
 
     let erbs: Vec<f64> = freq_refined.iter().map(|&f| erb_from_hz(f)).collect();
@@ -315,8 +313,7 @@ pub fn track_tonal_layer(residual: &AudioBuffer, grid: &EarGrid) -> (TonalLayer,
     let mut completed_tracks: Vec<PartialTrack> = Vec::new();
     let mut next_id = 0u64;
 
-    for ch in 0..num_channels {
-        let pcm = &residual.channels[ch];
+    for (ch, pcm) in residual.channels.iter().enumerate() {
         let peak_pcm = pcm.iter().copied().map(f64::abs).fold(0.0_f64, f64::max);
         if peak_pcm <= 1e-12 {
             continue;
