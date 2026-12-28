@@ -87,7 +87,6 @@ struct AudioMetrics {
 struct FixtureSpec {
     slug: &'static str,
     tilde_path: &'static str,
-    fallback_abs_path: &'static str,
 }
 
 struct ManifestFixture {
@@ -116,26 +115,19 @@ const TORTURE_FIXTURES: &[FixtureSpec] = &[
     FixtureSpec {
         slug: "corner1_percussive",
         tilde_path: "~/RustroverProjects/brut/samples/Loop HipHop.wav",
-        fallback_abs_path: "~/RustroverProjects/brut/samples/Loop HipHop.wav",
     },
     FixtureSpec {
         slug: "corner2_polyphonic",
         tilde_path: "~/Music/unreleased/Vday 2023/2. Bubu - Music for Cats.wav",
-        fallback_abs_path:
-            "~/Music/unreleased/Vday 2023/2. Bubu - Music for Cats.wav",
     },
     FixtureSpec {
         slug: "corner3_microtexture",
         tilde_path:
             "~/Music/suno sounds/A Skittering Self-conscious Creature, Fluttering About At Varying Rates, From... (1).wav",
-        fallback_abs_path:
-            "~/Music/suno sounds/A Skittering Self-conscious Creature, Fluttering About At Varying Rates, From... (1).wav",
     },
     FixtureSpec {
         slug: "corner4_subbass",
         tilde_path:
-            "~/Music/suno sounds/Undulating Dark Depth, Like A Sea Creature Thrashing Thousands Of Miles Away,... (1).wav",
-        fallback_abs_path:
             "~/Music/suno sounds/Undulating Dark Depth, Like A Sea Creature Thrashing Thousands Of Miles Away,... (1).wav",
     },
 ];
@@ -211,12 +203,7 @@ fn expand_tilde(raw: &str) -> PathBuf {
 }
 
 fn resolve_fixture_path(spec: &FixtureSpec) -> PathBuf {
-    let expanded = expand_tilde(spec.tilde_path);
-    if expanded.exists() {
-        expanded
-    } else {
-        PathBuf::from(spec.fallback_abs_path)
-    }
+    expand_tilde(spec.tilde_path)
 }
 
 fn next_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {

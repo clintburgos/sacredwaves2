@@ -63,6 +63,19 @@ const FOUR_CORNER_FIXTURES: [FixtureDef; 4] = [
     },
 ];
 
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    if raw == "~" {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
 #[derive(Clone)]
 struct CachedSlot {
     id: String,
@@ -409,7 +422,8 @@ fn handle_get_fixtures(stream: &mut TcpStream, state: &WorkbenchState) -> Result
         if idx > 0 {
             out.push(',');
         }
-        let exists = Path::new(fix.path).is_file();
+        let resolved = expand_tilde_path(fix.path);
+        let exists = resolved.is_file();
         out.push('{');
         out.push_str(&format!("\"slug\":{},", json_str(fix.slug)));
         out.push_str(&format!("\"label\":{},", json_str(fix.label)));
@@ -506,7 +520,8 @@ fn handle_post_analyze(
         .and_then(JsonValue::as_f64)
         .unwrap_or(15.0);
 
-    let mut audio = match audio_io::load_audio(path) {
+    let resolved_path = expand_tilde_path(path);
+    let mut audio = match audio_io::load_audio(&resolved_path) {
         Ok(a) => a,
         Err(e) => {
             return send_json_error(

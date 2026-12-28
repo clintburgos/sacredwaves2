@@ -1,7 +1,7 @@
 //! Synthetic and real-audio integration tests exercising all presets, cross-rate chimeras, extreme physics, and WAV roundtrips.
 
 use std::f64::consts::PI;
-use std::path::Path;
+use std::path::PathBuf;
 
 use sacredwaves_core::audio_io::{encode_wav_bytes, load_audio, load_audio_bytes};
 use sacredwaves_core::presets::builtin_presets;
@@ -13,22 +13,22 @@ use sacredwaves_core::{
     SoundAnatomy, UnifiedAnatomyOperator,
 };
 
-const REAL_CORNERS: &[(&str, &str)] = &[
+const REAL_CORNERS_REL: &[(&str, &str)] = &[
     (
         "corner1_percussive",
-        "~/RustroverProjects/brut/samples/Loop HipHop.wav",
+        "RustroverProjects/brut/samples/Loop HipHop.wav",
     ),
     (
         "corner2_polyphonic",
-        "~/Music/unreleased/Vday 2023/2. Bubu - Music for Cats.wav",
+        "Music/unreleased/Vday 2023/2. Bubu - Music for Cats.wav",
     ),
     (
         "corner3_microtexture",
-        "~/Music/suno sounds/A Skittering Self-conscious Creature, Fluttering About At Varying Rates, From... (1).wav",
+        "Music/suno sounds/A Skittering Self-conscious Creature, Fluttering About At Varying Rates, From... (1).wav",
     ),
     (
         "corner4_subbass",
-        "~/Music/suno sounds/Undulating Dark Depth, Like A Sea Creature Thrashing Thousands Of Miles Away,... (1).wav",
+        "Music/suno sounds/Undulating Dark Depth, Like A Sea Creature Thrashing Thousands Of Miles Away,... (1).wav",
     ),
 ];
 
@@ -440,10 +440,18 @@ fn torture_suite_synthetic_pipeline_and_presets() {
 
 #[test]
 fn torture_suite_real_disk_fixtures_fast_slice() {
-    let missing: Vec<&str> = REAL_CORNERS
+    let Ok(home) = std::env::var("HOME") else {
+        return;
+    };
+    let home_dir = PathBuf::from(home);
+    let resolved: Vec<(&str, PathBuf)> = REAL_CORNERS_REL
         .iter()
-        .filter(|(_, p)| !Path::new(p).exists())
-        .map(|(_, p)| *p)
+        .map(|(name, rel)| (*name, home_dir.join(rel)))
+        .collect();
+    let missing: Vec<PathBuf> = resolved
+        .iter()
+        .filter(|(_, p)| !p.exists())
+        .map(|(_, p)| p.clone())
         .collect();
     if !missing.is_empty() {
         eprintln!(
@@ -458,9 +466,9 @@ fn torture_suite_real_disk_fixtures_fast_slice() {
     let composer = DefaultChimeraComposer::new();
     let synth = PhaseCoherentSynthesizer::new();
 
-    let mut anatomies = Vec::with_capacity(REAL_CORNERS.len());
-    for (name, path) in REAL_CORNERS {
-        let full = load_audio(path).unwrap_or_else(|e| panic!("load {path}: {e}"));
+    let mut anatomies = Vec::with_capacity(resolved.len());
+    for (name, path) in &resolved {
+        let full = load_audio(path).unwrap_or_else(|e| panic!("load {}: {e}", path.display()));
         let slice = slice_audio(&full, 2.5);
         let anat = decomposer
             .decompose(&slice)

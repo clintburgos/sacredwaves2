@@ -9,6 +9,7 @@ proofs/build/
 # Temporary analysis/render caches & large WAV outputs
 exports/
 renders/
+.local_notes/
 *.cache
 *.tmp
 
