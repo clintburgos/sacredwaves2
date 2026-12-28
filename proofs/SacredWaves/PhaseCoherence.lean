@@ -5,9 +5,7 @@ import Mathlib.Tactic.Positivity
 import Mathlib.Tactic.Ring
 
 /-!
-# PhaseCoherence
-Formalizes onset-locked instantaneous phase integration, telescoping phase accumulation,
-unit-circle boundedness, and Lipschitz phase continuity under arbitrary stretch `α > 0`.
+Formalizes onset-locked instantaneous phase integration, telescoping phase accumulation, unit-circle boundedness, and Lipschitz phase continuity under positive time stretch.
 -/
 
 namespace SacredWaves

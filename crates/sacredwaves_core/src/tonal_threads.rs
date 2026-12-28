@@ -1,3 +1,5 @@
+//! Phase-tracked sinusoidal partial extraction, gap bridging, and smoothed frequency/amplitude trajectory decomposition.
+
 use std::f64::consts::PI;
 
 use num_complex::Complex;
@@ -68,12 +70,12 @@ fn hann_mainlobe_gain(delta: f64) -> f64 {
 fn symmetric_ma_7(values: &[f64]) -> Vec<f64> {
     let n = values.len();
     let mut out = vec![0.0_f64; n];
-    for i in 0..n {
+    for (i, slot) in out.iter_mut().enumerate() {
         let r = i.min(n - 1 - i).min(3);
         let start = i - r;
         let end = i + r;
         let sum: f64 = values[start..=end].iter().sum();
-        out[i] = sum / (end - start + 1) as f64;
+        *slot = sum / (end - start + 1) as f64;
     }
     out
 }
@@ -195,22 +197,20 @@ fn finalize_track(
             continue;
         }
         let f_parab = freq_refined[i];
-        let f_est = if i > 0
-            && i + 1 < n
-            && raw.points[i - 1].is_interior
-            && raw.points[i + 1].is_interior
-        {
-            let dt = (raw.points[i + 1].frame - raw.points[i - 1].frame) as f64 * dt_hop;
-            Some((inst_phases[i + 1] - inst_phases[i - 1]) / (2.0 * PI * dt))
-        } else if i + 1 < n && raw.points[i + 1].is_interior {
-            let dt = (raw.points[i + 1].frame - raw.points[i].frame) as f64 * dt_hop;
-            Some((inst_phases[i + 1] - inst_phases[i]) / (2.0 * PI * dt))
-        } else if i > 0 && raw.points[i - 1].is_interior {
-            let dt = (raw.points[i].frame - raw.points[i - 1].frame) as f64 * dt_hop;
-            Some((inst_phases[i] - inst_phases[i - 1]) / (2.0 * PI * dt))
-        } else {
-            None
-        };
+        let f_est =
+            if i > 0 && i + 1 < n && raw.points[i - 1].is_interior && raw.points[i + 1].is_interior
+            {
+                let dt = (raw.points[i + 1].frame - raw.points[i - 1].frame) as f64 * dt_hop;
+                Some((inst_phases[i + 1] - inst_phases[i - 1]) / (2.0 * PI * dt))
+            } else if i + 1 < n && raw.points[i + 1].is_interior {
+                let dt = (raw.points[i + 1].frame - raw.points[i].frame) as f64 * dt_hop;
+                Some((inst_phases[i + 1] - inst_phases[i]) / (2.0 * PI * dt))
+            } else if i > 0 && raw.points[i - 1].is_interior {
+                let dt = (raw.points[i].frame - raw.points[i - 1].frame) as f64 * dt_hop;
+                Some((inst_phases[i] - inst_phases[i - 1]) / (2.0 * PI * dt))
+            } else {
+                None
+            };
 
         if let Some(f_c) = f_est {
             if f_c.is_finite() && (f_c - f_parab).abs() <= 0.75 * bin_hz {
@@ -223,9 +223,7 @@ fn finalize_track(
     // Propagate refined interior frequency to boundary frames (and refine amplitude gain)
     if let Some(first_ref) = has_refined.iter().position(|&r| r) {
         let f0 = freq_refined[first_ref];
-        for i in 0..first_ref {
-            freq_refined[i] = f0;
-        }
+        freq_refined[..first_ref].fill(f0);
         // Back-integrate exact onset phase from `first_ref`
         for i in (0..first_ref).rev() {
             let dt = (raw.points[i + 1].frame - raw.points[i].frame) as f64 * dt_hop;
@@ -235,9 +233,7 @@ fn finalize_track(
     }
     if let Some(last_ref) = has_refined.iter().rposition(|&r| r) {
         let fl = freq_refined[last_ref];
-        for i in (last_ref + 1)..n {
-            freq_refined[i] = fl;
-        }
+        freq_refined[(last_ref + 1)..n].fill(fl);
     }
 
     for i in 0..n {
@@ -305,7 +301,7 @@ pub fn track_tonal_layer(residual: &AudioBuffer, grid: &EarGrid) -> (TonalLayer,
     let fft_size = grid.fft_size.max(64);
     let hop_size = grid.hop_size.max(1);
     let half_fft = fft_size / 2;
-    let num_frames = (total_samples + hop_size - 1) / hop_size;
+    let num_frames = total_samples.div_ceil(hop_size);
 
     let hann: Vec<f64> = (0..fft_size)
         .map(|j| 0.5 * (1.0 - (2.0 * PI * j as f64 / fft_size as f64).cos()))
@@ -355,8 +351,8 @@ pub fn track_tonal_layer(residual: &AudioBuffer, grid: &EarGrid) -> (TonalLayer,
         let mut active: Vec<ActiveTrack> = Vec::new();
         let mut finished_raw: Vec<ActiveTrack> = Vec::new();
 
-        for f in 0..num_frames {
-            let (ref peaks, is_interior) = frame_peaks[f];
+        for (f, (peaks, is_interior)) in frame_peaks.iter().enumerate() {
+            let is_interior = *is_interior;
 
             // Build all eligible (track_idx, peak_idx, cost) pairs
             let mut pairs: Vec<(usize, usize, f64)> = Vec::new();
@@ -396,9 +392,7 @@ pub fn track_tonal_layer(residual: &AudioBuffer, grid: &EarGrid) -> (TonalLayer,
                     let mid_erb = 0.5 * (prev.erb + pk.erb);
                     let mid_amp = 0.5 * (prev.amp + pk.amp);
                     let dt = hop_size as f64 / fs;
-                    let mid_phase = wrap_pi(
-                        prev.raw_phase + 2.0 * PI * hz_from_erb(mid_erb) * dt,
-                    );
+                    let mid_phase = wrap_pi(prev.raw_phase + 2.0 * PI * hz_from_erb(mid_erb) * dt);
                     tr.points.push(RawPoint {
                         frame: f - 1,
                         bin_k: prev.bin_k,
@@ -487,13 +481,12 @@ pub fn track_tonal_layer(residual: &AudioBuffer, grid: &EarGrid) -> (TonalLayer,
     );
 
     let mut dust_channels = Vec::with_capacity(num_channels);
-    for ch in 0..num_channels {
-        let mut d = vec![0.0_f64; total_samples];
-        let x_res = &residual.channels[ch];
-        let x_t = &x_tonal[ch];
-        for n in 0..total_samples {
-            d[n] = x_res[n] - x_t[n];
-        }
+    for (x_res, x_t) in residual.channels.iter().zip(x_tonal.iter()) {
+        let d: Vec<f64> = x_res[..total_samples]
+            .iter()
+            .zip(x_t[..total_samples].iter())
+            .map(|(&r, &t)| r - t)
+            .collect();
         dust_channels.push(d);
     }
 

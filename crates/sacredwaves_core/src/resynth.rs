@@ -1,3 +1,5 @@
+//! Phase-coherent tonal integration, unstretched transient placement, and OLA-stretched dust resynthesis.
+
 use std::f64::consts::PI;
 
 use crate::ear_space::{hz_from_erb, CosineEarFilterbank};
@@ -104,7 +106,10 @@ pub fn synthesize_tonal_layer(
                 (e0 + alpha * (e1 - e0), a0 + alpha * (a1 - a0))
             } else {
                 let p = &pts[pts.len() - 1];
-                (p.erb_smooth + p.erb_drift, (p.amp_smooth + p.amp_drift).max(0.0))
+                (
+                    p.erb_smooth + p.erb_drift,
+                    (p.amp_smooth + p.amp_drift).max(0.0),
+                )
             };
 
             let freq_hz = hz_from_erb(erb_total.max(0.0));
@@ -226,18 +231,17 @@ fn stretch_residual_ola(raw: &[f64], total_samples: usize, stretch: f64) -> Vec<
     let mut out = vec![0.0; total_samples];
     let mut norm = vec![0.0; total_samples];
 
-    let num_grains = (total_samples + syn_hop - 1) / syn_hop;
+    let num_grains = total_samples.div_ceil(syn_hop);
     for m in 0..num_grains {
         let out_start = m * syn_hop;
         let ana_start = ((out_start as f64) / stretch).round() as usize;
 
-        for i in 0..grain_len {
+        for (i, &w) in hann.iter().enumerate() {
             let out_idx = out_start + i;
             if out_idx >= total_samples {
                 break;
             }
             let ana_idx = reflect_index(ana_start + i, raw.len());
-            let w = hann[i];
             let s = raw[ana_idx];
             if s.is_finite() {
                 out[out_idx] += w * s;
@@ -279,7 +283,9 @@ fn sample_envelope_linear(env: &[f64], out_frame: usize, stretch: f64) -> f64 {
 
 /// Deterministic zero-mean, unit-RMS noise excitation for unseeded shimmer bands (`orig <= 1e-12 && target > 1e-12`).
 fn deterministic_shimmer_seed(ch: usize, len: usize) -> Vec<f64> {
-    let mut state = (ch as u64).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut state = (ch as u64)
+        .wrapping_add(1)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut out = Vec::with_capacity(len);
     // Uniform on [-sqrt(3), sqrt(3)] has variance 1.0 (RMS = 1.0).
     let scale = 3.0_f64.sqrt();
@@ -325,15 +331,19 @@ pub fn synthesize_dust_layer(
     let is_unity_stretch = (stretch - 1.0).abs() < 1e-9;
 
     let stretched_frames = ((dust.num_frames as f64) * stretch).round().max(1.0) as usize;
-    let min_frames_for_len = (total_samples + hop - 1) / hop + 2;
+    let min_frames_for_len = total_samples.div_ceil(hop) + 2;
     let out_frames = if is_unity_stretch {
         dust.num_frames.max(min_frames_for_len)
     } else {
         stretched_frames.max(min_frames_for_len)
     };
 
-    for ch in 0..num_channels {
-        let raw = dust.raw_residual.get(ch).map(|v| v.as_slice()).unwrap_or(&[]);
+    for (ch, ch_out) in out.iter_mut().enumerate() {
+        let raw = dust
+            .raw_residual
+            .get(ch)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
 
         let mut stretched_residual = if is_unity_stretch {
             let mut buf = vec![0.0; total_samples];
@@ -352,8 +362,14 @@ pub fn synthesize_dust_layer(
         let mut has_unseeded_excite = false;
 
         for b in 0..num_bands {
-            let orig_band = orig_ch.and_then(|bands| bands.get(b)).map(|v| v.as_slice()).unwrap_or(&[]);
-            let target_band = target_ch.and_then(|bands| bands.get(b)).map(|v| v.as_slice()).unwrap_or(&[]);
+            let orig_band = orig_ch
+                .and_then(|bands| bands.get(b))
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let target_band = target_ch
+                .and_then(|bands| bands.get(b))
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
 
             for f in 0..out_frames {
                 let orig = sample_envelope_linear(orig_band, f, stretch).max(0.0);
@@ -391,9 +407,9 @@ pub fn synthesize_dust_layer(
             }
         }
 
-        for n in 0..total_samples {
-            let s = asymmetric_warmth(warmth.drive, warmth.asymmetry, shaped[n]);
-            out[ch][n] = if s.is_finite() { s } else { 0.0 };
+        for (slot, &s_sh) in ch_out.iter_mut().zip(shaped.iter()) {
+            let s = asymmetric_warmth(warmth.drive, warmth.asymmetry, s_sh);
+            *slot = if s.is_finite() { s } else { 0.0 };
         }
     }
 
@@ -434,7 +450,8 @@ impl CoherentSynthesizer for PhaseCoherentSynthesizer {
         } else {
             48
         };
-        let filterbank = CosineEarFilterbank::new(anatomy.sample_rate, fft_size, hop_size, num_bands);
+        let filterbank =
+            CosineEarFilterbank::new(anatomy.sample_rate, fft_size, hop_size, num_bands);
 
         let y_tonal = synthesize_tonal_layer(
             &anatomy.tonal,
@@ -460,16 +477,16 @@ impl CoherentSynthesizer for PhaseCoherentSynthesizer {
         );
 
         let mut channels = vec![vec![0.0; out_samples]; num_channels];
-        for ch in 0..num_channels {
+        for (ch, ch_out) in channels.iter_mut().enumerate() {
             let t_ch = y_tonal.get(ch);
             let tr_ch = y_transient.get(ch);
             let d_ch = y_dust.get(ch);
-            for n in 0..out_samples {
+            for (n, slot) in ch_out.iter_mut().enumerate() {
                 let s_t = t_ch.and_then(|v| v.get(n)).copied().unwrap_or(0.0);
                 let s_tr = tr_ch.and_then(|v| v.get(n)).copied().unwrap_or(0.0);
                 let s_d = d_ch.and_then(|v| v.get(n)).copied().unwrap_or(0.0);
                 let sum = s_t + s_tr + s_d;
-                channels[ch][n] = soft_ceiling(sum);
+                *slot = soft_ceiling(sum);
             }
         }
 
@@ -570,13 +587,7 @@ mod tests {
             }],
         };
 
-        let y = synthesize_transient_layer(
-            &transients,
-            20000,
-            1,
-            2.0,
-            LayerWarmthState::default(),
-        );
+        let y = synthesize_transient_layer(&transients, 20000, 1, 2.0, LayerWarmthState::default());
         assert!((y[0][10000] - 0.9).abs() < 1e-12);
         assert!((y[0][10001] - (-0.45)).abs() < 1e-12);
         assert_eq!(y[0][9949], 0.0);
@@ -628,7 +639,10 @@ mod tests {
             warmth,
         );
         let max_abs = y[0].iter().map(|s| s.abs()).fold(0.0_f64, f64::max);
-        assert!(max_abs > 1e-3, "expected asymmetric per-partial harmonics, got {max_abs}");
+        assert!(
+            max_abs > 1e-3,
+            "expected asymmetric per-partial harmonics, got {max_abs}"
+        );
     }
 
     #[test]
@@ -665,6 +679,9 @@ mod tests {
         assert_eq!(y[0].len(), 4096);
         assert!(y[0].iter().all(|s| s.is_finite()));
         let energy: f64 = y[0].iter().map(|s| s * s).sum();
-        assert!(energy > 1e-6, "expected shimmer excitation energy > 1e-6, got {energy}");
+        assert!(
+            energy > 1e-6,
+            "expected shimmer excitation energy > 1e-6, got {energy}"
+        );
     }
 }

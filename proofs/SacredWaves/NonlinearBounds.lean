@@ -4,13 +4,7 @@ import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.Positivity
 
 /-!
-# NonlinearBounds
-
-Formalizes Phase 2 per-layer nonlinear bounds:
-- `asymmetricWarmth`: strictly bounded (`|W| < 1`), zero-DC (`W 0 = 0`), strictly monotone saturator.
-- `bucketSqueeze`: per-bucket dynamic compression with bounded gain `|g(x)| ≤ M * |x|`.
-- `steppedFracture`: stepped digital quantization that is strictly passive (`|Q(x)| ≤ |x|`) with bounded step error (`|Q(x) - x| ≤ Δ`).
-- `transientDuckGain`: bounded passive cross-layer ducking (`|(1 - duck) * x| ≤ |x|`).
+Formalizes per-layer nonlinear bounds covering zero-DC bounded monotone saturation, bounded-gain dynamic compression, passive stepped fracture, and passive cross-layer ducking.
 -/
 
 namespace SacredWaves

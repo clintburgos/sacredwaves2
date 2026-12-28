@@ -1,3 +1,6 @@
+//! Lossless and compressed audio decoding, multichannel downmixing, and multi-bit-depth WAV encoding.
+
+use std::f64::consts::FRAC_1_SQRT_2;
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -80,8 +83,8 @@ pub fn load_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioBuf
         ));
     }
 
-    let looks_like_wav =
-        is_wav_hint(hint_ext) || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE");
+    let looks_like_wav = is_wav_hint(hint_ext)
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE");
 
     if looks_like_wav {
         if let Ok(buf) = decode_wav_reader(Cursor::new(bytes)) {
@@ -416,11 +419,7 @@ fn decode_with_symphonia(
 
     let track_id = track.id;
     let mut sample_rate = track.codec_params.sample_rate.unwrap_or(0);
-    let mut num_channels = track
-        .codec_params
-        .channels
-        .map(|c| c.count())
-        .unwrap_or(0);
+    let mut num_channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(0);
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
@@ -510,14 +509,11 @@ fn normalize_audio_buffer(mut audio: AudioBuffer) -> Result<AudioBuffer, SculptE
         ));
     }
 
-    let min_len = audio
-        .channels
-        .iter()
-        .map(|ch| ch.len())
-        .min()
-        .unwrap_or(0);
+    let min_len = audio.channels.iter().map(|ch| ch.len()).min().unwrap_or(0);
     if min_len == 0 {
-        return Err(SculptError::InvalidAudio("audio buffer is empty".to_string()));
+        return Err(SculptError::InvalidAudio(
+            "audio buffer is empty".to_string(),
+        ));
     }
 
     for ch in &mut audio.channels {
@@ -535,18 +531,18 @@ fn normalize_audio_buffer(mut audio: AudioBuffer) -> Result<AudioBuffer, SculptE
 
     if n_ch == 6 {
         // Standard 5.1 layout: [L, R, C, LFE, Ls, Rs]
-        let norm = 1.0 / (1.0 + 0.7071067811865476 + 0.5 + 0.7071067811865476);
+        let norm = 1.0 / (1.0 + FRAC_1_SQRT_2 + 0.5 + FRAC_1_SQRT_2);
         for i in 0..min_len {
-            let c = audio.channels[2][i] * 0.7071067811865476;
+            let c = audio.channels[2][i] * FRAC_1_SQRT_2;
             let lfe = audio.channels[3][i] * 0.5;
-            left[i] = (audio.channels[0][i] + c + lfe + audio.channels[4][i] * 0.7071067811865476)
-                * norm;
-            right[i] = (audio.channels[1][i] + c + lfe + audio.channels[5][i] * 0.7071067811865476)
-                * norm;
+            left[i] =
+                (audio.channels[0][i] + c + lfe + audio.channels[4][i] * FRAC_1_SQRT_2) * norm;
+            right[i] =
+                (audio.channels[1][i] + c + lfe + audio.channels[5][i] * FRAC_1_SQRT_2) * norm;
         }
     } else if n_ch == 8 {
         // 7.1 surround layout: [L, R, C, LFE, Ls, Rs, Lrs, Rrs]
-        let s = 0.7071067811865476;
+        let s = FRAC_1_SQRT_2;
         let norm = 1.0 / (1.0 + s + 0.5 + s + s);
         for i in 0..min_len {
             let c = audio.channels[2][i] * s;
@@ -592,7 +588,10 @@ mod tests {
     fn roundtrip_pcm16_pcm24_float32_bytes() {
         let audio = AudioBuffer {
             sample_rate: 48_000,
-            channels: vec![vec![0.0, 0.5, -0.5, 1.5, -1.5], vec![0.25, -0.25, 0.0, 0.8, -0.8]],
+            channels: vec![
+                vec![0.0, 0.5, -0.5, 1.5, -1.5],
+                vec![0.25, -0.25, 0.0, 0.8, -0.8],
+            ],
         };
 
         let b16 = encode_wav_bytes(&audio, ExportBitDepth::Pcm16).unwrap();
@@ -618,7 +617,12 @@ mod tests {
     fn downmix_multichannel_and_trim() {
         let raw = AudioBuffer {
             sample_rate: 44_100,
-            channels: vec![vec![1.0; 100], vec![1.0; 100], vec![1.0; 100], vec![1.0; 100]],
+            channels: vec![
+                vec![1.0; 100],
+                vec![1.0; 100],
+                vec![1.0; 100],
+                vec![1.0; 100],
+            ],
         };
         let norm = normalize_audio_buffer(raw).unwrap();
         assert_eq!(norm.channels.len(), 2);
@@ -685,6 +689,9 @@ mod tests {
             .expect("load_audio_bytes should decode 7.1 m4a");
         assert_eq!(buf_from_bytes.channels.len(), 2);
         assert_eq!(buf_from_bytes.sample_rate, buf_from_path.sample_rate);
-        assert_eq!(buf_from_bytes.channels[0].len(), buf_from_path.channels[0].len());
+        assert_eq!(
+            buf_from_bytes.channels[0].len(),
+            buf_from_path.channels[0].len()
+        );
     }
 }

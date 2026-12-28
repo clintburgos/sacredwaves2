@@ -1,10 +1,10 @@
+//! Perceptual descriptor extraction and Phase 1 macro-lens warps across tonal, transient, and dust morphologies.
+
 use std::collections::BTreeMap;
 
 use crate::ear_space::{erb_from_hz, hz_from_erb};
 use crate::psychoacoustics::plomp_levelt_roughness;
-use crate::types::{
-    ExtractedMacroProfile, MacroControls, MacroExtractor, SoundAnatomy,
-};
+use crate::types::{ExtractedMacroProfile, MacroControls, MacroExtractor, SoundAnatomy};
 
 #[derive(Clone, Debug, Default)]
 pub struct DefaultMacroExtractor;
@@ -87,8 +87,8 @@ impl MacroExtractor for DefaultMacroExtractor {
 
             if num_bands > 0 && ev.band_energies.len() == num_bands && be_sum > 1e-18 {
                 let scale = ev_e / be_sum;
-                for b in 0..num_bands {
-                    hist[b] += ev.band_energies[b].max(0.0) * scale;
+                for (h, &be) in hist.iter_mut().zip(ev.band_energies.iter()) {
+                    *h += be.max(0.0) * scale;
                 }
             }
         }
@@ -135,22 +135,22 @@ impl MacroExtractor for DefaultMacroExtractor {
         let mut mean_erb_centroid = 0.0;
         let mut spectral_spread_erb = 0.0;
         if hist_sum > 1e-18 && anatomy.grid.band_center_erb.len() == num_bands {
-            for b in 0..num_bands {
-                mean_erb_centroid += hist[b] * anatomy.grid.band_center_erb[b];
+            for (&h, &center) in hist.iter().zip(anatomy.grid.band_center_erb.iter()) {
+                mean_erb_centroid += h * center;
             }
             let mut var = 0.0;
-            for b in 0..num_bands {
-                let d = anatomy.grid.band_center_erb[b] - mean_erb_centroid;
-                var += hist[b] * d * d;
+            for (&h, &center) in hist.iter().zip(anatomy.grid.band_center_erb.iter()) {
+                let d = center - mean_erb_centroid;
+                var += h * d * d;
             }
             spectral_spread_erb = var.max(0.0).sqrt();
         }
 
         let sub_bass_ratio = if hist_sum > 1e-18 && anatomy.grid.band_center_hz.len() == num_bands {
             let mut s = 0.0;
-            for b in 0..num_bands {
-                if anatomy.grid.band_center_hz[b] < 100.0 {
-                    s += hist[b];
+            for (&h, &hz) in hist.iter().zip(anatomy.grid.band_center_hz.iter()) {
+                if hz < 100.0 {
+                    s += h;
                 }
             }
             s.clamp(0.0, 1.0)
@@ -515,8 +515,10 @@ mod tests {
     #[test]
     fn identity_macros_is_exact_noop() {
         let a = sample_anatomy();
-        let mut macros = MacroControls::default();
-        macros.time_stretch = 2.0; // time_stretch is passed to synthesizer, not Phase 1 anatomy warp
+        let macros = MacroControls {
+            time_stretch: 2.0, // time_stretch is passed to synthesizer, not Phase 1 anatomy warp
+            ..Default::default()
+        };
         let b = apply_phase1_macros(&a, &macros, 100.0, 1.0, false);
         assert_eq!(
             b.tonal.tracks[0].points[0].erb_smooth,
@@ -536,9 +538,11 @@ mod tests {
     #[test]
     fn pitch_shift_respects_sub_clean_and_dispersion_anchors_lowest_partial() {
         let a = sample_anatomy();
-        let mut macros = MacroControls::default();
-        macros.pitch_shift_erb = 3.0;
-        macros.dispersion_stretch = 2.0;
+        let macros = MacroControls {
+            pitch_shift_erb: 3.0,
+            dispersion_stretch: 2.0,
+            ..Default::default()
+        };
         let b = apply_phase1_macros(&a, &macros, 100.0, 1.0, false);
 
         let e0 = a.tonal.tracks[0].points[0].erb_smooth;

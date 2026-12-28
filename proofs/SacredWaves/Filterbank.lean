@@ -7,9 +7,7 @@ import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.Ring
 
 /-!
-# Filterbank
-Formalizes partition-of-unity perceptual filterbank reconstruction, energy conservation,
-per-band energy bounds, and exact 3-morphology split identity.
+Formalizes partition-of-unity perceptual filterbank reconstruction, energy conservation, per-band energy bounds, and the 3-morphology split identity.
 -/
 
 namespace SacredWaves

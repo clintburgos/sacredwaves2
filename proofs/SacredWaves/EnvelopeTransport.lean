@@ -8,14 +8,7 @@ import Mathlib.Tactic.Positivity
 import Mathlib.Tactic.Ring
 
 /-!
-# EnvelopeTransport
-
-Formalizes Phase 3 & Phase 4 envelope transport and psychoacoustic invariants:
-- `envelopeLerp`: linear blend of discrete probability envelopes conserving mass `1` and nonnegativity.
-- `quantilePushforward`: McCann quantile-displacement pushforward conserving mass `1` and nonnegativity.
-- `displaceQuant` / `W1Quant`: constant-speed `W1` transport in quantile space.
-- `plompLeveltRoughness`: normalized critical-band Plomp-Levelt roughness kernel bounded in `[0, 1]`.
-- `subLockFrequency`: `<100 Hz` sub-bass zero-drift fundamental preservation.
+Formalizes mass-conserving envelope interpolation and quantile pushforward transport, constant-speed W1 geodesics, bounded Plomp–Levelt roughness, and sub-bass fundamental locking.
 -/
 
 namespace SacredWaves

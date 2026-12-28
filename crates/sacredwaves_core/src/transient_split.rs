@@ -1,3 +1,5 @@
+//! Lookahead broadband crest transient detection, overlap-safe waveform isolation, and identity residual subtraction.
+
 use num_complex::Complex;
 use rustfft::FftPlanner;
 
@@ -15,10 +17,7 @@ fn median_of(values: &[f64]) -> f64 {
     if buf.len() % 2 == 1 {
         buf[mid]
     } else {
-        let lower = buf[..mid]
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
+        let lower = buf[..mid].iter().copied().fold(f64::NEG_INFINITY, f64::max);
         0.5 * (lower + buf[mid])
     }
 }
@@ -38,9 +37,7 @@ fn compute_stft_band_energies(
     let total_samples = pcm.len();
 
     let hann: Vec<f64> = (0..fft_size)
-        .map(|j| {
-            0.5 * (1.0 - (2.0 * std::f64::consts::PI * j as f64 / fft_size as f64).cos())
-        })
+        .map(|j| 0.5 * (1.0 - (2.0 * std::f64::consts::PI * j as f64 / fft_size as f64).cos()))
         .collect();
 
     let mut band_energies = vec![vec![0.0; num_frames]; num_bands];
@@ -63,25 +60,24 @@ fn compute_stft_band_energies(
         fft.process(&mut buf);
 
         if band_weights.len() == num_bands && !band_weights.is_empty() {
-            for b in 0..num_bands {
-                let wb = &band_weights[b];
+            for (row, wb) in band_energies.iter_mut().zip(band_weights.iter()) {
                 let bins = wb.len().min(half_fft + 1);
                 let mut e = 0.0;
-                for k in 0..bins {
-                    e += wb[k] * buf[k].norm_sqr() * inv_n2;
+                for (&w, &c) in wb[..bins].iter().zip(buf[..bins].iter()) {
+                    e += w * c.norm_sqr() * inv_n2;
                 }
-                band_energies[b][f] = e;
+                row[f] = e;
             }
         } else {
             let bins_per_band = ((half_fft + 1) / num_bands.max(1)).max(1);
-            for b in 0..num_bands {
+            for (b, row) in band_energies.iter_mut().enumerate() {
                 let k_start = b * bins_per_band;
                 let k_end = ((b + 1) * bins_per_band).min(half_fft + 1);
                 let mut e = 0.0;
-                for k in k_start..k_end {
-                    e += buf[k].norm_sqr() * inv_n2;
+                for bin in &buf[k_start..k_end] {
+                    e += bin.norm_sqr() * inv_n2;
                 }
-                band_energies[b][f] = e;
+                row[f] = e;
             }
         }
     }
@@ -101,21 +97,25 @@ fn extract_band_masked_segment(
     grid_fft_size: usize,
 ) -> Vec<f64> {
     let total_samples = pcm.len();
-    let n_fft = duration_samples.next_power_of_two().max(grid_fft_size).max(64);
+    let n_fft = duration_samples
+        .next_power_of_two()
+        .max(grid_fft_size)
+        .max(64);
     let mut planner = FftPlanner::<f64>::new();
     let fft_fwd = planner.plan_fft_forward(n_fft);
     let fft_inv = planner.plan_fft_inverse(n_fft);
 
     let mut buf = vec![Complex::new(0.0, 0.0); n_fft];
-    for i in 0..duration_samples {
+    for (i, slot) in buf.iter_mut().take(duration_samples).enumerate() {
         let pos = peak_sample as isize - half_win as isize + i as isize;
         if pos >= 0 && (pos as usize) < total_samples {
             // Pre-window gently inside FFT to suppress circular wrap artifacts
             let w = 0.5
                 * (1.0
-                    - (2.0 * std::f64::consts::PI * i as f64 / (duration_samples - 1).max(1) as f64)
+                    - (2.0 * std::f64::consts::PI * i as f64
+                        / (duration_samples - 1).max(1) as f64)
                         .cos());
-            buf[i] = Complex::new(pcm[pos as usize] * w, 0.0);
+            *slot = Complex::new(pcm[pos as usize] * w, 0.0);
         }
     }
 
@@ -127,7 +127,7 @@ fn extract_band_masked_segment(
 
     let mut bin_gain = vec![1.0_f64; half_n + 1];
     if band_weights.len() == num_bands && !band_weights.is_empty() && grid_half > 0 {
-        for k in 0..=half_n {
+        for (k, gain_slot) in bin_gain.iter_mut().enumerate() {
             let gk_f = (k as f64 * grid_half as f64) / half_n.max(1) as f64;
             let gk0 = (gk_f.floor() as usize).min(grid_half);
             let gk1 = (gk0 + 1).min(grid_half);
@@ -143,7 +143,7 @@ fn extract_band_masked_segment(
                     wsum += w;
                 }
             }
-            bin_gain[k] = if wsum > 1e-12 {
+            *gain_slot = if wsum > 1e-12 {
                 (m / wsum).clamp(0.0, 1.0)
             } else {
                 1.0
@@ -208,10 +208,10 @@ fn overlap_safe_tapers(
 
     let mut weight_sum = vec![0.0_f64; total_samples];
     for &peak in peak_samples {
-        for i in 0..duration_samples {
+        for (i, &h) in hann.iter().enumerate() {
             let pos = peak as isize - half_win as isize + i as isize;
             if pos >= 0 && (pos as usize) < total_samples {
-                weight_sum[pos as usize] += hann[i];
+                weight_sum[pos as usize] += h;
             }
         }
     }
@@ -239,10 +239,7 @@ pub fn extract_transients(
     let num_channels = audio.channels.len();
     let total_samples = audio.channels.first().map_or(0, Vec::len);
     if num_channels == 0 || total_samples == 0 || audio.sample_rate == 0 {
-        return (
-            TransientLayer { events: Vec::new() },
-            audio.clone(),
-        );
+        return (TransientLayer { events: Vec::new() }, audio.clone());
     }
 
     let grid = filterbank.grid();
@@ -250,7 +247,7 @@ pub fn extract_transients(
     let fft_size = grid.fft_size.max(64);
     let hop_size = grid.hop_size.max(1);
     let num_bands = grid.num_bands.max(1);
-    let num_frames = (total_samples + hop_size - 1) / hop_size;
+    let num_frames = total_samples.div_ceil(hop_size);
 
     // 1. Per-channel STFT band energies + mid/sum band energy
     let ch_band_energies: Vec<Vec<Vec<f64>>> = audio
@@ -269,10 +266,10 @@ pub fn extract_transients(
         .collect();
 
     let mut mid_band_energies = vec![vec![0.0; num_frames]; num_bands];
-    for ch in 0..num_channels {
-        for b in 0..num_bands {
-            for f in 0..num_frames {
-                mid_band_energies[b][f] += ch_band_energies[ch][b][f] / num_channels as f64;
+    for ch_bands in &ch_band_energies {
+        for (mid_row, ch_row) in mid_band_energies.iter_mut().zip(ch_bands.iter()) {
+            for (m, &c) in mid_row.iter_mut().zip(ch_row.iter()) {
+                *m += c / num_channels as f64;
             }
         }
     }
@@ -299,10 +296,7 @@ pub fn extract_transients(
         .fold(0.0_f64, f64::max);
 
     if global_max_energy <= 1e-18 {
-        return (
-            TransientLayer { events: Vec::new() },
-            audio.clone(),
-        );
+        return (TransientLayer { events: Vec::new() }, audio.clone());
     }
 
     // 3. Per-band causal+anti-causal median-normalized temporal crest score S_b(t)
@@ -311,7 +305,7 @@ pub fn extract_transients(
     let mut band_masks = vec![vec![0.0_f64; num_frames]; num_bands];
     let mut onset_score = vec![0.0_f64; num_frames];
 
-    for f in 0..num_frames {
+    for (f, score_slot) in onset_score.iter_mut().enumerate() {
         let u_start = f.saturating_sub(med_radius);
         let u_end = (f + med_radius + 1).min(num_frames);
 
@@ -349,7 +343,7 @@ pub fn extract_transients(
         let mean_log_crest = sum_log_crest / num_bands as f64;
         // Require broadband impulsive crest across perceptual bands
         if broadband_frac >= 0.22 && mean_log_crest >= 0.35 && total_e > 1e-7 * global_max_energy {
-            onset_score[f] = mean_log_crest * (0.5 + broadband_frac);
+            *score_slot = mean_log_crest * (0.5 + broadband_frac);
         }
     }
 
@@ -361,10 +355,12 @@ pub fn extract_transients(
             continue;
         }
         let left = if f > 0 { onset_score[f - 1] } else { 0.0 };
-        let right = if f + 1 < num_frames { onset_score[f + 1] } else { 0.0 };
-        if s >= left && s > right {
-            candidates.push((f, s));
-        } else if f + 1 == num_frames && s >= left {
+        let right = if f + 1 < num_frames {
+            onset_score[f + 1]
+        } else {
+            0.0
+        };
+        if (f + 1 == num_frames || s > right) && s >= left {
             candidates.push((f, s));
         }
     }
@@ -399,9 +395,8 @@ pub fn extract_transients(
                     .sum()
             }
         };
-        let raw_power_at = |n: usize| -> f64 {
-            audio.channels.iter().map(|ch| ch[n] * ch[n]).sum()
-        };
+        let raw_power_at =
+            |n: usize| -> f64 { audio.channels.iter().map(|ch| ch[n] * ch[n]).sum() };
 
         let mut best_raw_sample = center;
         let mut best_raw_power = -1.0_f64;
@@ -512,9 +507,14 @@ pub fn extract_transients(
         let mask: Vec<f64> = (0..num_bands).map(|b| band_masks[b][frame_idx]).collect();
         let taper = &tapers[idx];
 
-        for ch in 0..num_channels {
+        for (ch, (pcm, ch_bands)) in audio
+            .channels
+            .iter()
+            .zip(ch_band_energies.iter())
+            .enumerate()
+        {
             let seg = extract_band_masked_segment(
-                &audio.channels[ch],
+                pcm,
                 peak_sample,
                 half_win,
                 duration_samples,
@@ -522,14 +522,13 @@ pub fn extract_transients(
                 &grid.band_weights,
                 fft_size,
             );
-            let local_waveform: Vec<f64> = seg
-                .iter()
-                .zip(taper.iter())
-                .map(|(&s, &t)| s * t)
-                .collect();
+            let local_waveform: Vec<f64> =
+                seg.iter().zip(taper.iter()).map(|(&s, &t)| s * t).collect();
 
-            let band_energies: Vec<f64> = (0..num_bands)
-                .map(|b| ch_band_energies[ch][b][frame_idx] * mask[b])
+            let band_energies: Vec<f64> = ch_bands
+                .iter()
+                .zip(mask.iter())
+                .map(|(row, &m)| row[frame_idx] * m)
                 .collect();
 
             events.push(TransientEvent {
@@ -557,13 +556,12 @@ pub fn extract_transients(
     );
 
     let mut res_channels = Vec::with_capacity(num_channels);
-    for ch in 0..num_channels {
-        let mut r = vec![0.0_f64; total_samples];
-        let x_t = &x_transients[ch];
-        let x_orig = &audio.channels[ch];
-        for n in 0..total_samples {
-            r[n] = x_orig[n] - x_t[n];
-        }
+    for (x_orig, x_t) in audio.channels.iter().zip(x_transients.iter()) {
+        let r: Vec<f64> = x_orig[..total_samples]
+            .iter()
+            .zip(x_t[..total_samples].iter())
+            .map(|(&o, &t)| o - t)
+            .collect();
         res_channels.push(r);
     }
 

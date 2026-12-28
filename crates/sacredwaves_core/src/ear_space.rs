@@ -1,3 +1,5 @@
+//! ERB perceptual frequency warps, mu-law loudness mapping, and partition-of-unity cosine filterbank transforms.
+
 use std::f64::consts::PI;
 use std::fmt;
 use std::sync::Arc;
@@ -115,17 +117,18 @@ impl CosineEarFilterbank {
                 if sum > 0.0 {
                     let inv_sum = 1.0 / sum;
                     let mut normalized_sum = 0.0;
-                    for b in 0..num_bands {
-                        band_weights[b][k] *= inv_sum;
-                        normalized_sum += band_weights[b][k];
+                    for row in &mut band_weights {
+                        row[k] *= inv_sum;
+                        normalized_sum += row[k];
                     }
-                    band_weights[max_b][k] = (band_weights[max_b][k] + (1.0 - normalized_sum)).max(0.0);
+                    band_weights[max_b][k] =
+                        (band_weights[max_b][k] + (1.0 - normalized_sum)).max(0.0);
                 } else {
                     // Fallback to nearest ERB center if numerical underflow occurs
                     let mut best_b = 0;
                     let mut best_dist = f64::INFINITY;
-                    for b in 0..num_bands {
-                        let dist = (e_k - band_center_erb[b]).abs();
+                    for (b, &center_erb) in band_center_erb.iter().enumerate() {
+                        let dist = (e_k - center_erb).abs();
                         if dist < best_dist {
                             best_dist = dist;
                             best_b = b;
@@ -214,10 +217,14 @@ impl EarFilterbank for CosineEarFilterbank {
 
             self.fft_forward.process(&mut fft_in);
 
-            for b in 0..num_bands {
-                let weights = &self.grid.band_weights[b];
+            for (subband_pad, weights) in subbands_pad.iter_mut().zip(self.grid.band_weights.iter())
+            {
                 band_spec[0] = fft_in[0] * weights[0];
-                let mirror_end = if has_nyquist { half_bins } else { half_bins + 1 };
+                let mirror_end = if has_nyquist {
+                    half_bins
+                } else {
+                    half_bins + 1
+                };
                 for k in 1..mirror_end {
                     let w = weights[k];
                     band_spec[k] = fft_in[k] * w;
@@ -229,7 +236,7 @@ impl EarFilterbank for CosineEarFilterbank {
 
                 self.fft_inverse.process(&mut band_spec);
 
-                let dst = &mut subbands_pad[b][start..start + fft_size];
+                let dst = &mut subband_pad[start..start + fft_size];
                 for n in 0..fft_size {
                     dst[n] += band_spec[n].re * inv_n * self.window[n];
                 }
@@ -241,8 +248,8 @@ impl EarFilterbank for CosineEarFilterbank {
             let denom = norm[pad + i];
             if denom > 1e-15 {
                 let inv_denom = 1.0 / denom;
-                for b in 0..num_bands {
-                    out[b][i] = subbands_pad[b][pad + i] * inv_denom;
+                for (out_band, pad_band) in out.iter_mut().zip(subbands_pad.iter()) {
+                    out_band[i] = pad_band[pad + i] * inv_denom;
                 }
             }
         }
@@ -322,7 +329,11 @@ impl EarFilterbank for CosineEarFilterbank {
             }
 
             fft_buf[0] *= bin_gains[0];
-            let mirror_end = if has_nyquist { half_bins } else { half_bins + 1 };
+            let mirror_end = if has_nyquist {
+                half_bins
+            } else {
+                half_bins + 1
+            };
             for k in 1..mirror_end {
                 let g = bin_gains[k];
                 fft_buf[k] *= g;
@@ -417,7 +428,7 @@ mod tests {
                 "analyze/synthesize null {db_sub} dB for len={len}"
             );
 
-            let num_gain_frames = (len + 511) / 512 + 1;
+            let num_gain_frames = len.div_ceil(512) + 1;
             let ones = vec![vec![1.0_f64; num_gain_frames]; 48];
             let shaped = fb.shape_bands_time(&pcm, &ones);
             let db_shape = residual_db(&pcm, &shaped);

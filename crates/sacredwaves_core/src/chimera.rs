@@ -1,3 +1,5 @@
+//! Cross-sound morphology grafting using time alignment, ERB grid mapping, and 1D optimal-transport body interpolation.
+
 use crate::types::{
     AlignmentMode, ChimeraComposer, ChimeraParams, DustLayer, PartialPoint, PartialTrack,
     SculptError, SoundAnatomy, TonalLayer, TransientEvent, TransientLayer,
@@ -187,10 +189,10 @@ fn clamp_unit(t: f64) -> f64 {
 fn normalize_distribution(p: &[f64], len: usize) -> Vec<f64> {
     let mut norm = vec![0.0; len];
     let mut sum = 0.0;
-    for i in 0..len {
+    for (i, slot) in norm.iter_mut().enumerate() {
         let v = p.get(i).copied().unwrap_or(0.0);
         let clean = if v.is_finite() && v > 0.0 { v } else { 0.0 };
-        norm[i] = clean;
+        *slot = clean;
         sum += clean;
     }
     if sum > 1e-18 {
@@ -305,10 +307,10 @@ fn adapt_channels(donor: &SoundAnatomy, target_channels: usize) -> SoundAnatomy 
         let mut mono_raw = vec![0.0; len];
         let l = &donor.dust.raw_residual[0];
         let r = &donor.dust.raw_residual[1];
-        for i in 0..len {
+        for (i, slot) in mono_raw.iter_mut().enumerate() {
             let lv = l.get(i).copied().unwrap_or(0.0);
             let rv = r.get(i).copied().unwrap_or(0.0);
-            mono_raw[i] = 0.5 * (lv + rv);
+            *slot = 0.5 * (lv + rv);
         }
         out.dust.raw_residual = vec![mono_raw];
 
@@ -406,8 +408,8 @@ fn average_two_channel_envelopes(
     num_frames: usize,
 ) -> Vec<Vec<f64>> {
     let mut out = vec![vec![0.0; num_frames]; num_bands];
-    for b in 0..num_bands {
-        for f in 0..num_frames {
+    for (b, row_out) in out.iter_mut().enumerate() {
+        for (f, slot) in row_out.iter_mut().enumerate() {
             let lv = l
                 .and_then(|c| c.get(b))
                 .and_then(|row| row.get(f))
@@ -418,7 +420,7 @@ fn average_two_channel_envelopes(
                 .and_then(|row| row.get(f))
                 .copied()
                 .unwrap_or(lv);
-            out[b][f] = 0.5 * (lv + rv);
+            *slot = 0.5 * (lv + rv);
         }
     }
     out
@@ -583,10 +585,7 @@ fn rescale_partial_tracks(
     out
 }
 
-fn resample_envelopes_time(
-    envs: &[Vec<Vec<f64>>],
-    target_frames: usize,
-) -> Vec<Vec<Vec<f64>>> {
+fn resample_envelopes_time(envs: &[Vec<Vec<f64>>], target_frames: usize) -> Vec<Vec<Vec<f64>>> {
     let target_frames = target_frames.max(1);
     envs.iter()
         .map(|ch_bands| {
@@ -696,8 +695,7 @@ fn map_donor_to_host_space(donor: &SoundAnatomy, host: &SoundAnatomy) -> SoundAn
         new_num_frames,
     );
 
-    let mapped_tracks =
-        rescale_partial_tracks(&adapted.tonal.tracks, frame_scale, new_num_frames);
+    let mapped_tracks = rescale_partial_tracks(&adapted.tonal.tracks, frame_scale, new_num_frames);
 
     let mapped_events: Vec<TransientEvent> = adapted
         .transients
@@ -777,9 +775,14 @@ fn align_donor_to_host(
     host_hop_size: usize,
     mode: AlignmentMode,
 ) -> SoundAnatomy {
-    let donor_samples = donor
-        .total_samples
-        .max(donor.dust.raw_residual.first().map(|v| v.len()).unwrap_or(0));
+    let donor_samples = donor.total_samples.max(
+        donor
+            .dust
+            .raw_residual
+            .first()
+            .map(|v| v.len())
+            .unwrap_or(0),
+    );
     let donor_frames = donor.dust.num_frames.max(1);
 
     if donor_samples == host_samples && donor_frames == host_frames {
@@ -787,12 +790,14 @@ fn align_donor_to_host(
     }
 
     match mode {
-        AlignmentMode::TrimOrPadToHost => {
-            align_trim_or_pad(donor, host_samples, host_frames)
-        }
-        AlignmentMode::LoopDonor => {
-            align_loop(donor, host_samples, host_frames, host_sample_rate, host_hop_size)
-        }
+        AlignmentMode::TrimOrPadToHost => align_trim_or_pad(donor, host_samples, host_frames),
+        AlignmentMode::LoopDonor => align_loop(
+            donor,
+            host_samples,
+            host_frames,
+            host_sample_rate,
+            host_hop_size,
+        ),
         AlignmentMode::StretchDonorToHost => {
             align_stretch(donor, host_samples, host_frames, host_hop_size)
         }
@@ -811,7 +816,10 @@ fn align_trim_or_pad(
     for ch in &mut out.dust.raw_residual {
         ch.resize(host_samples, 0.0);
     }
-    for env_set in [&mut out.dust.orig_band_envelopes, &mut out.dust.band_envelopes] {
+    for env_set in [
+        &mut out.dust.orig_band_envelopes,
+        &mut out.dust.band_envelopes,
+    ] {
         for ch_bands in env_set.iter_mut() {
             for row in ch_bands.iter_mut() {
                 row.resize(host_frames, 0.0);
@@ -864,8 +872,7 @@ fn loop_raw_with_crossfade(src: &[f64], target_len: usize, fade_samples: usize) 
     let mut copy_idx = 0usize;
     while start < target_len {
         let end = (start + src.len()).min(target_len);
-        for pos in start..end {
-            let k = pos - start;
+        for (k, slot) in out[start..end].iter_mut().enumerate() {
             let mut w = 1.0;
             if copy_idx > 0 && k < fade {
                 w *= (k as f64) / (fade as f64);
@@ -874,7 +881,7 @@ fn loop_raw_with_crossfade(src: &[f64], target_len: usize, fade_samples: usize) 
                 let tail_k = src.len() - 1 - k;
                 w *= (tail_k as f64) / (fade as f64);
             }
-            out[pos] += w * src[k];
+            *slot += w * src[k];
         }
         start += step;
         copy_idx += 1;
@@ -909,8 +916,7 @@ fn loop_envelopes_with_crossfade(
                     let mut copy_idx = 0usize;
                     while start < target_frames {
                         let end = (start + row.len()).min(target_frames);
-                        for f in start..end {
-                            let k = f - start;
+                        for (k, slot) in out[start..end].iter_mut().enumerate() {
                             let mut w = 1.0;
                             if copy_idx > 0 && k < fade {
                                 w *= (k as f64) / (fade as f64);
@@ -919,7 +925,7 @@ fn loop_envelopes_with_crossfade(
                                 let tail_k = row.len() - 1 - k;
                                 w *= (tail_k as f64) / (fade as f64);
                             }
-                            out[f] += (w * row[k]).max(0.0);
+                            *slot += (w * row[k]).max(0.0);
                         }
                         start += step;
                         copy_idx += 1;
@@ -940,7 +946,14 @@ fn align_loop(
 ) -> SoundAnatomy {
     let donor_samples = donor
         .total_samples
-        .max(donor.dust.raw_residual.first().map(|v| v.len()).unwrap_or(0))
+        .max(
+            donor
+                .dust
+                .raw_residual
+                .first()
+                .map(|v| v.len())
+                .unwrap_or(0),
+        )
         .max(1);
     let donor_frames = donor.dust.num_frames.max(1);
 
@@ -1053,7 +1066,11 @@ fn stretch_residual_hann_ola(src: &[f64], target_len: usize) -> Vec<f64> {
         for pos in out_pos..end {
             let k = pos - out_pos;
             let src_idx = clamped_ana + k;
-            let sample = if src_idx < src.len() { src[src_idx] } else { 0.0 };
+            let sample = if src_idx < src.len() {
+                src[src_idx]
+            } else {
+                0.0
+            };
             let w = window[k];
             out[pos] += w * sample;
             w_sum[pos] += w;
@@ -1077,7 +1094,14 @@ fn align_stretch(
 ) -> SoundAnatomy {
     let donor_samples = donor
         .total_samples
-        .max(donor.dust.raw_residual.first().map(|v| v.len()).unwrap_or(0))
+        .max(
+            donor
+                .dust
+                .raw_residual
+                .first()
+                .map(|v| v.len())
+                .unwrap_or(0),
+        )
         .max(1);
     let donor_frames = donor.dust.num_frames.max(1);
 
@@ -1134,12 +1158,7 @@ fn erb_to_band_index(erb: f64, band_center_erb: &[f64]) -> usize {
     }
 }
 
-fn apply_body_graft(
-    host: &mut SoundAnatomy,
-    donor: &SoundAnatomy,
-    t_body: f64,
-    max_ratio: f64,
-) {
+fn apply_body_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_body: f64, max_ratio: f64) {
     let num_channels = host.num_channels;
     let num_bands = host.grid.num_bands;
     let num_frames = host.dust.num_frames.max(1);
@@ -1198,8 +1217,8 @@ fn apply_body_graft(
             let donor_tonal_sum: f64 = p_donor.iter().sum();
             if donor_tonal_sum <= 1e-12 {
                 // Fallback to donor dust band envelope at (ch, f) when donor has no tonal partials here.
-                for b in 0..num_bands {
-                    p_donor[b] = donor
+                for (b, slot) in p_donor.iter_mut().enumerate() {
+                    *slot = donor
                         .dust
                         .band_envelopes
                         .get(ch)
@@ -1378,10 +1397,10 @@ fn apply_dust_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_dust: f64) 
 
         // Cross-blend time-domain stochastic residual.
         let mut blended_raw = vec![0.0; total_samples];
-        for s in 0..total_samples {
+        for (s, slot) in blended_raw.iter_mut().enumerate() {
             let hv = host_raw.get(s).copied().unwrap_or(0.0);
             let dv = donor_raw.get(s).copied().unwrap_or(0.0);
-            blended_raw[s] = (1.0 - t_dust) * hv + t_dust * dv;
+            *slot = (1.0 - t_dust) * hv + t_dust * dv;
         }
 
         // Compute per-frame empirical correlation so `orig_band_envelopes` tracks

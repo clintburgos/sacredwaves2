@@ -1,3 +1,5 @@
+//! Built-in sculpting presets, unified three-phase AnatomyOperator pipeline, and RFC 8259 JSON string escaping.
+
 use crate::types::{
     AnatomyOperator, MacroControls, NonlinearParams, PsychoParams, SculptError, SculptParams,
     SoundAnatomy,
@@ -144,9 +146,10 @@ pub fn find_preset(slug_or_name: &str) -> Option<PresetSpec> {
         return None;
     }
     let presets = builtin_presets();
-    if let Some(found) = presets.iter().find(|p| {
-        p.slug.eq_ignore_ascii_case(query) || p.name.eq_ignore_ascii_case(query)
-    }) {
+    if let Some(found) = presets
+        .iter()
+        .find(|p| p.slug.eq_ignore_ascii_case(query) || p.name.eq_ignore_ascii_case(query))
+    {
         return Some(found.clone());
     }
     let normalized = query.to_ascii_lowercase().replace('-', "_");
@@ -254,9 +257,9 @@ pub fn json_unescape(s: &str) -> Result<String, SculptError> {
             out.push(ch);
             continue;
         }
-        let esc = chars
-            .next()
-            .ok_or_else(|| SculptError::InvalidParameter("Trailing backslash in JSON string".into()))?;
+        let esc = chars.next().ok_or_else(|| {
+            SculptError::InvalidParameter("Trailing backslash in JSON string".into())
+        })?;
         match esc {
             '"' => out.push('"'),
             '\\' => out.push('\\'),

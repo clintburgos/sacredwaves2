@@ -1,3 +1,5 @@
+//! Edge-case regression tests covering silence, short buffers, DC, Nyquist, impulses, cross-rate chimeras, and M4A roundtrips.
+
 use std::f64::consts::PI;
 use std::fs;
 use std::path::PathBuf;
@@ -10,8 +12,8 @@ use sacredwaves_core::resynth::PhaseCoherentSynthesizer;
 use sacredwaves_core::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams,
     CoherentSynthesizer, DefaultChimeraComposer, DefaultMacroExtractor,
-    DefaultMorphologyDecomposer, ExportBitDepth, MacroExtractor, MorphologyDecomposer,
-    SculptParams, UnifiedAnatomyOperator,
+    DefaultMorphologyDecomposer, ExportBitDepth, MacroControls, MacroExtractor,
+    MorphologyDecomposer, NonlinearParams, PsychoParams, SculptParams, UnifiedAnatomyOperator,
 };
 
 fn assert_all_finite(buf: &AudioBuffer, label: &str) {
@@ -50,10 +52,9 @@ fn null_db(reference: &AudioBuffer, reconstructed: &AudioBuffer) -> f64 {
     let mut sig = 0.0;
     let mut err = 0.0;
     for (a, b) in reference.channels.iter().zip(&reconstructed.channels) {
-        let len = a.len().min(b.len());
-        for i in 0..len {
-            sig += a[i] * a[i];
-            let d = a[i] - b[i];
+        for (&sa, &sb) in a.iter().zip(b) {
+            sig += sa * sa;
+            let d = sa - sb;
             err += d * d;
         }
     }
@@ -89,23 +90,32 @@ fn probe_pure_silence_identity_and_extreme_excursions() {
         assert_all_finite(&id_out, "silence_identity");
         assert!(buffer_rms(&id_out) < 1e-12, "silence identity not silent");
 
-        let mut extreme = SculptParams::default();
-        extreme.extreme_physics = true;
-        extreme.macros.time_stretch = 2.0;
-        extreme.macros.pitch_shift_erb = 6.0;
-        extreme.macros.dispersion_stretch = 4.0;
-        extreme.macros.tonal_mix = 2.0;
-        extreme.macros.dust_mix = 2.0;
-        extreme.nonlinear.squeeze_amount = 1.0;
-        extreme.nonlinear.squeeze_ratio = 32.0;
-        extreme.nonlinear.warmth_drive = 12.0;
-        extreme.nonlinear.warmth_asymmetry = 1.0;
-        extreme.nonlinear.fracture_steps = 1.0;
-        extreme.nonlinear.transient_duck_tonal = 1.0;
-        extreme.nonlinear.tonal_excite_dust = 1.0;
-        extreme.psycho.dissonance_gravity = 3.0;
-        extreme.psycho.roughness_boost = 4.0;
-        extreme.psycho.missing_fundamental = 2.0;
+        let extreme = SculptParams {
+            extreme_physics: true,
+            macros: MacroControls {
+                time_stretch: 2.0,
+                pitch_shift_erb: 6.0,
+                dispersion_stretch: 4.0,
+                tonal_mix: 2.0,
+                dust_mix: 2.0,
+                ..MacroControls::default()
+            },
+            nonlinear: NonlinearParams {
+                squeeze_amount: 1.0,
+                squeeze_ratio: 32.0,
+                warmth_drive: 12.0,
+                warmth_asymmetry: 1.0,
+                fracture_steps: 1.0,
+                transient_duck_tonal: 1.0,
+                tonal_excite_dust: 1.0,
+            },
+            psycho: PsychoParams {
+                dissonance_gravity: 3.0,
+                roughness_boost: 4.0,
+                missing_fundamental: 2.0,
+                ..PsychoParams::default()
+            },
+        };
 
         let ext_out = syn.synthesize(&op.apply(&anat, &extreme), extreme.macros.time_stretch);
         assert_all_finite(&ext_out, "silence_extreme");
@@ -140,14 +150,25 @@ fn probe_short_buffers_1_17_100_and_512_samples() {
         assert_all_finite(&id_out, &format!("short_{len}_id"));
         assert_eq!(id_out.channels[0].len(), len);
         let db = null_db(&buf, &id_out);
-        assert!(db < -40.0, "short buffer len={len} identity null={db:.2} dB");
+        assert!(
+            db < -40.0,
+            "short buffer len={len} identity null={db:.2} dB"
+        );
 
         for &stretch in &[0.1_f64, 10.0_f64] {
-            let mut p = SculptParams::default();
-            p.extreme_physics = true;
-            p.macros.time_stretch = stretch;
-            p.nonlinear.warmth_drive = 12.0;
-            p.nonlinear.fracture_steps = 1.0;
+            let p = SculptParams {
+                extreme_physics: true,
+                macros: MacroControls {
+                    time_stretch: stretch,
+                    ..MacroControls::default()
+                },
+                nonlinear: NonlinearParams {
+                    warmth_drive: 12.0,
+                    fracture_steps: 1.0,
+                    ..NonlinearParams::default()
+                },
+                ..SculptParams::default()
+            };
             let out = syn.synthesize(&op.apply(&anat, &p), stretch);
             assert_all_finite(&out, &format!("short_{len}_stretch_{stretch}"));
             if len >= 10 {
@@ -190,8 +211,13 @@ fn probe_dc_offset_and_nyquist_adjacent_20khz() {
         let db = null_db(&buf, &recon);
         assert!(db < -40.0, "20kHz at {test_sr} Hz identity null={db:.2} dB");
 
-        let mut p = SculptParams::default();
-        p.macros.pitch_shift_erb = 4.0;
+        let p = SculptParams {
+            macros: MacroControls {
+                pitch_shift_erb: 4.0,
+                ..MacroControls::default()
+            },
+            ..SculptParams::default()
+        };
         let pitched = syn.synthesize(&op.apply(&anat, &p), 1.0);
         assert_all_finite(&pitched, &format!("20khz_up_{test_sr}"));
     }
@@ -217,7 +243,10 @@ fn probe_single_sample_impulse() {
 
         let stretched = syn.synthesize(&anat, 2.0);
         assert_all_finite(&stretched, &format!("impulse_{len}_2x"));
-        assert!(buffer_rms(&stretched) > 1e-5, "stretched impulse len={len} went silent");
+        assert!(
+            buffer_rms(&stretched) > 1e-5,
+            "stretched impulse len={len} went silent"
+        );
     }
 }
 
@@ -250,8 +279,12 @@ fn probe_chimera_channel_and_sample_rate_mismatches() {
         }
     };
 
-    let mono_44k = dec.decompose(&make_tone(44_100, 1, 0.25, 220.0, false)).unwrap();
-    let stereo_48k = dec.decompose(&make_tone(48_000, 2, 0.4, 330.0, true)).unwrap();
+    let mono_44k = dec
+        .decompose(&make_tone(44_100, 1, 0.25, 220.0, false))
+        .unwrap();
+    let stereo_48k = dec
+        .decompose(&make_tone(48_000, 2, 0.4, 330.0, true))
+        .unwrap();
 
     for &mode in &[
         AlignmentMode::LoopDonor,
@@ -267,14 +300,18 @@ fn probe_chimera_channel_and_sample_rate_mismatches() {
             extreme_physics: false,
         };
 
-        let c_ms = comp.compose(&mono_44k, &stereo_48k, &graft).expect("mono+stereo");
+        let c_ms = comp
+            .compose(&mono_44k, &stereo_48k, &graft)
+            .expect("mono+stereo");
         let y_ms = syn.synthesize(&c_ms, 1.0);
         assert_all_finite(&y_ms, &format!("chimera_mono44_stereo48_{mode:?}"));
         assert_eq!(y_ms.sample_rate, 44_100);
         assert_eq!(y_ms.channels.len(), 1);
         assert_eq!(y_ms.channels[0].len(), mono_44k.total_samples);
 
-        let c_sm = comp.compose(&stereo_48k, &mono_44k, &graft).expect("stereo+mono");
+        let c_sm = comp
+            .compose(&stereo_48k, &mono_44k, &graft)
+            .expect("stereo+mono");
         let y_sm = syn.synthesize(&c_sm, 1.0);
         assert_all_finite(&y_sm, &format!("chimera_stereo48_mono44_{mode:?}"));
         assert_eq!(y_sm.sample_rate, 48_000);
@@ -308,23 +345,36 @@ fn probe_extreme_parameter_excursions_and_wav_export() {
 
     for &stretch in &[0.1_f64, 10.0_f64] {
         for &diss in &[-3.0_f64, 3.0_f64] {
-            let mut p = SculptParams::default();
-            p.extreme_physics = true;
-            p.macros.time_stretch = stretch;
-            p.macros.dispersion_stretch = 6.0;
-            p.nonlinear.warmth_drive = 12.0;
-            p.nonlinear.warmth_asymmetry = if diss < 0.0 { -1.0 } else { 1.0 };
-            p.nonlinear.fracture_steps = 1.0;
-            p.nonlinear.squeeze_amount = 1.0;
-            p.nonlinear.squeeze_ratio = 32.0;
-            p.psycho.dissonance_gravity = diss;
-            p.psycho.roughness_boost = 4.0;
-            p.psycho.missing_fundamental = 1.5;
+            let p = SculptParams {
+                extreme_physics: true,
+                macros: MacroControls {
+                    time_stretch: stretch,
+                    dispersion_stretch: 6.0,
+                    ..MacroControls::default()
+                },
+                nonlinear: NonlinearParams {
+                    warmth_drive: 12.0,
+                    warmth_asymmetry: if diss < 0.0 { -1.0 } else { 1.0 },
+                    fracture_steps: 1.0,
+                    squeeze_amount: 1.0,
+                    squeeze_ratio: 32.0,
+                    ..NonlinearParams::default()
+                },
+                psycho: PsychoParams {
+                    dissonance_gravity: diss,
+                    roughness_boost: 4.0,
+                    missing_fundamental: 1.5,
+                    ..PsychoParams::default()
+                },
+            };
 
             let sculpted = op.apply(&anat, &p);
             let out = syn.synthesize(&sculpted, stretch);
             assert_all_finite(&out, &format!("extreme_stretch_{stretch}_diss_{diss}"));
-            assert_eq!(out.channels[0].len(), ((n as f64) * stretch).round() as usize);
+            assert_eq!(
+                out.channels[0].len(),
+                ((n as f64) * stretch).round() as usize
+            );
             assert!(buffer_rms(&out) > 1e-5);
 
             for &depth in &[ExportBitDepth::Pcm24, ExportBitDepth::Float32] {
@@ -354,10 +404,15 @@ fn probe_erb_zero_clamp_and_negative_pitch_shift() {
         })
         .unwrap();
 
-    let mut p = SculptParams::default();
-    p.extreme_physics = true;
-    p.macros.pitch_shift_erb = -24.0;
-    p.macros.dispersion_stretch = 0.05;
+    let p = SculptParams {
+        extreme_physics: true,
+        macros: MacroControls {
+            pitch_shift_erb: -24.0,
+            dispersion_stretch: 0.05,
+            ..MacroControls::default()
+        },
+        ..SculptParams::default()
+    };
     let out = syn.synthesize(&op.apply(&anat, &p), 1.0);
     assert_all_finite(&out, "negative_erb_clamp");
     assert_eq!(erb_from_hz(0.0), 0.0);
@@ -380,7 +435,8 @@ fn regression_multichannel_m4a_load_and_e2e_decompose_synthesize() {
     assert_all_finite(&buf_path, "light_m4a_load_audio");
 
     let raw_bytes = fs::read(&m4a_path).expect("read light.m4a bytes");
-    let buf_bytes = load_audio_bytes(&raw_bytes, Some("m4a")).expect("load_audio_bytes on light.m4a");
+    let buf_bytes =
+        load_audio_bytes(&raw_bytes, Some("m4a")).expect("load_audio_bytes on light.m4a");
     assert_eq!(buf_bytes.sample_rate, 48_000);
     assert_eq!(buf_bytes.channels.len(), 2);
     assert_eq!(buf_bytes.channels[0].len(), buf_path.channels[0].len());
@@ -391,13 +447,18 @@ fn regression_multichannel_m4a_load_and_e2e_decompose_synthesize() {
 
     let dec = DefaultMorphologyDecomposer::new();
     let syn = PhaseCoherentSynthesizer::new();
-    let anat = dec.decompose(&slice).expect("decompose 2s slice of light.m4a");
+    let anat = dec
+        .decompose(&slice)
+        .expect("decompose 2s slice of light.m4a");
     let recon = syn.synthesize(&anat, 1.0);
     assert_eq!(recon.sample_rate, 48_000);
     assert_eq!(recon.channels.len(), 2);
     assert_eq!(recon.channels[0].len(), slice.channels[0].len());
     assert_all_finite(&recon, "light_m4a_2s_e2e_synth");
-    assert!(buffer_rms(&recon) > 1e-4, "synthesized light.m4a unexpectedly silent");
+    assert!(
+        buffer_rms(&recon) > 1e-4,
+        "synthesized light.m4a unexpectedly silent"
+    );
     let db = null_db(&slice, &recon);
     assert!(db < -35.0, "light.m4a 2s identity rebuild null={db:.2} dB");
 }

@@ -1,3 +1,5 @@
+//! Smoothed stochastic residual envelope extraction and three-morphology SoundAnatomy orchestration.
+
 use std::f64::consts::PI;
 
 use num_complex::Complex;
@@ -15,12 +17,12 @@ use crate::types::{
 fn smooth_5_hops(values: &[f64]) -> Vec<f64> {
     let n = values.len();
     let mut out = vec![0.0_f64; n];
-    for i in 0..n {
+    for (i, slot) in out.iter_mut().enumerate() {
         let start = i.saturating_sub(2);
         let end = (i + 2).min(n.saturating_sub(1));
         let count = (end - start + 1).max(1) as f64;
         let sum: f64 = values[start..=end].iter().sum();
-        out[i] = (sum / count).max(0.0);
+        *slot = (sum / count).max(0.0);
     }
     out
 }
@@ -43,7 +45,7 @@ pub fn extract_dust_layer(residual: &AudioBuffer, filterbank: &CosineEarFilterba
         };
     }
 
-    let num_frames = (total_samples + hop_size - 1) / hop_size;
+    let num_frames = total_samples.div_ceil(hop_size);
     let hann: Vec<f64> = (0..fft_size)
         .map(|j| 0.5 * (1.0 - (2.0 * PI * j as f64 / fft_size as f64).cos()))
         .collect();
@@ -77,27 +79,26 @@ pub fn extract_dust_layer(residual: &AudioBuffer, filterbank: &CosineEarFilterba
 
             let norm = 1.0 / active_win_sum.max(1.0);
             if grid.band_weights.len() == num_bands && !grid.band_weights.is_empty() {
-                for b in 0..num_bands {
-                    let wb = &grid.band_weights[b];
+                for (row, wb) in raw_rms.iter_mut().zip(grid.band_weights.iter()) {
                     let bins = wb.len().min(half_fft + 1);
                     let mut energy = 0.0;
-                    for k in 0..bins {
-                        let mag = buf[k].norm() * norm;
-                        energy += wb[k] * mag * mag;
+                    for (&w, &c) in wb[..bins].iter().zip(buf[..bins].iter()) {
+                        let mag = c.norm() * norm;
+                        energy += w * mag * mag;
                     }
-                    raw_rms[b][f] = energy.sqrt();
+                    row[f] = energy.sqrt();
                 }
             } else {
                 let bins_per_band = ((half_fft + 1) / num_bands).max(1);
-                for b in 0..num_bands {
+                for (b, row) in raw_rms.iter_mut().enumerate() {
                     let k_start = b * bins_per_band;
                     let k_end = ((b + 1) * bins_per_band).min(half_fft + 1);
                     let mut energy = 0.0;
-                    for k in k_start..k_end {
-                        let mag = buf[k].norm() * norm;
+                    for bin in &buf[k_start..k_end] {
+                        let mag = bin.norm() * norm;
                         energy += mag * mag;
                     }
-                    raw_rms[b][f] = energy.sqrt();
+                    row[f] = energy.sqrt();
                 }
             }
         }
@@ -200,7 +201,10 @@ mod tests {
             sample_rate: 44100,
             channels: vec![],
         };
-        assert!(matches!(dec.decompose(&empty), Err(SculptError::InvalidAudio(_))));
+        assert!(matches!(
+            dec.decompose(&empty),
+            Err(SculptError::InvalidAudio(_))
+        ));
 
         let three_ch = AudioBuffer {
             sample_rate: 44100,
@@ -263,7 +267,11 @@ mod tests {
             channels: vec![sine.clone()],
         };
         let anat_sine = dec.decompose(&buf_sine).expect("decompose sine");
-        assert_eq!(anat_sine.transients.events.len(), 0, "sine should not trigger transients");
+        assert_eq!(
+            anat_sine.transients.events.len(),
+            0,
+            "sine should not trigger transients"
+        );
         assert!(
             !anat_sine.tonal.tracks.is_empty(),
             "sine should produce tonal track"

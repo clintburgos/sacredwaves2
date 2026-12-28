@@ -1,8 +1,17 @@
+//! Plomp-Levelt dissonance gravity, missing-fundamental harmonics, sub-bass locking, and roughness modulation.
+
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use crate::ear_space::{erb_from_hz, hz_from_erb};
 use crate::types::{PartialPoint, PartialTrack, PsychoParams, SoundAnatomy};
+
+type PartialIndexEntry = (usize, usize, f64, f64);
+type FramePartialMap = BTreeMap<(usize, usize), Vec<PartialIndexEntry>>;
+type PartialPhaseEntry = (usize, usize, f64, f64, f64);
+type FramePhasePartialMap = BTreeMap<(usize, usize), Vec<PartialPhaseEntry>>;
+type FundamentalInfo = (f64, f64, f64);
+type ChannelFundamentalMap = BTreeMap<usize, BTreeMap<usize, FundamentalInfo>>;
 
 const PLOMP_A: f64 = 0.84;
 const PLOMP_B: f64 = 1.38;
@@ -21,9 +30,8 @@ pub fn plomp_levelt_roughness(delta_erb: f64) -> f64 {
         return 0.0;
     }
     let r_max = plomp_r_max();
-    let val = ((-PLOMP_A * PLOMP_S * delta_erb).exp()
-        - (-PLOMP_B * PLOMP_S * delta_erb).exp())
-        / r_max;
+    let val =
+        ((-PLOMP_A * PLOMP_S * delta_erb).exp() - (-PLOMP_B * PLOMP_S * delta_erb).exp()) / r_max;
     val.clamp(0.0, 1.0)
 }
 
@@ -53,7 +61,7 @@ pub fn apply_sub_clean_lock(anatomy: &mut SoundAnatomy, cutoff_hz: f64, strength
 
     // 1) Attenuate micro-drift on all sub partials below `cutoff_hz`.
     // Also index sub partials by `(channel, frame)` for local beating suppression.
-    let mut per_ch_frame: BTreeMap<(usize, usize), Vec<(usize, usize, f64, f64)>> = BTreeMap::new();
+    let mut per_ch_frame: FramePartialMap = BTreeMap::new();
     for (ti, track) in anatomy.tonal.tracks.iter_mut().enumerate() {
         for (pi, pt) in track.points.iter_mut().enumerate() {
             if hz_from_erb(pt.erb_smooth) < cutoff_hz {
@@ -126,7 +134,7 @@ fn apply_dissonance_gravity(
     let max_erb = erb_from_hz(nyquist_hz).max(min_upper_erb + 0.1);
 
     // Group active upper partial points by `(channel, frame)`.
-    let mut per_ch_frame: BTreeMap<(usize, usize), Vec<(usize, usize, f64, f64)>> = BTreeMap::new();
+    let mut per_ch_frame: FramePartialMap = BTreeMap::new();
     for (ti, track) in anatomy.tonal.tracks.iter().enumerate() {
         for (pi, pt) in track.points.iter().enumerate() {
             if pt.amp_smooth > 1e-9
@@ -161,13 +169,12 @@ fn apply_dissonance_gravity(
             continue;
         }
         let n = group.len();
-        let amp_max = group
-            .iter()
-            .map(|x| x.3)
-            .fold(0.0_f64, f64::max)
-            .max(1e-12);
+        let amp_max = group.iter().map(|x| x.3).fold(0.0_f64, f64::max).max(1e-12);
         let init_erb: Vec<f64> = group.iter().map(|x| x.2).collect();
-        let norm_amp: Vec<f64> = group.iter().map(|x| (x.3 / amp_max).clamp(0.0, 1.0)).collect();
+        let norm_amp: Vec<f64> = group
+            .iter()
+            .map(|x| (x.3 / amp_max).clamp(0.0, 1.0))
+            .collect();
         let mut cur_erb = init_erb.clone();
         let mut next_erb = init_erb.clone();
 
@@ -260,8 +267,7 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
 
     // Collect frame max amplitude and candidate points in `[45.0 Hz .. 160.0 Hz]` per `(channel, frame)`.
     let mut frame_max_amp: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    let mut frame_points: BTreeMap<(usize, usize), Vec<(usize, usize, f64, f64, f64)>> =
-        BTreeMap::new();
+    let mut frame_points: FramePhasePartialMap = BTreeMap::new();
 
     for (ti, track) in anatomy.tonal.tracks.iter().enumerate() {
         for (pi, pt) in track.points.iter().enumerate() {
@@ -273,15 +279,18 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
             if pt.amp_smooth > *entry {
                 *entry = pt.amp_smooth;
             }
-            frame_points
-                .entry(key)
-                .or_default()
-                .push((ti, pi, pt.erb_smooth, pt.amp_smooth, pt.inst_phase));
+            frame_points.entry(key).or_default().push((
+                ti,
+                pi,
+                pt.erb_smooth,
+                pt.amp_smooth,
+                pt.inst_phase,
+            ));
         }
     }
 
     // Per channel, identify lowest strong f0 per frame.
-    let mut per_ch_f0: BTreeMap<usize, BTreeMap<usize, (f64, f64, f64)>> = BTreeMap::new();
+    let mut per_ch_f0: ChannelFundamentalMap = BTreeMap::new();
     for ((ch, frame), pts) in &frame_points {
         let max_amp = *frame_max_amp.get(&(*ch, *frame)).unwrap_or(&0.0);
         if max_amp <= 1e-9 {
@@ -311,14 +320,7 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
         return;
     }
 
-    let mut next_id = anatomy
-        .tonal
-        .tracks
-        .iter()
-        .map(|t| t.id)
-        .max()
-        .unwrap_or(0)
-        + 1;
+    let mut next_id = anatomy.tonal.tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
     let mut new_tracks: Vec<PartialTrack> = Vec::new();
 
     const MATCH_TOL_ERB: f64 = 0.15;
@@ -384,8 +386,7 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
                             next_id += 1;
                         }
                     }
-                    let harm_phase =
-                        ((harm_mult as f64) * f0_phase).rem_euclid(2.0 * PI);
+                    let harm_phase = ((harm_mult as f64) * f0_phase).rem_euclid(2.0 * PI);
                     active_points.push(PartialPoint {
                         frame,
                         erb_smooth: harm_erb,
@@ -722,27 +723,34 @@ mod tests {
         let anatomy = make_test_anatomy(vec![sub, u1, u2], 1);
 
         // Consonance pull (-1.0) should separate partials farther apart (> 0.45 ERB).
-        let mut p_cons = PsychoParams::default();
-        p_cons.dissonance_gravity = -1.0;
-        p_cons.sub_clean_strength = 1.0;
+        let p_cons = PsychoParams {
+            dissonance_gravity: -1.0,
+            sub_clean_strength: 1.0,
+            ..Default::default()
+        };
         let out_cons = apply_psychoacoustics(&anatomy, &p_cons, 0.0, 1.0, false);
         let d_cons = (out_cons.tonal.tracks[2].points[0].erb_smooth
             - out_cons.tonal.tracks[1].points[0].erb_smooth)
             .abs();
-        assert!(d_cons > 0.45, "consonance should widen from 0.45 ERB, got {d_cons}");
+        assert!(
+            d_cons > 0.45,
+            "consonance should widen from 0.45 ERB, got {d_cons}"
+        );
         assert!((out_cons.tonal.tracks[0].points[0].erb_smooth - erb_from_hz(55.0)).abs() < 1e-12);
         assert_eq!(out_cons.tonal.tracks[0].points[0].erb_drift, 0.0);
 
         // Gritty rub (+1.0) should pull 0.45 ERB closer toward peak roughness (~0.25 ERB).
-        let mut p_clash = PsychoParams::default();
-        p_clash.dissonance_gravity = 1.0;
-        p_clash.sub_clean_strength = 1.0;
+        let p_clash = PsychoParams {
+            dissonance_gravity: 1.0,
+            sub_clean_strength: 1.0,
+            ..Default::default()
+        };
         let out_clash = apply_psychoacoustics(&anatomy, &p_clash, 0.0, 1.0, false);
         let d_clash = (out_clash.tonal.tracks[2].points[0].erb_smooth
             - out_clash.tonal.tracks[1].points[0].erb_smooth)
             .abs();
         assert!(
-            d_clash < 0.45 && d_clash >= 0.20,
+            (0.20..0.45).contains(&d_clash),
             "clash should converge toward ~0.25 ERB, got {d_clash}"
         );
         assert!((out_clash.tonal.tracks[0].points[0].erb_smooth - erb_from_hz(55.0)).abs() < 1e-12);
@@ -776,8 +784,10 @@ mod tests {
             ],
         };
         let anatomy = make_test_anatomy(vec![f0_track], 2);
-        let mut psycho = PsychoParams::default();
-        psycho.missing_fundamental = 0.5;
+        let psycho = PsychoParams {
+            missing_fundamental: 0.5,
+            ..Default::default()
+        };
         let out = apply_psychoacoustics(&anatomy, &psycho, 0.0, 0.0, false);
 
         // Original 60 Hz track amplitude preserved untouched.
@@ -827,8 +837,10 @@ mod tests {
                 .collect(),
         };
         let anatomy = make_test_anatomy(vec![sub, upper], 10);
-        let mut psycho = PsychoParams::default();
-        psycho.roughness_boost = 1.5;
+        let psycho = PsychoParams {
+            roughness_boost: 1.5,
+            ..Default::default()
+        };
         let out = apply_psychoacoustics(&anatomy, &psycho, 0.0, 0.0, false);
 
         for pt in &out.tonal.tracks[0].points {
@@ -899,9 +911,11 @@ mod tests {
         }
 
         // Non-extreme displacement bounded by 1.5 ERB; extreme bounded by 4.0 ERB, all finite.
-        let mut p = PsychoParams::default();
-        p.dissonance_gravity = -5.0;
-        p.roughness_boost = 10.0;
+        let p = PsychoParams {
+            dissonance_gravity: -5.0,
+            roughness_boost: 10.0,
+            ..Default::default()
+        };
         let clamped_out = apply_psychoacoustics(&anatomy, &p, -5.0, 0.5, false);
         let extreme_out = apply_psychoacoustics(&anatomy, &p, -5.0, 0.5, true);
         for (i, tr) in clamped_out.tonal.tracks.iter().enumerate() {

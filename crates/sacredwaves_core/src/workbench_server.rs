@@ -1,3 +1,5 @@
+//! Zero-dependency local HTTP workbench server exposing fixture audition, sculpting, chimera grafting, and WAV export.
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -78,8 +80,12 @@ struct WorkbenchState {
 }
 
 pub fn serve_workbench(port: u16, exports_dir: &Path) -> Result<(), SculptError> {
-    fs::create_dir_all(exports_dir)
-        .map_err(|e| SculptError::Io(format!("Failed to create exports dir {}: {e}", exports_dir.display())))?;
+    fs::create_dir_all(exports_dir).map_err(|e| {
+        SculptError::Io(format!(
+            "Failed to create exports dir {}: {e}",
+            exports_dir.display()
+        ))
+    })?;
 
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr)
@@ -185,11 +191,13 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, Http
     let mut parts = request_line.split_whitespace();
     let method = parts
         .next()
-        .ok_or_else(|| HttpReadError::Status(400, "Bad Request", "Missing HTTP method".to_string()))?
+        .ok_or_else(|| {
+            HttpReadError::Status(400, "Bad Request", "Missing HTTP method".to_string())
+        })?
         .to_ascii_uppercase();
-    let target = parts
-        .next()
-        .ok_or_else(|| HttpReadError::Status(400, "Bad Request", "Missing HTTP target".to_string()))?;
+    let target = parts.next().ok_or_else(|| {
+        HttpReadError::Status(400, "Bad Request", "Missing HTTP target".to_string())
+    })?;
 
     let mut content_length: usize = 0;
     for line in lines {
@@ -213,7 +221,10 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, Http
         return Err(HttpReadError::Status(
             413,
             "Payload Too Large",
-            format!("Request body exceeds {} MB limit", MAX_BODY_BYTES / (1024 * 1024)),
+            format!(
+                "Request body exceeds {} MB limit",
+                MAX_BODY_BYTES / (1024 * 1024)
+            ),
         ));
     }
 
@@ -239,11 +250,19 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, Http
     };
 
     let path = percent_decode(raw_path).map_err(|e| {
-        HttpReadError::Status(400, "Bad Request", format!("Invalid URL path encoding: {e}"))
+        HttpReadError::Status(
+            400,
+            "Bad Request",
+            format!("Invalid URL path encoding: {e}"),
+        )
     })?;
     let query = match raw_query {
         Some(q) => parse_query(q).map_err(|e| {
-            HttpReadError::Status(400, "Bad Request", format!("Invalid URL query encoding: {e}"))
+            HttpReadError::Status(
+                400,
+                "Bad Request",
+                format!("Invalid URL query encoding: {e}"),
+            )
         })?,
         None => HashMap::new(),
     };
@@ -462,13 +481,18 @@ fn handle_post_analyze(
     };
     let json = match parse_json(body_str) {
         Ok(v) => v,
-        Err(e) => return send_json_error(stream, 400, "Bad Request", &format!("Invalid JSON: {e}")),
+        Err(e) => {
+            return send_json_error(stream, 400, "Bad Request", &format!("Invalid JSON: {e}"))
+        }
     };
 
     let Some(path) = json.get("path").and_then(JsonValue::as_str) else {
         return send_json_error(stream, 400, "Bad Request", "Missing required 'path' field");
     };
-    let slot = json.get("slot").and_then(JsonValue::as_str).unwrap_or("host");
+    let slot = json
+        .get("slot")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("host");
     if slot != "host" && slot != "donor" {
         return send_json_error(
             stream,
@@ -484,7 +508,14 @@ fn handle_post_analyze(
 
     let mut audio = match audio_io::load_audio(path) {
         Ok(a) => a,
-        Err(e) => return send_json_error(stream, 400, "Bad Request", &format!("Audio decode error: {e}")),
+        Err(e) => {
+            return send_json_error(
+                stream,
+                400,
+                "Bad Request",
+                &format!("Audio decode error: {e}"),
+            )
+        }
     };
     trim_audio_buffer(&mut audio, max_seconds);
 
@@ -606,7 +637,9 @@ fn handle_post_preview(
     };
     let json = match parse_json(body_str) {
         Ok(v) => v,
-        Err(e) => return send_json_error(stream, 400, "Bad Request", &format!("Invalid JSON: {e}")),
+        Err(e) => {
+            return send_json_error(stream, 400, "Bad Request", &format!("Invalid JSON: {e}"))
+        }
     };
 
     let (rendered, _sculpt_params) = match render_from_request(state, &json) {
@@ -649,7 +682,9 @@ fn handle_post_export(
     };
     let json = match parse_json(body_str) {
         Ok(v) => v,
-        Err(e) => return send_json_error(stream, 400, "Bad Request", &format!("Invalid JSON: {e}")),
+        Err(e) => {
+            return send_json_error(stream, 400, "Bad Request", &format!("Invalid JSON: {e}"))
+        }
     };
 
     let depth = match json.get("bit_depth") {
@@ -668,7 +703,10 @@ fn handle_post_export(
         .get("mode")
         .and_then(JsonValue::as_str)
         .unwrap_or("single");
-    let requested_name = json.get("filename").and_then(JsonValue::as_str).unwrap_or("");
+    let requested_name = json
+        .get("filename")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
     let safe_name = sanitize_export_filename(requested_name, mode, depth);
     let dest_path = state.exports_dir.join(&safe_name);
 
@@ -820,7 +858,9 @@ fn sanitize_export_filename(raw: &str, mode: &str, depth: ExportBitDepth) -> Str
             ExportBitDepth::Float32 => "32f",
         };
         format!("sacredwaves_{mode}_{depth_tag}_{ts}")
-    } else if let Some(stripped) = clean.strip_suffix(".wav").or_else(|| clean.strip_suffix(".WAV"))
+    } else if let Some(stripped) = clean
+        .strip_suffix(".wav")
+        .or_else(|| clean.strip_suffix(".WAV"))
     {
         stripped.trim().to_string()
     } else {
@@ -918,10 +958,16 @@ fn serialize_slot_response(slot: &CachedSlot) -> String {
     let mut out = String::from("{");
     out.push_str(&format!("\"id\":{},", json_str(&slot.id)));
     out.push_str(&format!("\"path\":{},", json_str(&slot.path)));
-    out.push_str(&format!("\"duration_sec\":{},", json_num(slot.duration_sec)));
+    out.push_str(&format!(
+        "\"duration_sec\":{},",
+        json_num(slot.duration_sec)
+    ));
     out.push_str(&format!("\"sample_rate\":{},", slot.sample_rate));
     out.push_str(&format!("\"channels\":{},", slot.channels));
-    out.push_str(&format!("\"tonal_tracks\":{},", slot.anatomy.tonal.tracks.len()));
+    out.push_str(&format!(
+        "\"tonal_tracks\":{},",
+        slot.anatomy.tonal.tracks.len()
+    ));
     out.push_str(&format!(
         "\"transient_events\":{},",
         slot.anatomy.transients.events.len()
@@ -958,7 +1004,10 @@ fn serialize_profile(p: &ExtractedMacroProfile) -> String {
         "\"roughness_index\":{},",
         json_num(p.roughness_index)
     ));
-    out.push_str(&format!("\"sub_bass_ratio\":{},", json_num(p.sub_bass_ratio)));
+    out.push_str(&format!(
+        "\"sub_bass_ratio\":{},",
+        json_num(p.sub_bass_ratio)
+    ));
     out.push_str(&format!(
         "\"spectral_spread_erb\":{},",
         json_num(p.spectral_spread_erb)
@@ -1028,9 +1077,7 @@ fn json_str(s: &str) -> String {
 }
 
 fn json_num(v: f64) -> String {
-    if !v.is_finite() {
-        "0".to_string()
-    } else if v == 0.0 {
+    if !v.is_finite() || v == 0.0 {
         "0".to_string()
     } else {
         format!("{v}")
@@ -1164,7 +1211,9 @@ enum JsonValue {
 impl JsonValue {
     fn get(&self, key: &str) -> Option<&JsonValue> {
         match self {
-            JsonValue::Object(entries) => entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v),
+            JsonValue::Object(entries) => {
+                entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+            }
             _ => None,
         }
     }
@@ -1242,7 +1291,9 @@ impl<'a> JsonParser<'a> {
                 "Unexpected JSON byte '{}' at {}",
                 c as char, self.pos
             ))),
-            None => Err(SculptError::InvalidParameter("Unexpected end of JSON".to_string())),
+            None => Err(SculptError::InvalidParameter(
+                "Unexpected end of JSON".to_string(),
+            )),
         }
     }
 
@@ -1452,7 +1503,10 @@ mod tests {
     fn json_parser_handles_escapes_unicode_and_scientific_numbers() {
         let raw = r#"{"path":"C:\\sounds\\A, B... (1).wav","u":"\u0041\uD834\uDD1E","n":-1.25e2,"ok":true,"arr":[1,2,null]}"#;
         let v = parse_json(raw).expect("parse json");
-        assert_eq!(v.get("path").and_then(JsonValue::as_str), Some("C:\\sounds\\A, B... (1).wav"));
+        assert_eq!(
+            v.get("path").and_then(JsonValue::as_str),
+            Some("C:\\sounds\\A, B... (1).wav")
+        );
         assert_eq!(v.get("u").and_then(JsonValue::as_str), Some("A\u{1D11E}"));
         assert_eq!(v.get("n").and_then(JsonValue::as_f64), Some(-125.0));
         assert_eq!(v.get("ok").and_then(JsonValue::as_bool), Some(true));
@@ -1503,19 +1557,26 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 200 OK"));
         assert!(String::from_utf8_lossy(&body).contains("SACREDWAVES"));
 
-        let (head_css, _) = http_exchange(addr, b"GET /style.css HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (head_css, _) =
+            http_exchange(addr, b"GET /style.css HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(head_css.starts_with("HTTP/1.1 200 OK"));
         let (head_js, _) = http_exchange(addr, b"GET /app.js HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(head_js.starts_with("HTTP/1.1 200 OK"));
 
         // 2. Presets & Fixtures
-        let (head_p, body_p) = http_exchange(addr, b"GET /api/presets HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (head_p, body_p) = http_exchange(
+            addr,
+            b"GET /api/presets HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
         assert!(head_p.starts_with("HTTP/1.1 200 OK"));
         let presets_json = parse_json(std::str::from_utf8(&body_p).unwrap()).unwrap();
         assert!(presets_json.get("presets").is_some());
         assert!(presets_json.get("ranges").is_some());
 
-        let (head_f, body_f) = http_exchange(addr, b"GET /api/fixtures HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (head_f, body_f) = http_exchange(
+            addr,
+            b"GET /api/fixtures HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
         assert!(head_f.starts_with("HTTP/1.1 200 OK"));
         assert!(String::from_utf8_lossy(&body_f).contains("corner1_percussive"));
 
@@ -1541,7 +1602,10 @@ mod tests {
         let mut upload_req = upload_req_head.into_bytes();
         upload_req.extend_from_slice(&wav_bytes);
         let (head_u, body_u) = http_exchange(addr, &upload_req);
-        assert!(head_u.starts_with("HTTP/1.1 200 OK"), "upload head: {head_u}");
+        assert!(
+            head_u.starts_with("HTTP/1.1 200 OK"),
+            "upload head: {head_u}"
+        );
         let up_json = parse_json(std::str::from_utf8(&body_u).unwrap()).unwrap();
         assert_eq!(up_json.get("id").and_then(JsonValue::as_str), Some("host"));
         assert_eq!(
@@ -1559,7 +1623,8 @@ mod tests {
         assert!(head_d.starts_with("HTTP/1.1 200 OK"));
 
         // 4. Preview (Single & Chimera)
-        let preview_body = br#"{"mode":"single","host_id":"host","params":{"macros":{"pitch_shift_erb":1.5}}}"#;
+        let preview_body =
+            br#"{"mode":"single","host_id":"host","params":{"macros":{"pitch_shift_erb":1.5}}}"#;
         let preview_req = format!(
             "POST /api/preview HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
             preview_body.len(),
@@ -1582,7 +1647,8 @@ mod tests {
         assert!(body_chim.starts_with(b"RIFF"));
 
         // 5. Export 24-bit WAV
-        let export_body = br#"{"mode":"single","host_id":"host","bit_depth":24,"filename":"wb_smoke_test"}"#;
+        let export_body =
+            br#"{"mode":"single","host_id":"host","bit_depth":24,"filename":"wb_smoke_test"}"#;
         let export_req = format!(
             "POST /api/export HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
             export_body.len(),
@@ -1591,7 +1657,10 @@ mod tests {
         let (head_exp, body_exp) = http_exchange(addr, export_req.as_bytes());
         assert!(head_exp.starts_with("HTTP/1.1 200 OK"));
         let exp_json = parse_json(std::str::from_utf8(&body_exp).unwrap()).unwrap();
-        let exported_path = exp_json.get("exported_path").and_then(JsonValue::as_str).unwrap();
+        let exported_path = exp_json
+            .get("exported_path")
+            .and_then(JsonValue::as_str)
+            .unwrap();
         assert!(Path::new(exported_path).is_file());
 
         let _ = fs::remove_dir_all(&tmp_dir);

@@ -1,3 +1,5 @@
+//! Synthetic and real-audio integration tests exercising all presets, cross-rate chimeras, extreme physics, and WAV roundtrips.
+
 use std::f64::consts::PI;
 use std::path::Path;
 
@@ -6,8 +8,9 @@ use sacredwaves_core::presets::builtin_presets;
 use sacredwaves_core::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams,
     CoherentSynthesizer, DefaultChimeraComposer, DefaultMacroExtractor,
-    DefaultMorphologyDecomposer, ExportBitDepth, MacroExtractor, MorphologyDecomposer,
-    PhaseCoherentSynthesizer, SculptParams, SoundAnatomy, UnifiedAnatomyOperator,
+    DefaultMorphologyDecomposer, ExportBitDepth, MacroControls, MacroExtractor,
+    MorphologyDecomposer, NonlinearParams, PhaseCoherentSynthesizer, PsychoParams, SculptParams,
+    SoundAnatomy, UnifiedAnatomyOperator,
 };
 
 const REAL_CORNERS: &[(&str, &str)] = &[
@@ -32,42 +35,78 @@ const REAL_CORNERS: &[(&str, &str)] = &[
 fn spec_presets() -> Vec<(&'static str, SculptParams)> {
     let p1 = SculptParams::default();
 
-    let mut p2 = SculptParams::default();
-    p2.macros.dispersion_stretch = 2.15;
-    p2.macros.time_stretch = 1.45;
-    p2.macros.tone_body_tilt = 0.25;
-    p2.macros.micro_drift_scale = 1.3;
+    let p2 = SculptParams {
+        macros: MacroControls {
+            dispersion_stretch: 2.15,
+            time_stretch: 1.45,
+            tone_body_tilt: 0.25,
+            micro_drift_scale: 1.3,
+            ..MacroControls::default()
+        },
+        ..SculptParams::default()
+    };
 
-    let mut p3 = SculptParams::default();
-    p3.nonlinear.squeeze_amount = 0.75;
-    p3.nonlinear.squeeze_ratio = 6.0;
-    p3.nonlinear.warmth_drive = 2.2;
-    p3.nonlinear.warmth_asymmetry = 0.65;
-    p3.nonlinear.transient_duck_tonal = 0.45;
-    p3.nonlinear.tonal_excite_dust = 0.35;
+    let p3 = SculptParams {
+        nonlinear: NonlinearParams {
+            squeeze_amount: 0.75,
+            squeeze_ratio: 6.0,
+            warmth_drive: 2.2,
+            warmth_asymmetry: 0.65,
+            transient_duck_tonal: 0.45,
+            tonal_excite_dust: 0.35,
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    };
 
-    let mut p4 = SculptParams::default();
-    p4.nonlinear.fracture_steps = 0.65;
-    p4.nonlinear.warmth_drive = 0.8;
-    p4.macros.dust_mix = 1.25;
+    let p4 = SculptParams {
+        macros: MacroControls {
+            dust_mix: 1.25,
+            ..MacroControls::default()
+        },
+        nonlinear: NonlinearParams {
+            fracture_steps: 0.65,
+            warmth_drive: 0.8,
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    };
 
-    let mut p5 = SculptParams::default();
-    p5.macros.tonal_mix = 1.0;
-    p5.macros.hit_punch = 0.0;
-    p5.macros.dust_mix = 0.0;
+    let p5 = SculptParams {
+        macros: MacroControls {
+            tonal_mix: 1.0,
+            hit_punch: 0.0,
+            dust_mix: 0.0,
+            ..MacroControls::default()
+        },
+        ..SculptParams::default()
+    };
 
-    let mut p6 = SculptParams::default();
-    p6.macros.tonal_mix = 0.0;
-    p6.macros.hit_punch = 0.0;
-    p6.macros.dust_mix = 1.35;
+    let p6 = SculptParams {
+        macros: MacroControls {
+            tonal_mix: 0.0,
+            hit_punch: 0.0,
+            dust_mix: 1.35,
+            ..MacroControls::default()
+        },
+        ..SculptParams::default()
+    };
 
-    let mut p7 = SculptParams::default();
-    p7.macros.blend_clash = 0.75;
-    p7.psycho.dissonance_gravity = 0.0;
-    p7.psycho.roughness_boost = 0.6;
-    p7.macros.sub_lock = 1.0;
-    p7.psycho.sub_clean_strength = 1.0;
-    p7.psycho.missing_fundamental = 0.55;
+    let p7 = SculptParams {
+        macros: MacroControls {
+            blend_clash: 0.75,
+            sub_lock: 1.0,
+            ..MacroControls::default()
+        },
+        psycho: PsychoParams {
+            dissonance_gravity: 0.0,
+            roughness_boost: 0.6,
+            sub_clean_strength: 1.0,
+            missing_fundamental: 0.55,
+            ..PsychoParams::default()
+        },
+        ..SculptParams::default()
+    };
 
     vec![
         ("01_unedited_rebuild", p1),
@@ -81,13 +120,20 @@ fn spec_presets() -> Vec<(&'static str, SculptParams)> {
 }
 
 fn extreme_glass_fracture_params() -> SculptParams {
-    let mut p = SculptParams::default();
-    p.extreme_physics = true;
-    p.macros.dispersion_stretch = 4.5;
-    p.macros.time_stretch = 2.5;
-    p.nonlinear.warmth_drive = 6.0;
-    p.nonlinear.fracture_steps = 0.85;
-    p
+    SculptParams {
+        extreme_physics: true,
+        macros: MacroControls {
+            dispersion_stretch: 4.5,
+            time_stretch: 2.5,
+            ..MacroControls::default()
+        },
+        nonlinear: NonlinearParams {
+            warmth_drive: 6.0,
+            fracture_steps: 0.85,
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    }
 }
 
 fn slice_audio(buf: &AudioBuffer, max_seconds: f64) -> AudioBuffer {
@@ -108,7 +154,10 @@ fn buffer_rms(buf: &AudioBuffer) -> f64 {
     let mut count = 0usize;
     for ch in &buf.channels {
         for &s in ch {
-            assert!(s.is_finite(), "non-finite sample encountered in audio buffer");
+            assert!(
+                s.is_finite(),
+                "non-finite sample encountered in audio buffer"
+            );
             sum_sq += s * s;
             count += 1;
         }
@@ -124,12 +173,11 @@ fn normalized_l2_distance(a: &AudioBuffer, b: &AudioBuffer) -> f64 {
     let ch_count = a.channels.len().min(b.channels.len());
     let mut diff_sq = 0.0;
     let mut ref_sq = 0.0;
-    for c in 0..ch_count {
-        let len = a.channels[c].len().min(b.channels[c].len());
-        for i in 0..len {
-            let d = a.channels[c][i] - b.channels[c][i];
+    for (ca, cb) in a.channels.iter().zip(&b.channels).take(ch_count) {
+        for (&sa, &sb) in ca.iter().zip(cb) {
+            let d = sa - sb;
             diff_sq += d * d;
-            ref_sq += a.channels[c][i] * a.channels[c][i] + b.channels[c][i] * b.channels[c][i];
+            ref_sq += sa * sa + sb * sb;
         }
     }
     if ref_sq <= 1e-12 {
@@ -154,14 +202,21 @@ fn verify_wav_roundtrip(buf: &AudioBuffer) {
             .channels
             .iter()
             .zip(&decoded.channels)
-            .flat_map(|(a, b)| a.iter().zip(b).map(|(&x, &y)| (x.clamp(-1.0, 1.0) - y).abs()))
+            .flat_map(|(a, b)| {
+                a.iter()
+                    .zip(b)
+                    .map(|(&x, &y)| (x.clamp(-1.0, 1.0) - y).abs())
+            })
             .fold(0.0_f64, f64::max);
         let tol = match depth {
             ExportBitDepth::Pcm24 => 2e-6,
             ExportBitDepth::Float32 => 1e-5,
             ExportBitDepth::Pcm16 => 1e-4,
         };
-        assert!(max_err < tol, "WAV round-trip error {max_err} >= {tol} for {depth:?}");
+        assert!(
+            max_err < tol,
+            "WAV round-trip error {max_err} >= {tol} for {depth:?}"
+        );
     }
 
     // Verify Pcm24 safely clamps >1.0 extreme_physics samples without integer wrap.
@@ -169,7 +224,8 @@ fn verify_wav_roundtrip(buf: &AudioBuffer) {
         sample_rate: 48_000,
         channels: vec![vec![1.75, -1.75, 0.5, -0.5]],
     };
-    let pcm24_bytes = encode_wav_bytes(&overdriven, ExportBitDepth::Pcm24).expect("encode clamped pcm24");
+    let pcm24_bytes =
+        encode_wav_bytes(&overdriven, ExportBitDepth::Pcm24).expect("encode clamped pcm24");
     let decoded_over = load_audio_bytes(&pcm24_bytes, Some("wav")).expect("decode clamped pcm24");
     assert!(decoded_over.channels[0][0] > 0.99 && decoded_over.channels[0][0] <= 1.0 + 1e-6);
     assert!(decoded_over.channels[0][1] < -0.99 && decoded_over.channels[0][1] >= -1.0 - 1e-6);
@@ -232,7 +288,9 @@ fn make_synthetic_corners() -> Vec<(&'static str, AudioBuffer)> {
         let mut seed: u64 = 0x1234_5678_9ABC_DEF0 ^ (mode as u64);
         for i in 0..n {
             let t = i as f64 / sr as f64;
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let noise = ((seed >> 33) as f64 / u32::MAX as f64) * 2.0 - 1.0;
             let (sl, sr_v) = match mode {
                 0 => {
@@ -292,11 +350,13 @@ fn verify_chimeras_and_extreme(
     synth: &PhaseCoherentSynthesizer,
 ) {
     // 1. 48 kHz Host (corner2) + 44.1 kHz Donor (corner1), LoopDonor
-    let mut g1 = ChimeraParams::default();
-    g1.alignment = AlignmentMode::LoopDonor;
-    g1.transients_from_donor = 0.85;
-    g1.dust_from_donor = 0.75;
-    g1.body_from_donor = 0.25;
+    let g1 = ChimeraParams {
+        alignment: AlignmentMode::LoopDonor,
+        transients_from_donor: 0.85,
+        dust_from_donor: 0.75,
+        body_from_donor: 0.25,
+        ..ChimeraParams::default()
+    };
 
     let chimera1 = composer
         .compose(&anatomies[1].1, &anatomies[0].1, &g1)
@@ -315,10 +375,12 @@ fn verify_chimeras_and_extreme(
     verify_wav_roundtrip(&out1);
 
     // 2. StretchDonorToHost + drift_from_donor + dust_from_donor (corner4 + corner3)
-    let mut g2 = ChimeraParams::default();
-    g2.alignment = AlignmentMode::StretchDonorToHost;
-    g2.drift_from_donor = 0.90;
-    g2.dust_from_donor = 0.60;
+    let g2 = ChimeraParams {
+        alignment: AlignmentMode::StretchDonorToHost,
+        drift_from_donor: 0.90,
+        dust_from_donor: 0.60,
+        ..ChimeraParams::default()
+    };
 
     let chimera2 = composer
         .compose(&anatomies[3].1, &anatomies[2].1, &g2)
@@ -329,9 +391,11 @@ fn verify_chimeras_and_extreme(
     assert!(buffer_rms(&out2) > 1e-5, "chimera2 silent");
 
     // 3. TrimOrPadToHost cross-rate sanity check
-    let mut g3 = ChimeraParams::default();
-    g3.alignment = AlignmentMode::TrimOrPadToHost;
-    g3.body_from_donor = 0.5;
+    let g3 = ChimeraParams {
+        alignment: AlignmentMode::TrimOrPadToHost,
+        body_from_donor: 0.5,
+        ..ChimeraParams::default()
+    };
     let chimera3 = composer
         .compose(&anatomies[0].1, &anatomies[1].1, &g3)
         .expect("compose TrimOrPadToHost 44.1kHz + 48kHz");
@@ -364,7 +428,9 @@ fn torture_suite_synthetic_pipeline_and_presets() {
     let corners = make_synthetic_corners();
     let mut anatomies = Vec::with_capacity(corners.len());
     for (name, buf) in &corners {
-        let anat = decomposer.decompose(buf).expect("decompose synthetic corner");
+        let anat = decomposer
+            .decompose(buf)
+            .expect("decompose synthetic corner");
         verify_corner_presets_and_layers(name, &anat, &operator, &synth);
         anatomies.push((*name, anat));
     }

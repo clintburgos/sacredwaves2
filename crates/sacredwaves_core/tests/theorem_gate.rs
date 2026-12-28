@@ -1,3 +1,5 @@
+//! Property-based Lean-to-Rust 1-to-1 theorem coverage gate and runtime DSP invariant tests.
+
 use std::f64::consts::PI;
 use std::fs;
 use std::path::Path;
@@ -13,9 +15,9 @@ use sacredwaves_core::psychoacoustics::{apply_sub_clean_lock, plomp_levelt_rough
 use sacredwaves_core::resynth::{integrate_phase, synthesize_tonal_layer};
 use sacredwaves_core::{
     AnatomyOperator, AudioBuffer, CoherentSynthesizer, DefaultMorphologyDecomposer, DustLayer,
-    EarFilterbank, LayerWarmthState, MorphologyDecomposer, PartialPoint, PartialTrack,
-    PhaseCoherentSynthesizer, SculptParams, SoundAnatomy, TonalLayer, TransientLayer,
-    UnifiedAnatomyOperator,
+    EarFilterbank, LayerWarmthState, MacroControls, MorphologyDecomposer, NonlinearParams,
+    PartialPoint, PartialTrack, PhaseCoherentSynthesizer, PsychoParams, SculptParams, SoundAnatomy,
+    TonalLayer, TransientLayer, UnifiedAnatomyOperator,
 };
 
 const LEAN_MODULES: &[&str] = &[
@@ -131,7 +133,9 @@ fn extract_lean_theorems(stripped: &str) -> Vec<String> {
     while i + 1 < tokens.len() {
         if tokens[i] == "theorem" {
             let name = &tokens[i + 1];
-            if !name.is_empty() && (name.chars().next().unwrap().is_ascii_alphabetic() || name.starts_with('_')) {
+            if !name.is_empty()
+                && (name.chars().next().unwrap().is_ascii_alphabetic() || name.starts_with('_'))
+            {
                 theorems.push(name.clone());
             }
             i += 2;
@@ -234,7 +238,9 @@ fn make_synthetic_anatomy(
     total_samples: usize,
     tracks: Vec<PartialTrack>,
 ) -> SoundAnatomy {
-    let grid = CosineEarFilterbank::new(sample_rate, 2048, 512, 48).grid().clone();
+    let grid = CosineEarFilterbank::new(sample_rate, 2048, 512, 48)
+        .grid()
+        .clone();
     let num_frames = (total_samples / grid.hop_size).max(1);
     let orig_band_envelopes = vec![vec![vec![0.0; num_frames]; grid.num_bands]];
     let band_envelopes = orig_band_envelopes.clone();
@@ -333,8 +339,8 @@ proptest! {
         let (a, b) = if x1 <= x2 { (x1, x2) } else { (x2, x1) };
         let la = loudness_map(mu, a);
         let lb = loudness_map(mu, b);
-        prop_assert!(la >= -1e-12 && la <= 1.0 + 1e-12, "la={la}");
-        prop_assert!(lb >= -1e-12 && lb <= 1.0 + 1e-12, "lb={lb}");
+        prop_assert!((-1e-12..=1.0 + 1e-12).contains(&la), "la={la}");
+        prop_assert!((-1e-12..=1.0 + 1e-12).contains(&lb), "lb={lb}");
         prop_assert!(la <= lb + 1e-12, "la={la} > lb={lb}");
     }
 }
@@ -356,8 +362,8 @@ proptest! {
         let num_bins = grid.band_weights[0].len();
         for k in 0..num_bins {
             let mut w_sum = 0.0;
-            for b in 0..grid.num_bands {
-                let w = grid.band_weights[b][k];
+            for (b, band_w) in grid.band_weights.iter().enumerate() {
+                let w = band_w[k];
                 prop_assert!(w >= -1e-12, "negative weight {w} at ({b},{k})");
                 w_sum += w;
             }
@@ -397,8 +403,8 @@ proptest! {
         let rhs: f64 = bin_energies[..num_bins].iter().sum();
         let mut lhs = 0.0;
         for band in weights {
-            for k in 0..num_bins {
-                lhs += band[k] * bin_energies[k];
+            for (&w, &e) in band.iter().zip(&bin_energies[..num_bins]) {
+                lhs += w * e;
             }
         }
         prop_assert!((lhs - rhs).abs() <= 1e-9 * (1.0 + rhs), "lhs={lhs}, rhs={rhs}");
@@ -514,7 +520,7 @@ proptest! {
                 erb_drift: 0.0,
                 amp_smooth: 1.0,
                 amp_drift: 0.0,
-                inst_phase: integrate_phase(phi0, freq, sr / grid.hop_size as f64 * (frame as f64)),
+                inst_phase: integrate_phase(phi0, freq, sr / grid.hop_size as f64 * frame as f64),
             })
             .collect();
         let tonal = TonalLayer {
@@ -694,7 +700,10 @@ proptest! {
         x in -10.0_f64..10.0_f64,
     ) {
         let gain = transient_duck_gain(duck, envelope);
-        prop_assert!(gain >= 0.15 - 1e-12 && gain <= 1.0 + 1e-12, "gain={gain}");
+        prop_assert!(
+            ((0.15 - 1e-12)..=(1.0 + 1e-12)).contains(&gain),
+            "gain={gain}"
+        );
         prop_assert!((gain * x).is_finite() && (gain * x).abs() <= x.abs() + 1e-12);
     }
 }
@@ -751,9 +760,9 @@ proptest! {
         let mut qb = Vec::with_capacity(n);
         let mut acc_a = 0.0;
         let mut acc_b = 0.0;
-        for i in 0..n {
-            acc_a += da[i];
-            acc_b += db_raw[i];
+        for (&a_i, &b_i) in da.iter().zip(&db_raw).take(n) {
+            acc_a += a_i;
+            acc_b += b_i;
             qa.push(acc_a);
             qb.push(acc_b);
         }
@@ -774,7 +783,7 @@ proptest! {
     fn prop_plomp_levelt_roughness_bounded(delta_erb in -2.0_f64..10.0_f64) {
         prop_assert_eq!(plomp_levelt_roughness(0.0), 0.0);
         let r = plomp_levelt_roughness(delta_erb);
-        prop_assert!(r >= 0.0 && r <= 1.0, "roughness {r} out of [0,1]");
+        prop_assert!((0.0..=1.0).contains(&r), "roughness {r} out of [0,1]");
         if delta_erb <= 0.0 {
             prop_assert_eq!(r, 0.0);
         }
@@ -868,7 +877,9 @@ fn build_composite_test_buffer(sample_rate: u32, duration_sec: f64) -> AudioBuff
     let mut seed: u64 = 0x5EED_CAFE_BABE_1234;
     for i in 0..n {
         let t = i as f64 / sample_rate as f64;
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let white = ((seed >> 33) as f64 / u32::MAX as f64) * 2.0 - 1.0;
         let tonal = 0.25 * (2.0 * PI * 220.0 * t).sin() + 0.15 * (2.0 * PI * 440.0 * t).sin();
         let dust = 0.03 * white;
@@ -892,9 +903,16 @@ fn dsp_identity_rebuild_energy_and_null_bound() {
     let fb = shared_filterbank();
     let subbands = fb.analyze_channel(&buf.channels[0]);
     let fb_recon = fb.synthesize_channel(&subbands, buf.channels[0].len());
-    let fb_diff: Vec<f64> = buf.channels[0].iter().zip(&fb_recon).map(|(a, b)| a - b).collect();
+    let fb_diff: Vec<f64> = buf.channels[0]
+        .iter()
+        .zip(&fb_recon)
+        .map(|(a, b)| a - b)
+        .collect();
     let fb_null_db = db(rms(&fb_diff) / rms(&buf.channels[0]));
-    assert!(fb_null_db < -90.0, "Filterbank-only null {fb_null_db:.2} dB >= -90 dB");
+    assert!(
+        fb_null_db < -90.0,
+        "Filterbank-only null {fb_null_db:.2} dB >= -90 dB"
+    );
 
     let decomposer = DefaultMorphologyDecomposer::new();
     let operator = UnifiedAnatomyOperator::new();
@@ -944,18 +962,29 @@ fn dsp_transient_crest_factor_preserved_under_stretch() {
         sample_rate: sr,
         channels: vec![ch0],
     };
-    let peak_in = buf.channels[0].iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+    let peak_in = buf.channels[0]
+        .iter()
+        .map(|x| x.abs())
+        .fold(0.0_f64, f64::max);
     let crest_in_db = db(peak_in / rms(&buf.channels[0]));
 
     let anatomy = DefaultMorphologyDecomposer::new()
         .decompose(&buf)
         .expect("decompose transient+sine");
-    let mut params = SculptParams::default();
-    params.macros.time_stretch = 2.0;
+    let params = SculptParams {
+        macros: MacroControls {
+            time_stretch: 2.0,
+            ..MacroControls::default()
+        },
+        ..SculptParams::default()
+    };
     let sculpted = UnifiedAnatomyOperator::new().apply(&anatomy, &params);
     let out = PhaseCoherentSynthesizer::new().synthesize(&sculpted, 2.0);
 
-    let peak_out = out.channels[0].iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+    let peak_out = out.channels[0]
+        .iter()
+        .map(|x| x.abs())
+        .fold(0.0_f64, f64::max);
     let crest_out_db = db(peak_out / rms(&out.channels[0]));
 
     assert!(
@@ -985,10 +1014,16 @@ fn dsp_non_integer_stretch_phase_continuity() {
         let out = synth.synthesize(&anatomy, stretch);
         let y = &out.channels[0];
         let margin = 2048usize;
-        assert!(y.len() > 2 * margin + 4, "output too short for stretch {stretch}");
+        assert!(
+            y.len() > 2 * margin + 4,
+            "output too short for stretch {stretch}"
+        );
         let interior = &y[margin..y.len() - margin];
         let peak = interior.iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
-        assert!(peak > 0.1, "stretched 440 Hz sine collapsed at stretch={stretch}");
+        assert!(
+            peak > 0.1,
+            "stretched 440 Hz sine collapsed at stretch={stretch}"
+        );
 
         let mut max_d2 = 0.0_f64;
         for i in 1..(interior.len() - 1) {
@@ -1020,11 +1055,19 @@ fn dsp_sub_clean_lock_preserves_sub_100hz() {
     let anatomy = DefaultMorphologyDecomposer::new()
         .decompose(&buf)
         .expect("decompose 55+440 Hz");
-    let mut params = SculptParams::default();
-    params.psycho.dissonance_gravity = 1.0;
-    params.psycho.sub_clean_strength = 1.0;
-    params.psycho.sub_clean_cutoff_hz = 100.0;
-    params.macros.sub_lock = 1.0;
+    let params = SculptParams {
+        macros: MacroControls {
+            sub_lock: 1.0,
+            ..MacroControls::default()
+        },
+        psycho: PsychoParams {
+            dissonance_gravity: 1.0,
+            sub_clean_strength: 1.0,
+            sub_clean_cutoff_hz: 100.0,
+            ..PsychoParams::default()
+        },
+        ..SculptParams::default()
+    };
 
     let sculpted = UnifiedAnatomyOperator::new().apply(&anatomy, &params);
     let out = PhaseCoherentSynthesizer::new().synthesize(&sculpted, 1.0);
@@ -1055,7 +1098,10 @@ fn dsp_sub_clean_lock_preserves_sub_100hz() {
         f += 0.02;
     }
 
-    assert!(best_mag > 0.02, "55 Hz sub energy unexpectedly missing: {best_mag}");
+    assert!(
+        best_mag > 0.02,
+        "55 Hz sub energy unexpectedly missing: {best_mag}"
+    );
     assert!(
         (best_freq - 55.0).abs() < 0.1,
         "55 Hz sub drifted under dissonance+sub_lock: peak={best_freq:.3} Hz"
@@ -1069,27 +1115,36 @@ fn dsp_extreme_physics_all_finite() {
         .decompose(&buf)
         .expect("decompose for extreme physics");
 
-    let mut params = SculptParams::default();
-    params.extreme_physics = true;
-    params.macros.pitch_shift_erb = 6.0;
-    params.macros.dispersion_stretch = 6.0;
-    params.macros.time_stretch = 2.5;
-    params.macros.tone_body_tilt = 1.0;
-    params.macros.micro_drift_scale = 3.0;
-    params.macros.hit_punch = 3.0;
-    params.macros.tonal_mix = 2.0;
-    params.macros.dust_mix = 2.5;
-    params.macros.blend_clash = 3.0;
-    params.nonlinear.squeeze_amount = 1.0;
-    params.nonlinear.squeeze_ratio = 16.0;
-    params.nonlinear.warmth_drive = 12.0;
-    params.nonlinear.warmth_asymmetry = 1.0;
-    params.nonlinear.fracture_steps = 1.0;
-    params.nonlinear.transient_duck_tonal = 1.0;
-    params.nonlinear.tonal_excite_dust = 1.0;
-    params.psycho.dissonance_gravity = 3.0;
-    params.psycho.roughness_boost = 2.0;
-    params.psycho.missing_fundamental = 1.0;
+    let params = SculptParams {
+        extreme_physics: true,
+        macros: MacroControls {
+            pitch_shift_erb: 6.0,
+            dispersion_stretch: 6.0,
+            time_stretch: 2.5,
+            tone_body_tilt: 1.0,
+            micro_drift_scale: 3.0,
+            hit_punch: 3.0,
+            tonal_mix: 2.0,
+            dust_mix: 2.5,
+            blend_clash: 3.0,
+            ..MacroControls::default()
+        },
+        nonlinear: NonlinearParams {
+            squeeze_amount: 1.0,
+            squeeze_ratio: 16.0,
+            warmth_drive: 12.0,
+            warmth_asymmetry: 1.0,
+            fracture_steps: 1.0,
+            transient_duck_tonal: 1.0,
+            tonal_excite_dust: 1.0,
+        },
+        psycho: PsychoParams {
+            dissonance_gravity: 3.0,
+            roughness_boost: 2.0,
+            missing_fundamental: 1.0,
+            ..PsychoParams::default()
+        },
+    };
 
     let sculpted = UnifiedAnatomyOperator::new().apply(&anatomy, &params);
     let out = PhaseCoherentSynthesizer::new().synthesize(&sculpted, params.macros.time_stretch);

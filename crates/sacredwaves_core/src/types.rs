@@ -1,3 +1,5 @@
+//! Core data structures, parameter configurations, error types, and modular trait boundaries for SacredWaves.
+
 use std::error::Error;
 use std::fmt;
 

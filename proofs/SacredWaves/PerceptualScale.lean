@@ -5,9 +5,7 @@ import Mathlib.Tactic.Positivity
 import Mathlib.Tactic.Ring
 
 /-!
-# PerceptualScale
-Formalizes the Glasberg–Moore ERB-rate coordinate transform, its exact inverse,
-subadditivity on non-negative frequencies, and perceptual μ-law loudness bounds.
+Formalizes the Glasberg–Moore ERB-rate coordinate transform, its exact inverse, non-negative subadditivity, and perceptual μ-law loudness bounds.
 -/
 
 namespace SacredWaves

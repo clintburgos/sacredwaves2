@@ -1,3 +1,5 @@
+//! Deterministic perceptual-morphology audio engine decomposing, sculpting, and resynthesizing sound in ERB coordinates.
+
 pub mod audio_io;
 pub mod chimera;
 pub mod dust_bed;

@@ -1,3 +1,5 @@
+//! Command-line interface and local workbench launcher for SacredWaves deterministic audio sculpting.
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,9 +11,10 @@ use sacredwaves_core::presets;
 use sacredwaves_core::workbench_server;
 use sacredwaves_core::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams,
-    CoherentSynthesizer, DefaultChimeraComposer, DefaultMacroExtractor, DefaultMorphologyDecomposer,
-    ExportBitDepth, MacroControls, MacroExtractor, MorphologyDecomposer, PhaseCoherentSynthesizer,
-    PsychoParams, SculptParams, SoundAnatomy, UnifiedAnatomyOperator,
+    CoherentSynthesizer, DefaultChimeraComposer, DefaultMacroExtractor,
+    DefaultMorphologyDecomposer, ExportBitDepth, MacroControls, MacroExtractor,
+    MorphologyDecomposer, NonlinearParams, PhaseCoherentSynthesizer, PsychoParams, SculptParams,
+    SoundAnatomy, UnifiedAnatomyOperator,
 };
 
 const HELP_TEXT: &str = "\
@@ -478,10 +481,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), String> {
             partial_count, partial_point_count, transient_count, dust_rms
         );
         println!("Macro Profile:");
-        println!(
-            "  tonal_energy_ratio:  {:.4}",
-            profile.tonal_energy_ratio
-        );
+        println!("  tonal_energy_ratio:  {:.4}", profile.tonal_energy_ratio);
         println!(
             "  transient_density:   {:.4} Hz",
             profile.transient_density_hz
@@ -491,7 +491,10 @@ fn cmd_analyze(args: &[String]) -> Result<(), String> {
             "  mean_erb_centroid:   {:.4} ERB",
             profile.mean_erb_centroid
         );
-        println!("  spectral_spread_erb: {:.4} ERB", profile.spectral_spread_erb);
+        println!(
+            "  spectral_spread_erb: {:.4} ERB",
+            profile.spectral_spread_erb
+        );
         println!("  drift_volatility:    {:.4}", profile.drift_volatility);
         println!("  roughness_index:     {:.4}", profile.roughness_index);
         println!("  sub_bass_ratio:      {:.4}", profile.sub_bass_ratio);
@@ -819,8 +822,8 @@ fn cmd_chimera(args: &[String]) -> Result<(), String> {
 
     let raw_host = host_path
         .ok_or_else(|| "chimera requires <host_path> <donor_path> (see --help)".to_string())?;
-    let raw_donor = donor_path
-        .ok_or_else(|| "chimera requires <donor_path> (see --help)".to_string())?;
+    let raw_donor =
+        donor_path.ok_or_else(|| "chimera requires <donor_path> (see --help)".to_string())?;
     let raw_output =
         output_path.ok_or_else(|| "chimera requires -o <output_wav> (see --help)".to_string())?;
 
@@ -903,12 +906,8 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    fs::create_dir_all(&out_dir).map_err(|e| {
-        format!(
-            "failed to create output dir '{}': {e}",
-            out_dir.display()
-        )
-    })?;
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("failed to create output dir '{}': {e}", out_dir.display()))?;
 
     let decomposer = DefaultMorphologyDecomposer::new();
     let operator = UnifiedAnatomyOperator::new();
@@ -919,7 +918,9 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), String> {
     let mut single_presets = Vec::with_capacity(TORTURE_PRESET_SLUGS.len());
     for &slug in TORTURE_PRESET_SLUGS {
         let spec = presets::find_preset(slug).ok_or_else(|| {
-            format!("required torture-suite preset '{slug}' missing from presets::builtin_presets()")
+            format!(
+                "required torture-suite preset '{slug}' missing from presets::builtin_presets()"
+            )
         })?;
         single_presets.push(spec);
     }
@@ -931,8 +932,13 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), String> {
 
     for spec in TORTURE_FIXTURES {
         let path = resolve_fixture_path(spec);
-        let audio = audio_io::load_audio(&path)
-            .map_err(|e| format!("failed to load fixture '{}' ({}): {e}", spec.slug, path.display()))?;
+        let audio = audio_io::load_audio(&path).map_err(|e| {
+            format!(
+                "failed to load fixture '{}' ({}): {e}",
+                spec.slug,
+                path.display()
+            )
+        })?;
         let audio = trim_audio(audio, Some(max_seconds))?;
         let anatomy = decomposer
             .decompose(&audio)
@@ -1118,12 +1124,20 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), String> {
     // 3. extreme_physics_glass_fracture_corner1.wav
     {
         let host = find_anatomy("corner1_percussive")?;
-        let mut extreme_params = SculptParams::default();
-        extreme_params.extreme_physics = true;
-        extreme_params.macros.dispersion_stretch = 4.5;
-        extreme_params.macros.time_stretch = 2.5;
-        extreme_params.nonlinear.warmth_drive = 6.0;
-        extreme_params.nonlinear.fracture_steps = 0.85;
+        let extreme_params = SculptParams {
+            extreme_physics: true,
+            macros: MacroControls {
+                dispersion_stretch: 4.5,
+                time_stretch: 2.5,
+                ..MacroControls::default()
+            },
+            nonlinear: NonlinearParams {
+                warmth_drive: 6.0,
+                fracture_steps: 0.85,
+                ..NonlinearParams::default()
+            },
+            ..SculptParams::default()
+        };
 
         let t0 = Instant::now();
         let sculpted = operator.apply(host, &extreme_params);
@@ -1359,7 +1373,10 @@ mod tests {
         if let Ok(home) = env::var("HOME") {
             assert_eq!(p, PathBuf::from(home).join("foo/bar.wav"));
         }
-        assert_eq!(expand_tilde("/abs/path.wav"), PathBuf::from("/abs/path.wav"));
+        assert_eq!(
+            expand_tilde("/abs/path.wav"),
+            PathBuf::from("/abs/path.wav")
+        );
     }
 
     #[test]

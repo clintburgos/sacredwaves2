@@ -1,3 +1,5 @@
+//! Per-layer dynamic squeeze, stepped lattice fracture, cross-layer coupling, and bounded asymmetric warmth.
+
 use crate::ear_space::erb_from_hz;
 use crate::types::{LayerWarmthState, NonlinearParams, SoundAnatomy};
 
@@ -26,7 +28,11 @@ pub fn bucket_squeeze(threshold: f64, ratio: f64, makeup: f64, x: f64) -> f64 {
         threshold.max(f64::MIN_POSITIVE)
     };
     let r = if ratio.is_nan() { 1.0 } else { ratio.max(1.0) };
-    let m = if makeup.is_nan() { 0.0 } else { makeup.max(0.0) };
+    let m = if makeup.is_nan() {
+        0.0
+    } else {
+        makeup.max(0.0)
+    };
     let abs_x = x.abs();
     if abs_x <= t || r <= 1.0 {
         m * x
@@ -115,8 +121,8 @@ pub fn apply_nonlinear_chamber(
             if peak > 1e-12 {
                 let threshold = rel_t * peak;
                 for p in &mut track.points {
-                    p.amp_smooth = bucket_squeeze(threshold, squeeze_ratio, makeup, p.amp_smooth)
-                        .max(0.0);
+                    p.amp_smooth =
+                        bucket_squeeze(threshold, squeeze_ratio, makeup, p.amp_smooth).max(0.0);
                 }
             }
         }
@@ -205,7 +211,7 @@ pub fn apply_nonlinear_chamber(
     let num_frames = out
         .dust
         .num_frames
-        .max((out.total_samples + hop - 1) / hop)
+        .max(out.total_samples.div_ceil(hop))
         .max(max_partial_frame + 1);
 
     if duck_amt > 0.0 && !out.transients.events.is_empty() && num_frames > 0 {
@@ -240,7 +246,9 @@ pub fn apply_nonlinear_chamber(
                 } else {
                     ev.band_energies.iter().copied().fold(0.0_f64, f64::max) / max_ev_peak
                 };
-                let frame = (ev.peak_sample / hop).min(ev.frame_index).min(num_frames - 1);
+                let frame = (ev.peak_sample / hop)
+                    .min(ev.frame_index)
+                    .min(num_frames - 1);
                 triggers[frame] = triggers[frame].max(strength.clamp(0.0, 1.0));
             }
 
@@ -317,13 +325,12 @@ pub fn apply_nonlinear_chamber(
                 }
             }
 
-            for ch in 0..num_ch {
-                for b in 0..out.dust.band_envelopes[ch].len().min(num_bands) {
-                    let frames_len = out.dust.band_envelopes[ch][b].len().min(dust_frames);
-                    for f in 0..frames_len {
-                        let tonal_band_env = tonal_sq[ch][b][f].sqrt();
+            for (ch_dust, ch_tonal) in out.dust.band_envelopes.iter_mut().zip(tonal_sq.iter()) {
+                for (band_dust, band_tonal) in ch_dust.iter_mut().zip(ch_tonal.iter()) {
+                    for (env, &sq) in band_dust.iter_mut().zip(band_tonal.iter()) {
+                        let tonal_band_env = sq.sqrt();
                         let delta = (0.5 * excite_amt * tonal_band_env).clamp(0.0, 0.5);
-                        out.dust.band_envelopes[ch][b][f] += delta;
+                        *env += delta;
                     }
                 }
             }
@@ -347,8 +354,7 @@ pub fn apply_nonlinear_chamber(
 mod tests {
     use super::*;
     use crate::types::{
-        DustLayer, EarGrid, PartialPoint, PartialTrack, TonalLayer, TransientEvent,
-        TransientLayer,
+        DustLayer, EarGrid, PartialPoint, PartialTrack, TonalLayer, TransientEvent, TransientLayer,
     };
 
     fn dummy_anatomy() -> SoundAnatomy {
@@ -395,7 +401,9 @@ mod tests {
             num_channels: 1,
             total_samples: num_frames * 512,
             grid,
-            tonal: TonalLayer { tracks: vec![track] },
+            tonal: TonalLayer {
+                tracks: vec![track],
+            },
             transients: TransientLayer {
                 events: vec![event],
             },
@@ -424,7 +432,10 @@ mod tests {
                     let x = i as f64 * 0.1;
                     let w = asymmetric_warmth(d, a, x);
                     assert!(w.abs() < 1.0);
-                    assert!(w > prev, "expected strict monotonicity at d={d}, a={a}, x={x}");
+                    assert!(
+                        w > prev,
+                        "expected strict monotonicity at d={d}, a={a}, x={x}"
+                    );
                     prev = w;
                 }
             }
@@ -469,9 +480,15 @@ mod tests {
     fn default_params_is_exact_noop() {
         let a = dummy_anatomy();
         let b = apply_nonlinear_chamber(&a, &NonlinearParams::default(), false);
-        assert_eq!(b.tonal.tracks[0].points.len(), a.tonal.tracks[0].points.len());
+        assert_eq!(
+            b.tonal.tracks[0].points.len(),
+            a.tonal.tracks[0].points.len()
+        );
         assert_eq!(b.tonal_warmth, LayerWarmthState::default());
-        assert_eq!(b.tonal.tracks[0].points[0].amp_smooth, a.tonal.tracks[0].points[0].amp_smooth);
+        assert_eq!(
+            b.tonal.tracks[0].points[0].amp_smooth,
+            a.tonal.tracks[0].points[0].amp_smooth
+        );
         assert_eq!(b.dust.band_envelopes, a.dust.band_envelopes);
     }
 
@@ -495,7 +512,9 @@ mod tests {
         let ext_out = apply_nonlinear_chamber(&a, &params, true);
         assert_eq!(ext_out.tonal_warmth.drive, 8.0);
         // Ducking at frame 1 should reduce tonal amp compared to frame 0 or original
-        assert!(ext_out.tonal.tracks[0].points[1].amp_smooth < a.tonal.tracks[0].points[1].amp_smooth);
+        assert!(
+            ext_out.tonal.tracks[0].points[1].amp_smooth < a.tonal.tracks[0].points[1].amp_smooth
+        );
         // ERB lattice delta_e = 0.15 + 1.2 * 0.5 = 0.75 -> 10.0 rounds to 9.75
         assert!((ext_out.tonal.tracks[0].points[0].erb_smooth - 9.75).abs() < 1e-12);
         // Tonal excitation increases dust envelope near ERB 9.75 (bands 1 and 2)
