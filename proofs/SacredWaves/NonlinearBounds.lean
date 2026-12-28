@@ -1,4 +1,143 @@
+import Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv
+import Mathlib.Algebra.Order.Floor.Defs
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.Positivity
+
 /-!
 # NonlinearBounds
-Formalization stub for bounded asymmetric warmth, per-bucket squeeze, digital fracture, and cross-layer coupling.
+
+Formalizes Phase 2 per-layer nonlinear bounds:
+- `asymmetricWarmth`: strictly bounded (`|W| < 1`), zero-DC (`W 0 = 0`), strictly monotone saturator.
+- `bucketSqueeze`: per-bucket dynamic compression with bounded gain `|g(x)| ≤ M * |x|`.
+- `steppedFracture`: stepped digital quantization that is strictly passive (`|Q(x)| ≤ |x|`) with bounded step error (`|Q(x) - x| ≤ Δ`).
+- `transientDuckGain`: bounded passive cross-layer ducking (`|(1 - duck) * x| ≤ |x|`).
 -/
+
+namespace SacredWaves
+
+/-- Smooth shifted hyperbolic tangent saturator (`c = 0.4 * asymmetry`). -/
+noncomputable def asymmetricWarmth (d c x : ℝ) : ℝ :=
+  if d ≤ 0 then x else (Real.tanh (d * x + c) - Real.tanh c) / (1 + |Real.tanh c|)
+
+/-- Per-bucket dynamic compression with threshold `T`, ratio `R`, and makeup gain `M`. -/
+noncomputable def bucketSqueeze (T R M x : ℝ) : ℝ :=
+  if |x| ≤ T then M * x else M * (T + (|x| - T) / R) * (if 0 ≤ x then 1 else -1)
+
+/-- Stepped digital lattice quantization toward zero with step size `Δ`. -/
+noncomputable def steppedFracture (Δ x : ℝ) : ℝ :=
+  if Δ ≤ 0 then x else (if 0 ≤ x then 1 else -1) * Δ * ↑(Int.floor (|x| / Δ))
+
+/-- Passive transient-to-tonal ducking gain. -/
+def transientDuckGain (duck x : ℝ) : ℝ :=
+  (1 - duck) * x
+
+private lemma abs_tanh_lt_one (y : ℝ) : |Real.tanh y| < 1 := by
+  rw [Real.tanh_eq_sinh_div_cosh, abs_div]
+  have hcosh_pos : 0 < Real.cosh y := Real.cosh_pos y
+  rw [abs_of_pos hcosh_pos, div_lt_one hcosh_pos]
+  rw [abs_lt]
+  have hsq : Real.cosh y ^ 2 - Real.sinh y ^ 2 = 1 := Real.cosh_sq_sub_sinh_sq y
+  constructor
+  · nlinarith [Real.cosh_pos y]
+  · nlinarith [Real.cosh_pos y]
+
+private lemma strictMono_tanh : StrictMono Real.tanh := by
+  intro a b hab
+  rw [Real.tanh_eq_sinh_div_cosh, Real.tanh_eq_sinh_div_cosh]
+  have ha : 0 < Real.cosh a := Real.cosh_pos a
+  have hb : 0 < Real.cosh b := Real.cosh_pos b
+  rw [div_lt_div_iff₀ ha hb]
+  have hsub : Real.sinh b * Real.cosh a - Real.sinh a * Real.cosh b = Real.sinh (b - a) := by
+    rw [Real.sinh_sub]; ring
+  have hpos : 0 < Real.sinh (b - a) := by
+    rw [Real.sinh_eq]
+    have h1 : 1 < Real.exp (b - a) := Real.one_lt_exp_iff.mpr (sub_pos.mpr hab)
+    have h2 : Real.exp (-(b - a)) < 1 := Real.exp_lt_one_iff.mpr (by linarith)
+    linarith
+  linarith
+
+/-- Zero-DC guarantee: `asymmetricWarmth d c 0 = 0` for all drive `d` and bias `c`. -/
+theorem warmth_zero_at_zero (d c : ℝ) : asymmetricWarmth d c 0 = 0 := by
+  unfold asymmetricWarmth
+  split_ifs <;> simp
+
+/-- Strict unit-bound guarantee: for `0 < d`, `|asymmetricWarmth d c x| < 1`. -/
+theorem warmth_strictly_bounded (d c x : ℝ) (hd : 0 < d) :
+    |asymmetricWarmth d c x| < 1 := by
+  unfold asymmetricWarmth
+  simp only [not_le.mpr hd, ↓reduceIte]
+  have hden : 0 < 1 + |Real.tanh c| := by positivity
+  rw [abs_div, abs_of_pos hden, div_lt_one hden]
+  have h1 : |Real.tanh (d * x + c)| < 1 := abs_tanh_lt_one (d * x + c)
+  have htri : |Real.tanh (d * x + c) - Real.tanh c| ≤ |Real.tanh (d * x + c)| + |Real.tanh c| :=
+    abs_sub _ _
+  linarith
+
+/-- Strict monotonicity of the saturator for positive drive `0 < d`. -/
+theorem warmth_strictly_mono (d c x₁ x₂ : ℝ) (hd : 0 < d) (hx : x₁ < x₂) :
+    asymmetricWarmth d c x₁ < asymmetricWarmth d c x₂ := by
+  unfold asymmetricWarmth
+  simp only [not_le.mpr hd, ↓reduceIte]
+  have hden : 0 < 1 + |Real.tanh c| := by positivity
+  rw [div_lt_div_iff_of_pos_right hden]
+  have harg : d * x₁ + c < d * x₂ + c := by nlinarith
+  linarith [strictMono_tanh harg]
+
+/-- Bounded gain of per-bucket dynamic compression. -/
+theorem squeeze_bounded_gain (T R M x : ℝ) (hT : 0 < T) (hR : 1 ≤ R) (hM : 0 ≤ M) :
+    |bucketSqueeze T R M x| ≤ M * |x| := by
+  unfold bucketSqueeze
+  by_cases hle : |x| ≤ T
+  · simp only [hle, ↓reduceIte, abs_mul, abs_of_nonneg hM, le_rfl]
+  · rw [ite_eq_right_iff.mpr (fun h => absurd h hle)]
+    have hxT : T < |x| := lt_of_not_ge hle
+    have hRpos : 0 < R := by linarith
+    have hsub_nonneg : 0 ≤ |x| - T := by linarith
+    have hdiv_le : (|x| - T) / R ≤ |x| - T := div_le_self hsub_nonneg hR
+    have hinner_nonneg : 0 ≤ T + (|x| - T) / R := by positivity
+    have hsgn : |if 0 ≤ x then (1 : ℝ) else -1| = 1 := by
+      split_ifs <;> norm_num
+    rw [abs_mul, abs_mul, hsgn, mul_one, abs_of_nonneg hM, abs_of_nonneg hinner_nonneg]
+    exact mul_le_mul_of_nonneg_left (by linarith) hM
+
+/-- Stepped digital fracture is passive (`|Q(x)| ≤ |x|`) with step error at most `Δ`. -/
+theorem fracture_passive_bound (Δ x : ℝ) (hΔ : 0 < Δ) :
+    |steppedFracture Δ x| ≤ |x| ∧ |steppedFracture Δ x - x| ≤ Δ := by
+  unfold steppedFracture
+  simp only [not_le.mpr hΔ, ↓reduceIte]
+  set n : ℤ := Int.floor (|x| / Δ)
+  have hdiv_nonneg : 0 ≤ |x| / Δ := div_nonneg (abs_nonneg x) hΔ.le
+  have hn_nonneg : (0 : ℝ) ≤ (n : ℝ) := by
+    exact_mod_cast Int.floor_nonneg.mpr hdiv_nonneg
+  have hn_le : (n : ℝ) ≤ |x| / Δ := Int.floor_le (|x| / Δ)
+  have hlt_n1 : |x| / Δ < (n : ℝ) + 1 := Int.lt_floor_add_one (|x| / Δ)
+  have hΔn_nonneg : 0 ≤ Δ * (n : ℝ) := mul_nonneg hΔ.le hn_nonneg
+  have hΔn_le : Δ * (n : ℝ) ≤ |x| := by
+    have := mul_le_mul_of_nonneg_left hn_le hΔ.le
+    rwa [mul_div_cancel₀ _ hΔ.ne'] at this
+  have hdiff_lt : |x| - Δ * (n : ℝ) < Δ := by
+    have := mul_lt_mul_of_pos_left hlt_n1 hΔ
+    rw [mul_div_cancel₀ _ hΔ.ne'] at this
+    linarith
+  have hsgn_abs : |if 0 ≤ x then (1 : ℝ) else -1| = 1 := by
+    split_ifs <;> norm_num
+  constructor
+  · rw [mul_assoc, abs_mul, hsgn_abs, one_mul, abs_of_nonneg hΔn_nonneg]
+    exact hΔn_le
+  · have hfactor : (if 0 ≤ x then (1 : ℝ) else -1) * Δ * (n : ℝ) - x =
+        (if 0 ≤ x then (1 : ℝ) else -1) * (Δ * (n : ℝ) - |x|) := by
+      split_ifs with hx
+      · rw [abs_of_nonneg hx]; ring
+      · rw [abs_of_neg (not_le.mp hx)]; ring
+    rw [hfactor, abs_mul, hsgn_abs, one_mul, abs_sub_comm, abs_of_nonneg (by linarith)]
+    exact hdiff_lt.le
+
+/-- Passive cross-layer ducking keeps signal magnitude bounded by `|x|`. -/
+theorem coupled_layer_finite_bound (duck x : ℝ) (h0 : 0 ≤ duck) (h1 : duck ≤ 1) :
+    |transientDuckGain duck x| ≤ |x| := by
+  unfold transientDuckGain
+  have h1d_nonneg : 0 ≤ 1 - duck := by linarith
+  rw [abs_mul, abs_of_nonneg h1d_nonneg]
+  nlinarith [abs_nonneg x]
+
+end SacredWaves
