@@ -113,10 +113,12 @@ pub fn transport_distribution(p_host: &[f64], p_donor: &[f64], t: f64) -> Vec<f6
     out
 }
 
+/// Default Phase 4 cross-sound chimera composer combining optimal-transport body, drift, transient, and dust grafts.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultChimeraComposer;
 
 impl DefaultChimeraComposer {
+    /// Creates a new `DefaultChimeraComposer`.
     pub fn new() -> Self {
         Self
     }

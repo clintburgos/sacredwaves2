@@ -9,18 +9,22 @@ use rustfft::{Fft, FftPlanner};
 
 use crate::types::{EarFilterbank, EarGrid};
 
+/// Converts frequency in Hz (`>= 0`) to Glasberg & Moore ERB-rate coordinates.
 pub fn erb_from_hz(hz: f64) -> f64 {
     21.4 * (0.00437 * hz.max(0.0) + 1.0).log10()
 }
 
+/// Converts Glasberg & Moore ERB-rate coordinates back to frequency in Hz.
 pub fn hz_from_erb(erb: f64) -> f64 {
     (10.0_f64.powf(erb.max(0.0) / 21.4) - 1.0) / 0.00437
 }
 
+/// Returns the Equivalent Rectangular Bandwidth (in Hz) at center frequency `hz`.
 pub fn erb_bandwidth_hz(hz: f64) -> f64 {
     24.7 * (0.00437 * hz.max(0.0) + 1.0)
 }
 
+/// Applies signed mu-law perceptual loudness compression (`mu > 0`) mapping `[-1, 1]` to `[-1, 1]`.
 pub fn loudness_map(mu: f64, x: f64) -> f64 {
     if mu <= 0.0 || x == 0.0 {
         return x;
@@ -28,6 +32,7 @@ pub fn loudness_map(mu: f64, x: f64) -> f64 {
     x.signum() * (1.0 + mu * x.abs()).ln() / (1.0 + mu).ln()
 }
 
+/// Raised-cosine partition-of-unity ERB filterbank with periodic Hann STFT overlap-add synthesis.
 #[derive(Clone)]
 pub struct CosineEarFilterbank {
     grid: EarGrid,
@@ -45,6 +50,7 @@ impl fmt::Debug for CosineEarFilterbank {
 }
 
 impl CosineEarFilterbank {
+    /// Builds a partition-of-unity ERB filterbank spanning `[20 Hz, Nyquist]` with `num_bands` bands.
     pub fn new(sample_rate: u32, fft_size: usize, hop_size: usize, num_bands: usize) -> Self {
         let fft_size = fft_size.max(4);
         let hop_size = hop_size.clamp(1, fft_size - 1);

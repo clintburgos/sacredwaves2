@@ -27,6 +27,7 @@ fn smooth_5_hops(values: &[f64]) -> Vec<f64> {
     out
 }
 
+/// Extracts smoothed 48-band ERB frame envelopes and raw residual PCM for the stochastic dust layer.
 pub fn extract_dust_layer(residual: &AudioBuffer, filterbank: &CosineEarFilterbank) -> DustLayer {
     let num_channels = residual.channels.len();
     let total_samples = residual.channels.first().map_or(0, Vec::len);
@@ -119,17 +120,40 @@ pub fn extract_dust_layer(residual: &AudioBuffer, filterbank: &CosineEarFilterba
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct DefaultMorphologyDecomposer;
+/// Default three-morphology decomposer splitting audio into transient, tonal, and dust layers.
+#[derive(Clone, Debug)]
+pub struct DefaultMorphologyDecomposer {
+    fft_size: usize,
+}
 
-impl DefaultMorphologyDecomposer {
-    pub fn new() -> Self {
-        Self
+impl Default for DefaultMorphologyDecomposer {
+    fn default() -> Self {
+        Self { fft_size: 2048 }
     }
 }
 
-impl MorphologyDecomposer for DefaultMorphologyDecomposer {
-    fn decompose(&self, audio: &AudioBuffer) -> Result<SoundAnatomy, SculptError> {
+impl DefaultMorphologyDecomposer {
+    /// Creates a decomposer with the standard `2048`-sample STFT window (`hop = 512`, `48` ERB bands).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a decomposer configured for `fft_size` (`2048` standard or `4096` hi-res bass/bell).
+    pub fn with_fft_size(fft_size: usize) -> Self {
+        Self { fft_size }
+    }
+
+    /// Decomposes `audio` using the specified `fft_size` (`2048` or `4096`) with `hop_size = 512` and `num_bands = 48`.
+    pub fn decompose_with_fft_size(
+        &self,
+        audio: &AudioBuffer,
+        fft_size: usize,
+    ) -> Result<SoundAnatomy, SculptError> {
+        if fft_size != 2048 && fft_size != 4096 {
+            return Err(SculptError::InvalidParameter(format!(
+                "Invalid fft_size {fft_size} (expected 2048 or 4096)"
+            )));
+        }
         if audio.sample_rate == 0 {
             return Err(SculptError::InvalidAudio(
                 "Sample rate must be greater than zero".to_string(),
@@ -161,7 +185,7 @@ impl MorphologyDecomposer for DefaultMorphologyDecomposer {
             }
         }
 
-        let filterbank = CosineEarFilterbank::new(audio.sample_rate, 2048, 512, 48);
+        let filterbank = CosineEarFilterbank::new(audio.sample_rate, fft_size, 512, 48);
         let (transients, x_res) = extract_transients(audio, &filterbank);
         let (tonal, x_dust_raw) = track_tonal_layer(&x_res, filterbank.grid());
         let dust = extract_dust_layer(&x_dust_raw, &filterbank);
@@ -178,6 +202,12 @@ impl MorphologyDecomposer for DefaultMorphologyDecomposer {
             transient_warmth: LayerWarmthState::default(),
             dust_warmth: LayerWarmthState::default(),
         })
+    }
+}
+
+impl MorphologyDecomposer for DefaultMorphologyDecomposer {
+    fn decompose(&self, audio: &AudioBuffer) -> Result<SoundAnatomy, SculptError> {
+        self.decompose_with_fft_size(audio, self.fft_size)
     }
 }
 

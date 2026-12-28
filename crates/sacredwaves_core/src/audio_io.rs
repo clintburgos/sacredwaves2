@@ -55,6 +55,7 @@ impl Drop for TempFileGuard {
     }
 }
 
+/// Loads and decodes audio from a filesystem path or virtual `demo:` URI into normalized planar `f64` channels.
 pub fn load_audio<P: AsRef<Path>>(path: P) -> Result<AudioBuffer, SculptError> {
     let path = path.as_ref();
     if let Some(s) = path.to_str() {
@@ -81,6 +82,7 @@ pub fn load_audio<P: AsRef<Path>>(path: P) -> Result<AudioBuffer, SculptError> {
     }
 }
 
+/// Decodes an in-memory audio byte slice using an optional format extension hint (e.g. `"wav"`, `"m4a"`, `"flac"`).
 pub fn load_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioBuffer, SculptError> {
     if bytes.is_empty() {
         return Err(SculptError::InvalidAudio(
@@ -110,6 +112,7 @@ pub fn load_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioBuf
     }
 }
 
+/// Encodes `audio` at the requested `depth` and writes a WAV file to `path` (creating parent directories if needed).
 pub fn save_wav<P: AsRef<Path>>(
     path: P,
     audio: &AudioBuffer,
@@ -126,6 +129,7 @@ pub fn save_wav<P: AsRef<Path>>(
     fs::write(path, bytes).map_err(|e| SculptError::Io(e.to_string()))
 }
 
+/// Encodes `audio` into an in-memory WAV byte buffer at 16-bit PCM, 24-bit PCM, or 32-bit float resolution.
 pub fn encode_wav_bytes(
     audio: &AudioBuffer,
     depth: ExportBitDepth,
@@ -213,6 +217,7 @@ pub fn encode_wav_bytes(
     Ok(buffer)
 }
 
+/// Trims `audio` to at most `max_seconds` seconds when finite (`None` leaves the buffer unchanged).
 pub fn trim_audio_seconds(audio: &AudioBuffer, max_seconds: Option<f64>) -> AudioBuffer {
     let Some(seconds) = max_seconds else {
         return audio.clone();
@@ -310,8 +315,12 @@ fn decode_via_external_tool(
         }
     }
 
+    let base_reason = match original_err {
+        SculptError::Decode(msg) => msg,
+        other => other.to_string(),
+    };
     Err(SculptError::Decode(format!(
-        "{original_err}; external fallback (afconvert/ffmpeg) also failed"
+        "{base_reason}; external fallback (afconvert/ffmpeg) failed — verify the file is valid audio (WAV/FLAC/AIFF/MP3/M4A/AAC/ALAC) or install ffmpeg"
     )))
 }
 
@@ -360,11 +369,18 @@ fn decode_wav_reader<R: Read>(reader: R) -> Result<AudioBuffer, SculptError> {
 
     let mut channels = vec![Vec::new(); num_channels];
     match (spec.sample_format, spec.bits_per_sample) {
-        (SampleFormat::Int, 1..=16) => {
+        (SampleFormat::Int, 16) => {
+            let inv = 1.0 / 32_767.0;
+            for (idx, sample) in wav.into_samples::<i16>().enumerate() {
+                let s = sample.map_err(|e| SculptError::Decode(e.to_string()))?;
+                channels[idx % num_channels].push(((s as f64) * inv).clamp(-1.0, 1.0));
+            }
+        }
+        (SampleFormat::Int, 1..=15) => {
             let scale = 1.0 / ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f64);
             for (idx, sample) in wav.into_samples::<i16>().enumerate() {
                 let s = sample.map_err(|e| SculptError::Decode(e.to_string()))?;
-                channels[idx % num_channels].push((s as f64) * scale);
+                channels[idx % num_channels].push(((s as f64) * scale).clamp(-1.0, 1.0));
             }
         }
         (SampleFormat::Int, 24) => {

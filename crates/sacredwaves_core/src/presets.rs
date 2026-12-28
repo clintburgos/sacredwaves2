@@ -3,16 +3,20 @@
 use std::collections::BTreeMap;
 
 use crate::types::{
-    AlignmentMode, AnatomyOperator, ChimeraParams, MacroControls, NonlinearParams, PsychoParams,
-    SculptError, SculptParams, SoundAnatomy,
+    AlignmentMode, AnatomyOperator, ChimeraParams, LayerMask, MacroControls, NonlinearParams,
+    PsychoParams, SculptError, SculptParams, SoundAnatomy,
 };
 
 /// Canonical slider/CLI range specification for a sculpting parameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParamRange {
+    /// Canonical parameter name.
     pub name: &'static str,
+    /// Minimum allowed value in this mode.
     pub min: f64,
+    /// Maximum allowed value in this mode.
     pub max: f64,
+    /// UI/CLI suggested step increment.
     pub step: f64,
 }
 
@@ -145,6 +149,12 @@ pub fn parameter_ranges(extreme: bool) -> Vec<ParamRange> {
                 min: 0.0,
                 max: 1.0,
                 step: 0.01,
+            },
+            ParamRange {
+                name: "duck_release_ms",
+                min: 10.0,
+                max: 1000.0,
+                step: 1.0,
             },
             ParamRange {
                 name: "dissonance_gravity",
@@ -310,6 +320,12 @@ pub fn parameter_ranges(extreme: bool) -> Vec<ParamRange> {
                 min: 0.0,
                 max: 1.0,
                 step: 0.01,
+            },
+            ParamRange {
+                name: "duck_release_ms",
+                min: 20.0,
+                max: 500.0,
+                step: 1.0,
             },
             ParamRange {
                 name: "dissonance_gravity",
@@ -499,6 +515,12 @@ pub fn clamp_sculpt_params(params: &mut SculptParams) {
         d.nonlinear.duck_dust,
         ext,
     );
+    clamp_to_range(
+        &mut params.nonlinear.duck_release_ms,
+        "duck_release_ms",
+        d.nonlinear.duck_release_ms,
+        ext,
+    );
 
     clamp_to_range(
         &mut params.psycho.dissonance_gravity,
@@ -542,25 +564,29 @@ pub fn clamp_sculpt_params(params: &mut SculptParams) {
 /// Built-in sculpting preset definition.
 #[derive(Clone, Debug)]
 pub struct PresetSpec {
+    /// Machine-readable preset identifier slug.
     pub slug: &'static str,
+    /// Human-readable display title.
     pub name: &'static str,
+    /// Plain-English description of the preset's sonic effect.
     pub description: &'static str,
+    /// Sculpting parameters associated with this preset.
     pub params: SculptParams,
 }
 
-/// Returns all 12 built-in sculpting presets.
+/// Returns all 15 built-in sculpting presets.
 pub fn builtin_presets() -> Vec<PresetSpec> {
     vec![
         PresetSpec {
             slug: "01_unedited_rebuild",
             name: "Unedited Rebuild",
-            description: "Exact mathematical identity rebuild across all three morphologies.",
+            description: "Clean pass-through reference rebuild across Body, Hits, and Dust.",
             params: SculptParams::default(),
         },
         PresetSpec {
             slug: "02_inharmonic_glass_bell",
             name: "Inharmonic Glass Bell",
-            description: "Stretched partial dispersion and living shimmer into resonant glass/bell acoustics.",
+            description: "Stretches harmonic spacing and sustain into shimmering glass and bell tones.",
             params: SculptParams {
                 macros: MacroControls {
                     dispersion_stretch: 2.15,
@@ -569,13 +595,14 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
                     micro_drift_scale: 1.3,
                     ..MacroControls::default()
                 },
+                output_gain_db: -1.5,
                 ..SculptParams::default()
             },
         },
         PresetSpec {
             slug: "03_per_layer_squeeze_warmth",
             name: "Per-Layer Squeeze & Warmth",
-            description: "Per-bucket dynamic squeeze, asymmetric harmonic warmth, and bounded cross-layer coupling.",
+            description: "Punches up Body dynamics and warm tube drive while keeping drum Hits crisp.",
             params: SculptParams {
                 nonlinear: NonlinearParams {
                     squeeze_amount: 0.75,
@@ -584,15 +611,18 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
                     warmth_asymmetry: 0.65,
                     transient_duck_tonal: 0.45,
                     tonal_excite_dust: 0.35,
+                    transient_nonlinear: 0.0,
+                    duck_dust: 0.20,
                     ..NonlinearParams::default()
                 },
+                output_gain_db: -5.2,
                 ..SculptParams::default()
             },
         },
         PresetSpec {
             slug: "04_digital_fracture",
             name: "Digital Fracture",
-            description: "Stepped perceptual ERB & amplitude lattice quantization with boosted stochastic dust.",
+            description: "Steps partial pitches and levels onto a crisp digital grid with extra air texture.",
             params: SculptParams {
                 macros: MacroControls {
                     dust_mix: 1.25,
@@ -603,13 +633,14 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
                     warmth_drive: 0.8,
                     ..NonlinearParams::default()
                 },
+                output_gain_db: -3.0,
                 ..SculptParams::default()
             },
         },
         PresetSpec {
             slug: "05_body_only",
             name: "Body Only",
-            description: "Isolates coherent tonal partial threads while muting transients and dust.",
+            description: "Solos the tonal sustain Body while muting Hits and Dust.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 1.0,
@@ -623,7 +654,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "06_dust_only",
             name: "Dust Only",
-            description: "Isolates stochastic micro-texture residual at unity gain while muting tones and hits.",
+            description: "Solos the air, breath, and vinyl Dust layer at unity gain while muting Body and Hits.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 0.0,
@@ -637,7 +668,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "06b_hits_only",
             name: "Hits Only",
-            description: "Isolates localized transient impact attacks at unity gain while muting tones and dust.",
+            description: "Solos sharp transient Hits at unity gain while muting Body and Dust.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 0.0,
@@ -651,27 +682,29 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "07_psycho_dissonance_sublock",
             name: "Psycho Dissonance + Sub Lock",
-            description: "Gritty critical-band dissonance rub and virtual bass harmonics while locking <100 Hz sub.",
+            description: "Adds gritty upper-chord tension and upper bass harmonics while locking <100 Hz sub solid.",
             params: SculptParams {
                 macros: MacroControls {
                     sub_lock: 1.0,
-                    blend_clash: 0.75,
+                    blend_clash: 0.0,
                     ..MacroControls::default()
                 },
                 psycho: PsychoParams {
-                    dissonance_gravity: 0.0,
+                    dissonance_gravity: 0.75,
                     roughness_boost: 0.6,
                     sub_clean_cutoff_hz: 100.0,
                     sub_clean_strength: 1.0,
                     missing_fundamental: 0.55,
+                    ..PsychoParams::default()
                 },
+                output_gain_db: -2.5,
                 ..SculptParams::default()
             },
         },
         PresetSpec {
             slug: "08_extreme_glass_fracture",
             name: "Extreme Glass Fracture",
-            description: "Extreme physics regime pushing dispersion, stretch, drive, and fracture past nominal bounds.",
+            description: "Pushes dispersion, time stretch, drive, and digital stepping beyond physical bounds.",
             params: SculptParams {
                 macros: MacroControls {
                     dispersion_stretch: 4.5,
@@ -690,7 +723,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "09_dusty_lofi_cassette",
             name: "Dusty Lo-Fi Cassette",
-            description: "Warm top-end tilt roll-off, tape saturation, wow/flutter drift wobble, and soft dust air.",
+            description: "Rolls off bright highs with warm tape drive, gentle pitch wobble, and extra vinyl dust.",
             params: SculptParams {
                 macros: MacroControls {
                     tone_body_tilt: -0.45,
@@ -705,13 +738,14 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
                     warmth_asymmetry: -0.45,
                     ..NonlinearParams::default()
                 },
+                output_gain_db: -2.5,
                 ..SculptParams::default()
             },
         },
         PresetSpec {
             slug: "10_clean_sub_phone_bass",
             name: "Clean Sub & Phone Bass",
-            description: "Locks <95 Hz sub purity while synthesizing missing-fundamental harmonics for small speakers.",
+            description: "Locks <95 Hz sub bass clean while adding upper overtones so bass translates on small speakers.",
             params: SculptParams {
                 macros: MacroControls {
                     sub_lock: 1.0,
@@ -723,19 +757,21 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
                     roughness_boost: 0.0,
                     sub_clean_cutoff_hz: 95.0,
                     sub_clean_strength: 1.0,
-                    missing_fundamental: 0.75,
+                    missing_fundamental: 0.65,
+                    ..PsychoParams::default()
                 },
+                output_gain_db: -3.0,
                 ..SculptParams::default()
             },
         },
         PresetSpec {
             slug: "11_shimmer_chord_polish",
             name: "Shimmer Chord Polish",
-            description: "Gentle consonance smoothing, airy spectral tilt, tube warmth, and subtle upper dust shimmer.",
+            description: "Smooths chord intervals gently, lifts upper air, and adds warm tube shine.",
             params: SculptParams {
                 macros: MacroControls {
                     tone_body_tilt: 0.30,
-                    blend_clash: -0.35,
+                    blend_clash: 0.0,
                     ..MacroControls::default()
                 },
                 nonlinear: NonlinearParams {
@@ -744,13 +780,79 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
                     tonal_excite_dust: 0.25,
                     ..NonlinearParams::default()
                 },
+                psycho: PsychoParams {
+                    dissonance_gravity: -0.35,
+                    ..PsychoParams::default()
+                },
+                output_gain_db: -2.0,
+                ..SculptParams::default()
+            },
+        },
+        PresetSpec {
+            slug: "12_sp404_vinyl_glue",
+            name: "SP-404 Vinyl Glue",
+            description: "Classic sampler punch with warm tape squeeze, dark roll-off, vinyl air, and untouched drum hits.",
+            params: SculptParams {
+                macros: MacroControls {
+                    tone_body_tilt: -0.35,
+                    dust_mix: 1.35,
+                    ..MacroControls::default()
+                },
+                nonlinear: NonlinearParams {
+                    squeeze_amount: 0.45,
+                    squeeze_ratio: 4.0,
+                    warmth_drive: 1.15,
+                    warmth_asymmetry: -0.6,
+                    transient_nonlinear: 0.0,
+                    ..NonlinearParams::default()
+                },
+                output_gain_db: -2.5,
+                ..SculptParams::default()
+            },
+        },
+        PresetSpec {
+            slug: "13_vhs_wobble_pad",
+            name: "VHS Wobble Pad",
+            description: "Dreamy analog tape flutter with softened highs, extra room hiss, and warm odd-harmonic saturation.",
+            params: SculptParams {
+                macros: MacroControls {
+                    tone_body_tilt: -0.25,
+                    micro_drift_scale: 1.85,
+                    dust_mix: 1.20,
+                    ..MacroControls::default()
+                },
+                nonlinear: NonlinearParams {
+                    warmth_drive: 0.95,
+                    warmth_asymmetry: -0.5,
+                    ..NonlinearParams::default()
+                },
+                output_gain_db: -3.0,
+                ..SculptParams::default()
+            },
+        },
+        PresetSpec {
+            slug: "14_glacial_ambient_drone",
+            name: "Glacial Ambient Drone",
+            description: "Slows time 6x into a calm, steady ambient wash with gentle tape warmth and airy texture.",
+            params: SculptParams {
+                macros: MacroControls {
+                    time_stretch: 6.0,
+                    micro_drift_scale: 0.45,
+                    dust_mix: 1.15,
+                    ..MacroControls::default()
+                },
+                nonlinear: NonlinearParams {
+                    warmth_drive: 0.35,
+                    ..NonlinearParams::default()
+                },
+                output_gain_db: -2.0,
                 ..SculptParams::default()
             },
         },
     ]
 }
 
-/// Resolves a built-in preset by slug, name, or short alias (e.g., `"hits_only"`, `"transients_only"`).
+/// Resolves a built-in preset by slug, name, or short alias (e.g., `"hits_only"`, `"sp404"`, `"lofi"`).
 pub fn find_preset(slug_or_name: &str) -> Option<PresetSpec> {
     let query = slug_or_name.trim();
     if query.is_empty() {
@@ -764,8 +866,22 @@ pub fn find_preset(slug_or_name: &str) -> Option<PresetSpec> {
         return Some(found.clone());
     }
     let normalized = query.to_ascii_lowercase().replace('-', "_");
-    if normalized == "hits_only" || normalized == "transients_only" || normalized == "06b" {
-        return presets.into_iter().find(|p| p.slug == "06b_hits_only");
+    let alias_slug = match normalized.as_str() {
+        "hits_only" | "transients_only" | "06b" => Some("06b_hits_only"),
+        "sp404" | "vinyl_glue" | "12" => Some("12_sp404_vinyl_glue"),
+        "vhs_wobble" | "vhs" | "13" => Some("13_vhs_wobble_pad"),
+        "glacial_drone" | "ambient_drone" | "14" => Some("14_glacial_ambient_drone"),
+        "lofi" | "lofi_cassette" | "cassette" | "09" => Some("09_dusty_lofi_cassette"),
+        "glass_bell" | "02" => Some("02_inharmonic_glass_bell"),
+        "squeeze_warmth" | "03" => Some("03_per_layer_squeeze_warmth"),
+        "fracture" | "04" => Some("04_digital_fracture"),
+        "sublock" | "07" => Some("07_psycho_dissonance_sublock"),
+        "clean_sub" | "10" => Some("10_clean_sub_phone_bass"),
+        "shimmer_polish" | "11" => Some("11_shimmer_chord_polish"),
+        _ => None,
+    };
+    if let Some(target) = alias_slug {
+        return presets.into_iter().find(|p| p.slug == target);
     }
     presets.into_iter().find(|p| {
         let slug_lower = p.slug.to_ascii_lowercase();
@@ -780,20 +896,31 @@ pub fn find_preset(slug_or_name: &str) -> Option<PresetSpec> {
 /// Curated 1-click Phase 4 cross-sound Chimera recipe combining grafting and sculpting settings.
 #[derive(Clone, Debug)]
 pub struct ChimeraRecipeSpec {
+    /// Machine-readable recipe identifier slug.
     pub slug: &'static str,
+    /// Human-readable display title.
     pub name: &'static str,
+    /// Plain-English description of the cross-sound blend.
     pub description: &'static str,
+    /// Recommended built-in Host demo URI for trying this recipe.
+    pub recommended_host_demo: &'static str,
+    /// Recommended built-in Donor demo URI for trying this recipe.
+    pub recommended_donor_demo: &'static str,
+    /// Phase 4 chimera grafting controls.
     pub chimera: ChimeraParams,
+    /// Paired Phase 1-3 sculpting settings.
     pub params: SculptParams,
 }
 
-/// Returns all 5 built-in curated Chimera recipes.
+/// Returns all 7 built-in curated Chimera recipes.
 pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
     vec![
         ChimeraRecipeSpec {
             slug: "body_x_drum_hits",
             name: "Body × Drum Hits",
-            description: "Keeps Host harmonic body while grafting Donor drum transients, air dust, and subtle ducking.",
+            description: "Keeps Host sustained chords while grafting Donor drum hits, air dust, and subtle ducking.",
+            recommended_host_demo: "demo:corner2_polyphonic",
+            recommended_donor_demo: "demo:corner1_percussive",
             chimera: ChimeraParams {
                 alignment: AlignmentMode::LoopDonor,
                 body_from_donor: 0.0,
@@ -814,7 +941,9 @@ pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
         ChimeraRecipeSpec {
             slug: "sub_x_creature_drift",
             name: "Sub × Creature Drift",
-            description: "Grafts Donor micro-drift and granular dust onto Host while locking <100 Hz sub stability.",
+            description: "Grafts Donor living pitch drift and texture dust onto Host while locking <100 Hz sub solid.",
+            recommended_host_demo: "demo:corner4_subbass",
+            recommended_donor_demo: "demo:corner3_microtexture",
             chimera: ChimeraParams {
                 alignment: AlignmentMode::LoopDonor,
                 body_from_donor: 0.15,
@@ -839,7 +968,9 @@ pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
         ChimeraRecipeSpec {
             slug: "vocal_formant_ghost",
             name: "Vocal Formant Ghost",
-            description: "Transports Donor spectral body envelope onto Host with airy tilt and shimmering dust.",
+            description: "Reshapes Host tone using Donor formant body with airy top lift and shimmering dust.",
+            recommended_host_demo: "demo:corner2_polyphonic",
+            recommended_donor_demo: "demo:corner3_microtexture",
             chimera: ChimeraParams {
                 alignment: AlignmentMode::StretchDonorToHost,
                 body_from_donor: 0.75,
@@ -863,7 +994,9 @@ pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
         ChimeraRecipeSpec {
             slug: "metallic_impact_swap",
             name: "Metallic Impact Swap",
-            description: "Grafts Donor hits and modest body profile through glassy inharmonic dispersion.",
+            description: "Combines Donor percussive strikes with stretched glass-bell body resonance.",
+            recommended_host_demo: "demo:corner2_polyphonic",
+            recommended_donor_demo: "demo:corner1_percussive",
             chimera: ChimeraParams {
                 alignment: AlignmentMode::LoopDonor,
                 body_from_donor: 0.35,
@@ -888,7 +1021,9 @@ pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
         ChimeraRecipeSpec {
             slug: "hyperpop_glitch_fusion",
             name: "Hyperpop Glitch Fusion",
-            description: "Aggressive cross-morphology fusion with digital ERB fracture, squeeze, and punchy warmth.",
+            description: "Bold cross-sound mashup with digital grid stepping, squeeze punch, and saturated drive.",
+            recommended_host_demo: "demo:corner1_percussive",
+            recommended_donor_demo: "demo:corner3_microtexture",
             chimera: ChimeraParams {
                 alignment: AlignmentMode::StretchDonorToHost,
                 body_from_donor: 0.65,
@@ -907,6 +1042,72 @@ pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
                     transient_duck_tonal: 0.35,
                     ..NonlinearParams::default()
                 },
+                ..SculptParams::default()
+            },
+        },
+        ChimeraRecipeSpec {
+            slug: "808_punch_graft",
+            name: "808 Punch Graft",
+            description: "Anchors Host sub-bass with <100 Hz lock while grafting Donor kick/snare transients and punchy warmth.",
+            recommended_host_demo: "demo:corner4_subbass",
+            recommended_donor_demo: "demo:corner1_percussive",
+            chimera: ChimeraParams {
+                alignment: AlignmentMode::LoopDonor,
+                body_from_donor: 0.0,
+                drift_from_donor: 0.10,
+                transients_from_donor: 1.0,
+                dust_from_donor: 0.25,
+                extreme_physics: false,
+            },
+            params: SculptParams {
+                macros: MacroControls {
+                    sub_lock: 1.0,
+                    ..MacroControls::default()
+                },
+                nonlinear: NonlinearParams {
+                    warmth_drive: 0.55,
+                    transient_duck_tonal: 0.35,
+                    transient_nonlinear: 0.0,
+                    ..NonlinearParams::default()
+                },
+                psycho: PsychoParams {
+                    sub_clean_cutoff_hz: 100.0,
+                    sub_clean_strength: 1.0,
+                    missing_fundamental: 0.45,
+                    ..PsychoParams::default()
+                },
+                output_gain_db: -2.5,
+                ..SculptParams::default()
+            },
+        },
+        ChimeraRecipeSpec {
+            slug: "formant_choir_doubler",
+            name: "Formant Choir Doubler",
+            description: "Thickens Host chords with Donor formant tone, smooth consonance, and lush micro-drift.",
+            recommended_host_demo: "demo:corner2_polyphonic",
+            recommended_donor_demo: "demo:corner3_microtexture",
+            chimera: ChimeraParams {
+                alignment: AlignmentMode::StretchDonorToHost,
+                body_from_donor: 0.45,
+                drift_from_donor: 0.65,
+                transients_from_donor: 0.0,
+                dust_from_donor: 0.35,
+                extreme_physics: false,
+            },
+            params: SculptParams {
+                macros: MacroControls {
+                    micro_drift_scale: 1.35,
+                    ..MacroControls::default()
+                },
+                nonlinear: NonlinearParams {
+                    warmth_drive: 0.40,
+                    ..NonlinearParams::default()
+                },
+                psycho: PsychoParams {
+                    dissonance_gravity: -0.25,
+                    ..PsychoParams::default()
+                },
+                output_gain_db: -1.5,
                 ..SculptParams::default()
             },
         },
@@ -932,10 +1133,12 @@ pub fn find_chimera_recipe(slug_or_name: &str) -> Option<ChimeraRecipeSpec> {
         .find(|r| r.slug.to_ascii_lowercase() == normalized)
 }
 
+/// Default unified sculpting operator chaining Phase 1 macros, Phase 3 psychoacoustics, and Phase 2 nonlinearities.
 #[derive(Clone, Debug, Default)]
 pub struct UnifiedAnatomyOperator;
 
 impl UnifiedAnatomyOperator {
+    /// Creates a new `UnifiedAnatomyOperator`.
     pub fn new() -> Self {
         Self
     }
@@ -1277,92 +1480,470 @@ impl<'a> PatchJsonParser<'a> {
     }
 }
 
-fn json_get_f64(map: &BTreeMap<String, PatchJson>, key: &str, out: &mut f64) {
-    if let Some(PatchJson::Num(v)) = map.get(key) {
-        if v.is_finite() {
-            *out = *v;
+const ROOT_WRAPPED_KEYS: &[&str] = &[
+    "schema_version",
+    "mode",
+    "preset",
+    "recipe",
+    "bit_depth",
+    "layer_mask",
+    "bypassed",
+    "params",
+    "chimera",
+];
+
+const ROOT_BARE_KEYS: &[&str] = &[
+    "schema_version",
+    "mode",
+    "preset",
+    "recipe",
+    "bit_depth",
+    "layer_mask",
+    "bypassed",
+    "params",
+    "chimera",
+    "extreme_physics",
+    "output_gain_db",
+    "bypass_ceiling",
+    "macros",
+    "nonlinear",
+    "psycho",
+];
+
+const PARAMS_KEYS: &[&str] = &[
+    "extreme_physics",
+    "output_gain_db",
+    "bypass_ceiling",
+    "macros",
+    "nonlinear",
+    "psycho",
+];
+
+const MACROS_KEYS: &[&str] = &[
+    "pitch_shift_erb",
+    "dispersion_stretch",
+    "time_stretch",
+    "tone_body_tilt",
+    "micro_drift_scale",
+    "hit_punch",
+    "tonal_mix",
+    "dust_mix",
+    "sub_lock",
+    "blend_clash",
+];
+
+const NONLINEAR_KEYS: &[&str] = &[
+    "squeeze_amount",
+    "squeeze_ratio",
+    "warmth_drive",
+    "warmth_asymmetry",
+    "fracture_steps",
+    "transient_duck_tonal",
+    "tonal_excite_dust",
+    "tonal_nonlinear",
+    "transient_nonlinear",
+    "dust_nonlinear",
+    "duck_dust",
+    "duck_release_ms",
+    "preserve_transient_crest",
+];
+
+const PSYCHO_KEYS: &[&str] = &[
+    "dissonance_gravity",
+    "roughness_boost",
+    "sub_clean_cutoff_hz",
+    "sub_clean_strength",
+    "missing_fundamental",
+    "sub_mono_fold",
+];
+
+const CHIMERA_KEYS: &[&str] = &[
+    "alignment",
+    "body_from_donor",
+    "drift_from_donor",
+    "transients_from_donor",
+    "dust_from_donor",
+    "extreme_physics",
+];
+
+const LAYER_MASK_KEYS: &[&str] = &["tonal", "transients", "dust"];
+const BYPASSED_KEYS: &[&str] = &["macros", "nonlinear", "psycho", "chimera"];
+
+fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let n = b_chars.len();
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+    for (i, &ac) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (curr[j] + 1).min(prev[j + 1] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}
+
+fn closest_key_hint(key: &str, candidates: &[&str]) -> Option<String> {
+    let q = key.to_ascii_lowercase();
+    let mut best: Option<(&str, usize)> = None;
+    for &cand in candidates {
+        let d = levenshtein_distance(&q, cand);
+        if best.map(|(_, bd)| d < bd).unwrap_or(true) {
+            best = Some((cand, d));
         }
     }
+    let max_dist = (q.len() / 2 + 1).clamp(2, 5);
+    best.and_then(|(cand, d)| (d <= max_dist).then(|| cand.to_string()))
 }
 
-fn parse_sculpt_obj(map: &BTreeMap<String, PatchJson>) -> SculptParams {
-    let mut out = SculptParams::default();
-    if let Some(PatchJson::Bool(ext)) = map.get("extreme_physics") {
-        out.extreme_physics = *ext;
+fn validate_object_keys(
+    map: &BTreeMap<String, PatchJson>,
+    allowed: &[&str],
+    context: &str,
+    check_nested: bool,
+) -> Result<(), SculptError> {
+    for key in map.keys() {
+        if allowed.contains(&key.as_str()) {
+            continue;
+        }
+        if check_nested {
+            let nested_groups: [(&str, &[&str]); 4] = [
+                ("macros", MACROS_KEYS),
+                ("nonlinear", NONLINEAR_KEYS),
+                ("psycho", PSYCHO_KEYS),
+                ("chimera", CHIMERA_KEYS),
+            ];
+            for (section, keys) in nested_groups {
+                if keys.contains(&key.as_str()) {
+                    return Err(SculptError::InvalidParameter(format!(
+                        "Unknown JSON key '{key}' in {context}; '{key}' must be nested inside '{section}' (did you mean '{section}.{key}'?)"
+                    )));
+                }
+            }
+            let nested_qualified: Vec<String> = nested_groups
+                .iter()
+                .flat_map(|(sec, keys)| keys.iter().map(move |k| format!("{sec}.{k}")))
+                .collect();
+            let mut all_refs: Vec<&str> = allowed.to_vec();
+            for s in &nested_qualified {
+                all_refs.push(s.as_str());
+            }
+            if let Some(hint) = closest_key_hint(key, &all_refs) {
+                return Err(SculptError::InvalidParameter(format!(
+                    "Unknown JSON key '{key}' in {context} (did you mean '{hint}'?)"
+                )));
+            }
+        } else if let Some(hint) = closest_key_hint(key, allowed) {
+            return Err(SculptError::InvalidParameter(format!(
+                "Unknown JSON key '{key}' in {context} (did you mean '{hint}'?)"
+            )));
+        }
+        return Err(SculptError::InvalidParameter(format!(
+            "Unknown JSON key '{key}' in {context}"
+        )));
     }
-    json_get_f64(map, "output_gain_db", &mut out.output_gain_db);
-    if let Some(PatchJson::Bool(bc)) = map.get("bypass_ceiling") {
-        out.bypass_ceiling = *bc;
-    }
-
-    if let Some(PatchJson::Obj(m)) = map.get("macros") {
-        let d = &mut out.macros;
-        json_get_f64(m, "pitch_shift_erb", &mut d.pitch_shift_erb);
-        json_get_f64(m, "dispersion_stretch", &mut d.dispersion_stretch);
-        json_get_f64(m, "time_stretch", &mut d.time_stretch);
-        json_get_f64(m, "tone_body_tilt", &mut d.tone_body_tilt);
-        json_get_f64(m, "micro_drift_scale", &mut d.micro_drift_scale);
-        json_get_f64(m, "hit_punch", &mut d.hit_punch);
-        json_get_f64(m, "tonal_mix", &mut d.tonal_mix);
-        json_get_f64(m, "dust_mix", &mut d.dust_mix);
-        json_get_f64(m, "sub_lock", &mut d.sub_lock);
-        json_get_f64(m, "blend_clash", &mut d.blend_clash);
-    }
-
-    if let Some(PatchJson::Obj(n)) = map.get("nonlinear") {
-        let d = &mut out.nonlinear;
-        json_get_f64(n, "squeeze_amount", &mut d.squeeze_amount);
-        json_get_f64(n, "squeeze_ratio", &mut d.squeeze_ratio);
-        json_get_f64(n, "warmth_drive", &mut d.warmth_drive);
-        json_get_f64(n, "warmth_asymmetry", &mut d.warmth_asymmetry);
-        json_get_f64(n, "fracture_steps", &mut d.fracture_steps);
-        json_get_f64(n, "transient_duck_tonal", &mut d.transient_duck_tonal);
-        json_get_f64(n, "tonal_excite_dust", &mut d.tonal_excite_dust);
-        json_get_f64(n, "tonal_nonlinear", &mut d.tonal_nonlinear);
-        json_get_f64(n, "transient_nonlinear", &mut d.transient_nonlinear);
-        json_get_f64(n, "dust_nonlinear", &mut d.dust_nonlinear);
-        json_get_f64(n, "duck_dust", &mut d.duck_dust);
-    }
-
-    if let Some(PatchJson::Obj(p)) = map.get("psycho") {
-        let d = &mut out.psycho;
-        json_get_f64(p, "dissonance_gravity", &mut d.dissonance_gravity);
-        json_get_f64(p, "roughness_boost", &mut d.roughness_boost);
-        json_get_f64(p, "sub_clean_cutoff_hz", &mut d.sub_clean_cutoff_hz);
-        json_get_f64(p, "sub_clean_strength", &mut d.sub_clean_strength);
-        json_get_f64(p, "missing_fundamental", &mut d.missing_fundamental);
-    }
-
-    out
+    Ok(())
 }
 
-fn parse_chimera_obj(map: &BTreeMap<String, PatchJson>, extreme_fallback: bool) -> ChimeraParams {
-    let mut out = ChimeraParams {
-        extreme_physics: extreme_fallback,
-        ..ChimeraParams::default()
+fn json_merge_f64(
+    map: &BTreeMap<String, PatchJson>,
+    key: &str,
+    out: &mut f64,
+    context: &str,
+) -> Result<Option<f64>, SculptError> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(PatchJson::Num(v)) if v.is_finite() => {
+            *out = *v;
+            Ok(Some(*v))
+        }
+        Some(_) => Err(SculptError::InvalidParameter(format!(
+            "JSON field '{context}.{key}' must be a finite number"
+        ))),
+    }
+}
+
+fn json_merge_bool(
+    map: &BTreeMap<String, PatchJson>,
+    key: &str,
+    out: &mut bool,
+    context: &str,
+) -> Result<(), SculptError> {
+    match map.get(key) {
+        None => Ok(()),
+        Some(PatchJson::Bool(b)) => {
+            *out = *b;
+            Ok(())
+        }
+        Some(_) => Err(SculptError::InvalidParameter(format!(
+            "JSON field '{context}.{key}' must be a boolean"
+        ))),
+    }
+}
+
+fn merge_sculpt_obj(
+    base: &SculptParams,
+    map: &BTreeMap<String, PatchJson>,
+    context: &str,
+    allowed: &[&str],
+) -> Result<SculptParams, SculptError> {
+    validate_object_keys(map, allowed, context, true)?;
+    let mut out = base.clone();
+
+    json_merge_bool(map, "extreme_physics", &mut out.extreme_physics, context)?;
+    json_merge_f64(map, "output_gain_db", &mut out.output_gain_db, context)?;
+    json_merge_bool(map, "bypass_ceiling", &mut out.bypass_ceiling, context)?;
+
+    let mut sub_lock_opt = None;
+    let mut blend_clash_opt = None;
+    match map.get("macros") {
+        None | Some(PatchJson::Null) => {}
+        Some(PatchJson::Obj(m)) => {
+            validate_object_keys(m, MACROS_KEYS, "macros", false)?;
+            let d = &mut out.macros;
+            json_merge_f64(m, "pitch_shift_erb", &mut d.pitch_shift_erb, "macros")?;
+            json_merge_f64(m, "dispersion_stretch", &mut d.dispersion_stretch, "macros")?;
+            json_merge_f64(m, "time_stretch", &mut d.time_stretch, "macros")?;
+            json_merge_f64(m, "tone_body_tilt", &mut d.tone_body_tilt, "macros")?;
+            json_merge_f64(m, "micro_drift_scale", &mut d.micro_drift_scale, "macros")?;
+            json_merge_f64(m, "hit_punch", &mut d.hit_punch, "macros")?;
+            json_merge_f64(m, "tonal_mix", &mut d.tonal_mix, "macros")?;
+            json_merge_f64(m, "dust_mix", &mut d.dust_mix, "macros")?;
+            sub_lock_opt = json_merge_f64(m, "sub_lock", &mut d.sub_lock, "macros")?;
+            blend_clash_opt = json_merge_f64(m, "blend_clash", &mut d.blend_clash, "macros")?;
+        }
+        Some(_) => {
+            return Err(SculptError::InvalidParameter(
+                "JSON field 'macros' must be an object".into(),
+            ));
+        }
+    }
+
+    match map.get("nonlinear") {
+        None | Some(PatchJson::Null) => {}
+        Some(PatchJson::Obj(n)) => {
+            validate_object_keys(n, NONLINEAR_KEYS, "nonlinear", false)?;
+            let d = &mut out.nonlinear;
+            json_merge_f64(n, "squeeze_amount", &mut d.squeeze_amount, "nonlinear")?;
+            json_merge_f64(n, "squeeze_ratio", &mut d.squeeze_ratio, "nonlinear")?;
+            json_merge_f64(n, "warmth_drive", &mut d.warmth_drive, "nonlinear")?;
+            json_merge_f64(n, "warmth_asymmetry", &mut d.warmth_asymmetry, "nonlinear")?;
+            json_merge_f64(n, "fracture_steps", &mut d.fracture_steps, "nonlinear")?;
+            json_merge_f64(
+                n,
+                "transient_duck_tonal",
+                &mut d.transient_duck_tonal,
+                "nonlinear",
+            )?;
+            json_merge_f64(
+                n,
+                "tonal_excite_dust",
+                &mut d.tonal_excite_dust,
+                "nonlinear",
+            )?;
+            json_merge_f64(n, "tonal_nonlinear", &mut d.tonal_nonlinear, "nonlinear")?;
+            json_merge_f64(
+                n,
+                "transient_nonlinear",
+                &mut d.transient_nonlinear,
+                "nonlinear",
+            )?;
+            json_merge_f64(n, "dust_nonlinear", &mut d.dust_nonlinear, "nonlinear")?;
+            json_merge_f64(n, "duck_dust", &mut d.duck_dust, "nonlinear")?;
+            json_merge_f64(n, "duck_release_ms", &mut d.duck_release_ms, "nonlinear")?;
+            json_merge_bool(
+                n,
+                "preserve_transient_crest",
+                &mut d.preserve_transient_crest,
+                "nonlinear",
+            )?;
+        }
+        Some(_) => {
+            return Err(SculptError::InvalidParameter(
+                "JSON field 'nonlinear' must be an object".into(),
+            ));
+        }
+    }
+
+    let mut sub_clean_opt = None;
+    let mut dissonance_opt = None;
+    match map.get("psycho") {
+        None | Some(PatchJson::Null) => {}
+        Some(PatchJson::Obj(p)) => {
+            validate_object_keys(p, PSYCHO_KEYS, "psycho", false)?;
+            let d = &mut out.psycho;
+            dissonance_opt =
+                json_merge_f64(p, "dissonance_gravity", &mut d.dissonance_gravity, "psycho")?;
+            json_merge_f64(p, "roughness_boost", &mut d.roughness_boost, "psycho")?;
+            json_merge_f64(
+                p,
+                "sub_clean_cutoff_hz",
+                &mut d.sub_clean_cutoff_hz,
+                "psycho",
+            )?;
+            sub_clean_opt =
+                json_merge_f64(p, "sub_clean_strength", &mut d.sub_clean_strength, "psycho")?;
+            json_merge_f64(
+                p,
+                "missing_fundamental",
+                &mut d.missing_fundamental,
+                "psycho",
+            )?;
+            json_merge_bool(p, "sub_mono_fold", &mut d.sub_mono_fold, "psycho")?;
+        }
+        Some(_) => {
+            return Err(SculptError::InvalidParameter(
+                "JSON field 'psycho' must be an object".into(),
+            ));
+        }
+    }
+
+    match (sub_lock_opt, sub_clean_opt) {
+        (Some(l), Some(s)) => {
+            let chosen = if s != 0.0 || l == 0.0 { s } else { l };
+            out.macros.sub_lock = chosen;
+            out.psycho.sub_clean_strength = chosen;
+        }
+        (Some(l), None) => {
+            out.macros.sub_lock = l;
+            out.psycho.sub_clean_strength = l;
+        }
+        (None, Some(s)) => {
+            out.macros.sub_lock = s;
+            out.psycho.sub_clean_strength = s;
+        }
+        (None, None) => {}
+    }
+
+    match (blend_clash_opt, dissonance_opt) {
+        (Some(b), Some(d)) => {
+            let chosen = if d != 0.0 || b == 0.0 { d } else { b };
+            out.psycho.dissonance_gravity = chosen;
+            out.macros.blend_clash = 0.0;
+        }
+        (Some(b), None) => {
+            out.psycho.dissonance_gravity = b;
+            out.macros.blend_clash = 0.0;
+        }
+        (None, Some(d)) => {
+            out.psycho.dissonance_gravity = d;
+            out.macros.blend_clash = 0.0;
+        }
+        (None, None) => {}
+    }
+
+    Ok(out)
+}
+
+fn merge_chimera_obj(
+    base: Option<&ChimeraParams>,
+    map: &BTreeMap<String, PatchJson>,
+    extreme_fallback: bool,
+) -> Result<ChimeraParams, SculptError> {
+    validate_object_keys(map, CHIMERA_KEYS, "chimera", false)?;
+    let mut out = match base {
+        Some(b) => b.clone(),
+        None => ChimeraParams {
+            extreme_physics: extreme_fallback,
+            ..ChimeraParams::default()
+        },
     };
-    if let Some(PatchJson::Str(align)) = map.get("alignment") {
+    if let Some(val) = map.get("alignment") {
+        let align = match val {
+            PatchJson::Str(s) => s,
+            _ => {
+                return Err(SculptError::InvalidParameter(
+                    "JSON field 'chimera.alignment' must be a string".into(),
+                ));
+            }
+        };
         out.alignment = match align.to_ascii_lowercase().as_str() {
+            "loop" | "loopdonor" | "loop_donor" => AlignmentMode::LoopDonor,
             "stretch" | "stretchdonortohost" | "stretch_donor_to_host" => {
                 AlignmentMode::StretchDonorToHost
             }
             "trim" | "trimorpadtohost" | "trim_or_pad_to_host" => AlignmentMode::TrimOrPadToHost,
-            _ => AlignmentMode::LoopDonor,
+            other => {
+                return Err(SculptError::InvalidParameter(format!(
+                    "Invalid chimera.alignment '{other}' (expected loop, stretch, or trim)"
+                )));
+            }
         };
     }
-    json_get_f64(map, "body_from_donor", &mut out.body_from_donor);
-    json_get_f64(map, "drift_from_donor", &mut out.drift_from_donor);
-    json_get_f64(map, "transients_from_donor", &mut out.transients_from_donor);
-    json_get_f64(map, "dust_from_donor", &mut out.dust_from_donor);
-    if let Some(PatchJson::Bool(ext)) = map.get("extreme_physics") {
-        out.extreme_physics = *ext;
-    }
-    out
+    json_merge_f64(map, "body_from_donor", &mut out.body_from_donor, "chimera")?;
+    json_merge_f64(
+        map,
+        "drift_from_donor",
+        &mut out.drift_from_donor,
+        "chimera",
+    )?;
+    json_merge_f64(
+        map,
+        "transients_from_donor",
+        &mut out.transients_from_donor,
+        "chimera",
+    )?;
+    json_merge_f64(map, "dust_from_donor", &mut out.dust_from_donor, "chimera")?;
+    json_merge_bool(map, "extreme_physics", &mut out.extreme_physics, "chimera")?;
+    Ok(out)
 }
 
-/// Parses either a wrapped patch `{"params": {...}, "chimera": {...}}` (produced by `--write-patch`
-/// and Workbench JSON sidecars) or a bare `SculptParams` JSON object.
-pub fn parse_sculpt_patch_json(
+fn validate_optional_metadata(root_map: &BTreeMap<String, PatchJson>) -> Result<(), SculptError> {
+    if let Some(val) = root_map.get("layer_mask") {
+        match val {
+            PatchJson::Null => {}
+            PatchJson::Obj(lm) => {
+                validate_object_keys(lm, LAYER_MASK_KEYS, "layer_mask", false)?;
+                for k in LAYER_MASK_KEYS {
+                    if let Some(v) = lm.get(*k) {
+                        if !matches!(v, PatchJson::Bool(_)) {
+                            return Err(SculptError::InvalidParameter(format!(
+                                "JSON field 'layer_mask.{k}' must be a boolean"
+                            )));
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Err(SculptError::InvalidParameter(
+                    "JSON patch 'layer_mask' field must be an object or null".into(),
+                ));
+            }
+        }
+    }
+    if let Some(val) = root_map.get("bypassed") {
+        match val {
+            PatchJson::Null => {}
+            PatchJson::Obj(bp) => {
+                validate_object_keys(bp, BYPASSED_KEYS, "bypassed", false)?;
+                for k in BYPASSED_KEYS {
+                    if let Some(v) = bp.get(*k) {
+                        if !matches!(v, PatchJson::Bool(_)) {
+                            return Err(SculptError::InvalidParameter(format!(
+                                "JSON field 'bypassed.{k}' must be a boolean"
+                            )));
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Err(SculptError::InvalidParameter(
+                    "JSON patch 'bypassed' field must be an object or null".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Merges a wrapped or bare JSON patch onto `base` (and optional `base_chimera`), preserving
+/// unspecified base fields, synchronizing unified sub-lock/dissonance fields, and rejecting unknown keys.
+pub fn merge_sculpt_patch_json(
+    base: &SculptParams,
+    base_chimera: Option<&ChimeraParams>,
     json: &str,
 ) -> Result<(SculptParams, Option<ChimeraParams>), SculptError> {
     let root = PatchJsonParser::new(json).parse_root()?;
@@ -1372,19 +1953,29 @@ pub fn parse_sculpt_patch_json(
         ));
     };
 
+    validate_optional_metadata(&root_map)?;
+
     let params = match root_map.get("params") {
-        Some(PatchJson::Obj(p_map)) => parse_sculpt_obj(p_map),
+        Some(PatchJson::Obj(p_map)) => {
+            validate_object_keys(&root_map, ROOT_WRAPPED_KEYS, "root", true)?;
+            merge_sculpt_obj(base, p_map, "params", PARAMS_KEYS)?
+        }
         Some(_) => {
             return Err(SculptError::InvalidParameter(
                 "JSON patch 'params' field must be an object".into(),
             ));
         }
-        None => parse_sculpt_obj(&root_map),
+        None => merge_sculpt_obj(base, &root_map, "root", ROOT_BARE_KEYS)?,
     };
 
     let chimera = match root_map.get("chimera") {
-        Some(PatchJson::Obj(c_map)) => Some(parse_chimera_obj(c_map, params.extreme_physics)),
-        Some(PatchJson::Null) | None => None,
+        Some(PatchJson::Obj(c_map)) => Some(merge_chimera_obj(
+            base_chimera,
+            c_map,
+            params.extreme_physics,
+        )?),
+        Some(PatchJson::Null) => None,
+        None => base_chimera.cloned(),
         Some(_) => {
             return Err(SculptError::InvalidParameter(
                 "JSON patch 'chimera' field must be an object or null".into(),
@@ -1395,14 +1986,88 @@ pub fn parse_sculpt_patch_json(
     Ok((params, chimera))
 }
 
+/// Parses optional `"layer_mask"` from a JSON patch (`Ok(None)` if absent or `null`).
+pub fn parse_patch_layer_mask(json: &str) -> Result<Option<LayerMask>, SculptError> {
+    let root = PatchJsonParser::new(json).parse_root()?;
+    let PatchJson::Obj(root_map) = root else {
+        return Err(SculptError::InvalidParameter(
+            "JSON patch root must be an object".into(),
+        ));
+    };
+    match root_map.get("layer_mask") {
+        None | Some(PatchJson::Null) => Ok(None),
+        Some(PatchJson::Obj(lm)) => {
+            validate_object_keys(lm, LAYER_MASK_KEYS, "layer_mask", false)?;
+            let mut mask = LayerMask::default();
+            json_merge_bool(lm, "tonal", &mut mask.tonal, "layer_mask")?;
+            json_merge_bool(lm, "transients", &mut mask.transients, "layer_mask")?;
+            json_merge_bool(lm, "dust", &mut mask.dust, "layer_mask")?;
+            Ok(Some(mask))
+        }
+        Some(_) => Err(SculptError::InvalidParameter(
+            "JSON patch 'layer_mask' field must be an object or null".into(),
+        )),
+    }
+}
+
+/// Formats `SculptParams` as a deterministic JSON object string including all Phase 1–3 fields.
+pub fn format_sculpt_params_json(p: &SculptParams) -> String {
+    let m = &p.macros;
+    let n = &p.nonlinear;
+    let y = &p.psycho;
+    format!(
+        "{{\"extreme_physics\":{},\"output_gain_db\":{},\"bypass_ceiling\":{},\"macros\":{{\"pitch_shift_erb\":{},\"dispersion_stretch\":{},\"time_stretch\":{},\"tone_body_tilt\":{},\"micro_drift_scale\":{},\"hit_punch\":{},\"tonal_mix\":{},\"dust_mix\":{},\"sub_lock\":{},\"blend_clash\":{}}},\"nonlinear\":{{\"squeeze_amount\":{},\"squeeze_ratio\":{},\"warmth_drive\":{},\"warmth_asymmetry\":{},\"fracture_steps\":{},\"transient_duck_tonal\":{},\"tonal_excite_dust\":{},\"tonal_nonlinear\":{},\"transient_nonlinear\":{},\"dust_nonlinear\":{},\"duck_dust\":{},\"duck_release_ms\":{},\"preserve_transient_crest\":{}}},\"psycho\":{{\"dissonance_gravity\":{},\"roughness_boost\":{},\"sub_clean_cutoff_hz\":{},\"sub_clean_strength\":{},\"missing_fundamental\":{},\"sub_mono_fold\":{}}}}}",
+        p.extreme_physics,
+        p.output_gain_db,
+        p.bypass_ceiling,
+        m.pitch_shift_erb,
+        m.dispersion_stretch,
+        m.time_stretch,
+        m.tone_body_tilt,
+        m.micro_drift_scale,
+        m.hit_punch,
+        m.tonal_mix,
+        m.dust_mix,
+        m.sub_lock,
+        m.blend_clash,
+        n.squeeze_amount,
+        n.squeeze_ratio,
+        n.warmth_drive,
+        n.warmth_asymmetry,
+        n.fracture_steps,
+        n.transient_duck_tonal,
+        n.tonal_excite_dust,
+        n.tonal_nonlinear,
+        n.transient_nonlinear,
+        n.dust_nonlinear,
+        n.duck_dust,
+        n.duck_release_ms,
+        n.preserve_transient_crest,
+        y.dissonance_gravity,
+        y.roughness_boost,
+        y.sub_clean_cutoff_hz,
+        y.sub_clean_strength,
+        y.missing_fundamental,
+        y.sub_mono_fold,
+    )
+}
+
+/// Parses either a wrapped patch `{"params": {...}, "chimera": {...}}` (produced by `--write-patch`
+/// and Workbench JSON sidecars) or a bare `SculptParams` JSON object.
+pub fn parse_sculpt_patch_json(
+    json: &str,
+) -> Result<(SculptParams, Option<ChimeraParams>), SculptError> {
+    merge_sculpt_patch_json(&SculptParams::default(), None, json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn presets_cover_all_12_required_specs_and_recipes() {
+    fn presets_cover_all_15_required_specs_and_recipes() {
         let presets = builtin_presets();
-        assert_eq!(presets.len(), 12);
+        assert_eq!(presets.len(), 15);
         for slug in [
             "01_unedited_rebuild",
             "02_inharmonic_glass_bell",
@@ -1416,8 +2081,17 @@ mod tests {
             "09_dusty_lofi_cassette",
             "10_clean_sub_phone_bass",
             "11_shimmer_chord_polish",
+            "12_sp404_vinyl_glue",
+            "13_vhs_wobble_pad",
+            "14_glacial_ambient_drone",
         ] {
-            assert!(find_preset(slug).is_some(), "missing preset {slug}");
+            let spec = find_preset(slug).unwrap_or_else(|| panic!("missing preset {slug}"));
+            // Canonical unified sub_lock & dissonance_gravity representation
+            assert_eq!(
+                spec.params.macros.sub_lock,
+                spec.params.psycho.sub_clean_strength
+            );
+            assert_eq!(spec.params.macros.blend_clash, 0.0);
         }
         assert_eq!(
             find_preset("01_unedited_rebuild").unwrap().params,
@@ -1432,6 +2106,12 @@ mod tests {
             find_preset("transients_only").unwrap().slug,
             "06b_hits_only"
         );
+        assert_eq!(find_preset("sp404").unwrap().slug, "12_sp404_vinyl_glue");
+        assert_eq!(find_preset("vhs_wobble").unwrap().slug, "13_vhs_wobble_pad");
+        assert_eq!(
+            find_preset("glacial_drone").unwrap().slug,
+            "14_glacial_ambient_drone"
+        );
 
         let p8 = find_preset("08_extreme_glass_fracture").unwrap();
         assert!(p8.params.extreme_physics);
@@ -1441,18 +2121,25 @@ mod tests {
         assert!((p8.params.nonlinear.fracture_steps - 0.85).abs() < 1e-12);
 
         let recipes = builtin_chimera_recipes();
-        assert_eq!(recipes.len(), 5);
+        assert_eq!(recipes.len(), 7);
         for slug in [
             "body_x_drum_hits",
             "sub_x_creature_drift",
             "vocal_formant_ghost",
             "metallic_impact_swap",
             "hyperpop_glitch_fusion",
+            "808_punch_graft",
+            "formant_choir_doubler",
         ] {
-            assert!(
-                find_chimera_recipe(slug).is_some(),
-                "missing chimera recipe {slug}"
+            let rec = find_chimera_recipe(slug)
+                .unwrap_or_else(|| panic!("missing chimera recipe {slug}"));
+            assert!(rec.recommended_host_demo.starts_with("demo:"));
+            assert!(rec.recommended_donor_demo.starts_with("demo:"));
+            assert_eq!(
+                rec.params.macros.sub_lock,
+                rec.params.psycho.sub_clean_strength
             );
+            assert_eq!(rec.params.macros.blend_clash, 0.0);
         }
     }
 
@@ -1464,6 +2151,14 @@ mod tests {
         assert_eq!(find_param_range("time_stretch", false).unwrap().max, 8.0);
         assert_eq!(find_param_range("time_stretch", true).unwrap().max, 12.0);
         assert_eq!(
+            find_param_range("duck_release_ms", false).unwrap().min,
+            20.0
+        );
+        assert_eq!(
+            find_param_range("duck_release_ms", true).unwrap().max,
+            1000.0
+        );
+        assert_eq!(
             find_param_range("output_gain_db", false).unwrap().min,
             -24.0
         );
@@ -1471,16 +2166,26 @@ mod tests {
     }
 
     #[test]
-    fn patch_json_parses_wrapped_and_bare_formats() {
+    fn patch_json_parses_merges_synchronizes_and_rejects_typos() {
         let wrapped = r#"{
             "schema_version": 1,
+            "mode": "chimera",
+            "preset": "02_inharmonic_glass_bell",
+            "layer_mask": { "tonal": true, "transients": true, "dust": false },
+            "bypassed": { "macros": false, "nonlinear": false, "psycho": false, "chimera": false },
             "params": {
                 "extreme_physics": false,
                 "output_gain_db": -3.5,
                 "bypass_ceiling": true,
                 "macros": { "pitch_shift_erb": 1.5, "time_stretch": 2.0 },
-                "nonlinear": { "warmth_drive": 0.75, "transient_nonlinear": 0.0, "duck_dust": 0.4 },
-                "psycho": { "missing_fundamental": 0.6 }
+                "nonlinear": {
+                    "warmth_drive": 0.75,
+                    "transient_nonlinear": 0.0,
+                    "duck_dust": 0.4,
+                    "duck_release_ms": 220.0,
+                    "preserve_transient_crest": true
+                },
+                "psycho": { "missing_fundamental": 0.6, "sub_mono_fold": true }
             },
             "chimera": {
                 "alignment": "stretch",
@@ -1494,16 +2199,53 @@ mod tests {
         assert!((p.macros.pitch_shift_erb - 1.5).abs() < 1e-12);
         assert!((p.nonlinear.transient_nonlinear - 0.0).abs() < 1e-12);
         assert!((p.nonlinear.duck_dust - 0.4).abs() < 1e-12);
+        assert!((p.nonlinear.duck_release_ms - 220.0).abs() < 1e-12);
+        assert!(p.nonlinear.preserve_transient_crest);
         assert!((p.psycho.missing_fundamental - 0.6).abs() < 1e-12);
+        assert!(p.psycho.sub_mono_fold);
         let c = c.unwrap();
         assert_eq!(c.alignment, AlignmentMode::StretchDonorToHost);
         assert!((c.body_from_donor - 0.5).abs() < 1e-12);
 
-        let bare = r#"{"macros":{"dust_mix":0.0},"nonlinear":{"tonal_excite_dust":0.5}}"#;
-        let (p2, c2) = parse_sculpt_patch_json(bare).unwrap();
-        assert_eq!(p2.macros.dust_mix, 0.0);
-        assert!((p2.nonlinear.tonal_excite_dust - 0.5).abs() < 1e-12);
-        assert!(c2.is_none());
+        let mask = parse_patch_layer_mask(wrapped).unwrap().unwrap();
+        assert!(mask.tonal && mask.transients && !mask.dust);
+
+        // Roundtrip SculptParams::to_json -> SculptParams::from_json
+        let roundtrip = SculptParams::from_json(&p.to_json()).unwrap();
+        assert_eq!(roundtrip, p);
+
+        // Partial merge preserves base preset fields
+        let glass = SculptParams::from_preset("02_inharmonic_glass_bell").unwrap();
+        let (merged, _) =
+            merge_sculpt_patch_json(&glass, None, r#"{"output_gain_db":-3.0}"#).unwrap();
+        assert!((merged.macros.dispersion_stretch - 2.15).abs() < 1e-12);
+        assert!((merged.output_gain_db - (-3.0)).abs() < 1e-12);
+
+        // Canonical sync when sub_lock / blend_clash overrides or legacy patch is loaded
+        let sub_p = find_preset("10_clean_sub_phone_bass").unwrap().params;
+        let (unlocked, _) =
+            merge_sculpt_patch_json(&sub_p, None, r#"{"psycho":{"sub_clean_strength":0.0}}"#)
+                .unwrap();
+        assert_eq!(unlocked.macros.sub_lock, 0.0);
+        assert_eq!(unlocked.psycho.sub_clean_strength, 0.0);
+
+        let diss_p = find_preset("07_psycho_dissonance_sublock").unwrap().params;
+        let (sweet, _) =
+            merge_sculpt_patch_json(&diss_p, None, r#"{"macros":{"blend_clash":-0.5}}"#).unwrap();
+        assert!((sweet.psycho.dissonance_gravity - (-0.5)).abs() < 1e-12);
+        assert_eq!(sweet.macros.blend_clash, 0.0);
+
+        // Unknown / mistyped keys fail with Levenshtein or nesting hints
+        let err_typo =
+            merge_sculpt_patch_json(&glass, None, r#"{"macros":{"pitch_shft_erb":1.0}}"#)
+                .unwrap_err()
+                .to_string();
+        assert!(err_typo.contains("pitch_shift_erb"), "got: {err_typo}");
+
+        let err_nest = merge_sculpt_patch_json(&glass, None, r#"{"pitch_shift_erb":1.0}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err_nest.contains("macros"), "got: {err_nest}");
     }
 
     #[test]

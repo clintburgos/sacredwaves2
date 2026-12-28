@@ -10,13 +10,17 @@ env:
 
 jobs:
   rust:
-    name: Rust Build, Lint & Test
-    runs-on: ubuntu-latest
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
+      - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -24,20 +28,53 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
+      - name: Check shell installer syntax
+        run: sh -n scripts/install.sh
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Check no-default-features core build
-        run: cargo check -p sacredwaves_core --no-default-features
+      - name: Check documentation warnings
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+      - name: Test core without default workbench feature
+        run: cargo test -p sacredwaves_core --no-default-features
 
       - name: Run workspace release tests and doctests
         run: cargo test --workspace --release
 
-      - name: Run sculpt_demo example
-        run: cargo run --release -p sacredwaves_core --example sculpt_demo
+      - name: Run core examples
+        run: |
+          cargo run --release -p sacredwaves_core --example sculpt_demo
+          cargo run --release -p sacredwaves_core --example chimera_demo
+
+      - name: Run CLI zero-file smoke tests
+        run: |
+          cargo run --release -p sacredwaves_cli -- demo --out "${{ runner.temp }}/ci_demo"
+          cargo run --release -p sacredwaves_cli -- torture-suite --synthetic --out "${{ runner.temp }}/ci_torture"
+
+  msrv:
+    name: Rust MSRV (1.75)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.75.0 toolchain
+        uses: dtolnay/rust-toolchain@1.75.0
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace and test no-default-features core on MSRV 1.75
+        run: |
+          cargo check --workspace
+          cargo test -p sacredwaves_core --no-default-features
 
   lean:
     name: Lean 4 Formal Proofs
@@ -51,11 +88,12 @@ jobs:
         with:
           lake-package-directory: proofs
 
-      - name: Verify Mathlib cache, build, and zero sorry or custom axioms
+      - name: Verify Mathlib cache, build, axiom audit, and zero sorry or custom axioms
         working-directory: proofs
         run: |
           lake exe cache get
           lake build
+          lake env lean SacredWaves/AxiomAudit.lean
           if grep -rnE '\b(sorry|sorryAx|axiom)\b' SacredWaves.lean SacredWaves/; then
             echo "error: forbidden sorry or custom axiom found in Lean proofs"
             exit 1

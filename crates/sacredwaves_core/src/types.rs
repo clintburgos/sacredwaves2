@@ -29,13 +29,54 @@ impl AudioBuffer {
         }
     }
 
+    /// Returns the number of audio channels in the buffer.
+    pub fn num_channels(&self) -> usize {
+        self.channels.len()
+    }
+
+    /// Returns the number of sample frames per channel (`0` when empty).
+    pub fn num_frames(&self) -> usize {
+        self.channels.first().map(|c| c.len()).unwrap_or(0)
+    }
+
     /// Returns the buffer duration in seconds (`0.0` when empty or `sample_rate == 0`).
     pub fn duration_sec(&self) -> f64 {
         if self.sample_rate == 0 {
             return 0.0;
         }
-        let samples = self.channels.first().map(|c| c.len()).unwrap_or(0);
-        samples as f64 / self.sample_rate as f64
+        self.num_frames() as f64 / self.sample_rate as f64
+    }
+
+    /// Computes the root-mean-square amplitude across all finite samples in all channels (`0.0` if empty).
+    pub fn rms(&self) -> f64 {
+        let mut sum_sq = 0.0;
+        let mut count = 0usize;
+        for ch in &self.channels {
+            for &s in ch {
+                if s.is_finite() {
+                    sum_sq += s * s;
+                    count += 1;
+                }
+            }
+        }
+        if count == 0 {
+            0.0
+        } else {
+            (sum_sq / count as f64).sqrt()
+        }
+    }
+
+    /// Computes the maximum absolute sample magnitude across all finite samples in all channels (`0.0` if empty).
+    pub fn peak(&self) -> f64 {
+        let mut max_abs = 0.0_f64;
+        for ch in &self.channels {
+            for &s in ch {
+                if s.is_finite() {
+                    max_abs = max_abs.max(s.abs());
+                }
+            }
+        }
+        max_abs
     }
 }
 
@@ -53,9 +94,13 @@ pub enum ExportBitDepth {
 /// Errors returned by audio I/O, analysis, grafting, and parameter validation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SculptError {
+    /// Filesystem or stream I/O failure.
     Io(String),
+    /// Audio container or codec decoding failure.
     Decode(String),
+    /// Malformed, empty, or non-finite audio data.
     InvalidAudio(String),
+    /// Invalid sculpting parameter, JSON patch key, or out-of-range configuration.
     InvalidParameter(String),
 }
 
@@ -75,12 +120,19 @@ impl Error for SculptError {}
 /// Perceptual Equivalent Rectangular Bandwidth (ERB) analysis grid and partition-of-unity weights.
 #[derive(Clone, Debug)]
 pub struct EarGrid {
+    /// Audio sample rate in Hz.
     pub sample_rate: u32,
+    /// STFT analysis window size in samples (`2048` or `4096`).
     pub fft_size: usize,
+    /// STFT analysis hop stride in samples (`512`).
     pub hop_size: usize,
+    /// Number of ERB perceptual bands (`48`).
     pub num_bands: usize,
+    /// Band center positions in ERB units.
     pub band_center_erb: Vec<f64>,
+    /// Band center frequencies in Hz.
     pub band_center_hz: Vec<f64>,
+    /// Glasberg & Moore equivalent rectangular bandwidth in Hz per band.
     pub band_bandwidth_hz: Vec<f64>,
     /// Partition-of-unity filterbank weights `weights[band][bin]`, nonneg, `sum_b weights[b][k] == 1.0`.
     pub band_weights: Vec<Vec<f64>>,
@@ -89,37 +141,54 @@ pub struct EarGrid {
 /// Single analysis frame along a coherent tonal partial trajectory.
 #[derive(Clone, Debug)]
 pub struct PartialPoint {
+    /// Analysis STFT frame index.
     pub frame: usize,
+    /// Smoothed ERB trajectory center frequency.
     pub erb_smooth: f64,
+    /// High-rate micro-drift deviation in ERB around `erb_smooth`.
     pub erb_drift: f64,
+    /// Smoothed amplitude envelope.
     pub amp_smooth: f64,
+    /// High-rate micro-drift amplitude deviation around `amp_smooth`.
     pub amp_drift: f64,
+    /// Unwrapped instantaneous phase in radians at this frame.
     pub inst_phase: f64,
 }
 
 /// Time-continuous sinusoidal partial track with onset phase locking.
 #[derive(Clone, Debug)]
 pub struct PartialTrack {
+    /// Deterministic partial identifier.
     pub id: u64,
+    /// Zero-based channel index (`0` = Left/Mono, `1` = Right).
     pub channel: usize,
+    /// First analysis frame index where this track begins.
     pub onset_frame: usize,
+    /// Wrapped onset phase in radians (`[-pi, pi]`).
     pub onset_phase: f64,
+    /// Frame-by-frame trajectory points in chronological order.
     pub points: Vec<PartialPoint>,
 }
 
 /// Collection of coherent tonal partial trajectories across all channels.
 #[derive(Clone, Debug)]
 pub struct TonalLayer {
+    /// Extracted sinusoidal partial tracks.
     pub tracks: Vec<PartialTrack>,
 }
 
 /// Isolated time-domain transient attack event anchored by peak sample index.
 #[derive(Clone, Debug)]
 pub struct TransientEvent {
+    /// Deterministic event identifier.
     pub id: u64,
+    /// Zero-based channel index.
     pub channel: usize,
+    /// Sample index of the attack peak in the input buffer.
     pub peak_sample: usize,
+    /// Analysis frame index nearest `peak_sample`.
     pub frame_index: usize,
+    /// Length of `local_waveform` in samples.
     pub duration_samples: usize,
     /// Per-band energy profile inside localized window.
     pub band_energies: Vec<f64>,
@@ -130,6 +199,7 @@ pub struct TransientEvent {
 /// Collection of localized transient attack events across all channels.
 #[derive(Clone, Debug)]
 pub struct TransientLayer {
+    /// Isolated transient attack events.
     pub events: Vec<TransientEvent>,
 }
 
@@ -154,12 +224,13 @@ impl Default for LayerWarmthState {
 /// Stochastic residual texture layer represented as ERB frame envelopes and raw residual PCM.
 #[derive(Clone, Debug)]
 pub struct DustLayer {
+    /// Total number of analysis frames across the residual.
     pub num_frames: usize,
     /// Original unedited smooth perceptual band envelope per channel:
-    /// `orig_band_envelopes[ch][band][frame]` (>= 0.0).
+    /// `orig_band_envelopes[ch][band][frame]` (`>= 0.0`).
     pub orig_band_envelopes: Vec<Vec<Vec<f64>>>,
     /// Target sculpted perceptual band envelope per channel:
-    /// `band_envelopes[ch][band][frame]` (>= 0.0).
+    /// `band_envelopes[ch][band][frame]` (`>= 0.0`).
     pub band_envelopes: Vec<Vec<Vec<f64>>>,
     /// Single preserved time-domain stochastic residual per channel: `raw_residual[ch][sample]`.
     pub raw_residual: Vec<Vec<f64>>,
@@ -168,16 +239,25 @@ pub struct DustLayer {
 /// Complete three-morphology perceptual intermediate representation (tonal, transient, dust).
 #[derive(Clone, Debug)]
 pub struct SoundAnatomy {
+    /// Audio sample rate in Hz.
     pub sample_rate: u32,
+    /// Number of channels (`1` or `2`).
     pub num_channels: usize,
+    /// Total sample count per channel in the analyzed buffer.
     pub total_samples: usize,
+    /// ERB analysis grid shared across all three morphology layers.
     pub grid: EarGrid,
+    /// Coherent sinusoidal body partial trajectories.
     pub tonal: TonalLayer,
+    /// Localized time-domain transient attack events.
     pub transients: TransientLayer,
+    /// Preserved stochastic micro-texture residual and ERB envelopes.
     pub dust: DustLayer,
-    /// Per-layer Phase 2 saturation parameters applied inside CoherentSynthesizer before summation.
+    /// Per-layer Phase 2 saturation parameters applied to the tonal layer before summation.
     pub tonal_warmth: LayerWarmthState,
+    /// Per-layer Phase 2 saturation parameters applied to the transient layer before summation.
     pub transient_warmth: LayerWarmthState,
+    /// Per-layer Phase 2 saturation parameters applied to the dust layer before summation.
     pub dust_warmth: LayerWarmthState,
 }
 
@@ -248,6 +328,10 @@ pub struct NonlinearParams {
     pub dust_nonlinear: f64,
     /// Transient-to-dust ducking depth `[0.0, 1.0]` (default `0.0`).
     pub duck_dust: f64,
+    /// Transient ducking release time constant in milliseconds (default `120.0`, nominal `[20.0, 500.0]`, extreme `[10.0, 1000.0]`).
+    pub duck_release_ms: f64,
+    /// Skips dynamic `bucket_squeeze` on transients while still allowing warmth when `transient_nonlinear > 0.0` (default `false`).
+    pub preserve_transient_crest: bool,
 }
 
 impl Default for NonlinearParams {
@@ -264,6 +348,8 @@ impl Default for NonlinearParams {
             transient_nonlinear: 1.0,
             dust_nonlinear: 1.0,
             duck_dust: 0.0,
+            duck_release_ms: 120.0,
+            preserve_transient_crest: false,
         }
     }
 }
@@ -281,6 +367,8 @@ pub struct PsychoParams {
     pub sub_clean_strength: f64,
     /// Missing-fundamental harmonic synthesis (default `0.0`, nominal `[0.0, 1.0]`, extreme `[0.0, 2.0]`).
     pub missing_fundamental: f64,
+    /// Folds stereo `< sub_clean_cutoff_hz` sub energy to mono phase alignment (default `false`).
+    pub sub_mono_fold: bool,
 }
 
 impl Default for PsychoParams {
@@ -291,6 +379,7 @@ impl Default for PsychoParams {
             sub_clean_cutoff_hz: 100.0,
             sub_clean_strength: 0.0,
             missing_fundamental: 0.0,
+            sub_mono_fold: false,
         }
     }
 }
@@ -298,15 +387,19 @@ impl Default for PsychoParams {
 /// Temporal alignment strategy for Phase 4 donor-to-host chimera grafting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AlignmentMode {
+    /// Crossfade-loops shorter donor audio to match host length.
     #[default]
     LoopDonor,
+    /// Time-stretches donor morphologies to match host duration.
     StretchDonorToHost,
+    /// Trims longer donor audio or zero-pads shorter donor audio to match host length.
     TrimOrPadToHost,
 }
 
 /// Phase 4 cross-sound chimera morphology grafting controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChimeraParams {
+    /// Temporal alignment strategy for mismatched host/donor clip lengths.
     pub alignment: AlignmentMode,
     /// Optimal-transport body envelope graft `[0.0, 1.0]` (default `0.0`).
     pub body_from_donor: f64,
@@ -316,6 +409,7 @@ pub struct ChimeraParams {
     pub transients_from_donor: f64,
     /// Stochastic dust graft `[0.0, 1.0]` (default `0.0`).
     pub dust_from_donor: f64,
+    /// Enables super-physical transport bounds during chimera composition.
     pub extreme_physics: bool,
 }
 
@@ -335,8 +429,11 @@ impl Default for ChimeraParams {
 /// Complete sculpting configuration across Phase 1 macros, Phase 2 nonlinearities, Phase 3 psychoacoustics, and output trim.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SculptParams {
+    /// Phase 1 ERB macro controls and layer mixes.
     pub macros: MacroControls,
+    /// Phase 2 per-layer squeeze, warmth, fracture, and coupling controls.
     pub nonlinear: NonlinearParams,
+    /// Phase 3 psychoacoustic dissonance, sub-lock, and missing-fundamental controls.
     pub psycho: PsychoParams,
     /// Enables super-physical parameter ranges.
     pub extreme_physics: bool,
@@ -355,13 +452,27 @@ impl SculptParams {
                 SculptError::InvalidParameter(format!("Unknown preset '{slug_or_name}'"))
             })
     }
+
+    /// Parses a bare `SculptParams` JSON object or a wrapped `{"params": ...}` patch into `SculptParams`.
+    pub fn from_json(json: &str) -> Result<Self, SculptError> {
+        let (params, _) = crate::presets::parse_sculpt_patch_json(json)?;
+        Ok(params)
+    }
+
+    /// Serializes `SculptParams` to a deterministic JSON object string.
+    pub fn to_json(&self) -> String {
+        crate::presets::format_sculpt_params_json(self)
+    }
 }
 
 /// Non-destructive layer enable mask for solo/mute auditioning and stem export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayerMask {
+    /// Enables tonal partial resynthesis.
     pub tonal: bool,
+    /// Enables isolated transient attack resynthesis.
     pub transients: bool,
+    /// Enables stochastic dust residual resynthesis.
     pub dust: bool,
 }
 
@@ -409,9 +520,16 @@ impl LayerMask {
 /// Synthesized audio buffer paired with gain-staging and layer-energy telemetry.
 #[derive(Clone, Debug)]
 pub struct SynthesizeResult {
+    /// Rendered multi-channel PCM buffer.
     pub audio: AudioBuffer,
-    /// Number of samples exceeding the `0.9999` soft-ceiling threshold before limiting.
+    /// Number of samples attenuated by the `0.9999` soft ceiling (`0` when `bypass_ceiling == true`).
     pub ceiling_samples: usize,
+    /// Maximum pre-ceiling sample magnitude (`|sample|`) across all channels.
+    pub pre_ceiling_peak: f64,
+    /// Number of samples actually attenuated by `soft_ceiling` (`0` when `bypass_ceiling == true`).
+    pub limited_samples: usize,
+    /// Number of pre-ceiling samples strictly exceeding `1.0` (`> 0.0 dBFS`).
+    pub over_0dbfs_samples: usize,
     /// Sum-of-squares energy per layer `[tonal, transient, dust]` after masking and `output_gain_db`.
     pub layer_energies: [f64; 3],
 }
@@ -419,21 +537,37 @@ pub struct SynthesizeResult {
 /// Summary perceptual descriptors extracted from a `SoundAnatomy`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtractedMacroProfile {
+    /// Fraction of total energy carried by coherent tonal partials (`[0.0, 1.0]`).
     pub tonal_energy_ratio: f64,
+    /// Average detected transient attack rate in events per second.
     pub transient_density_hz: f64,
+    /// Fraction of total energy carried by isolated transient attacks (`[0.0, 1.0]`).
     pub transient_energy_ratio: f64,
+    /// Fraction of total energy carried by stochastic dust (`[0.0, 1.0]`).
     pub dust_energy_ratio: f64,
+    /// Energy-weighted spectral centroid in ERB coordinates.
     pub mean_erb_centroid: f64,
+    /// Energy-weighted RMS ERB micro-drift volatility across tonal partials.
     pub drift_volatility: f64,
+    /// Mean normalized Plomp-Levelt critical-band roughness index (`[0.0, 1.0]`).
     pub roughness_index: f64,
+    /// Fraction of spectral energy below `100 Hz` (`[0.0, 1.0]`).
     pub sub_bass_ratio: f64,
+    /// Energy-weighted spectral standard deviation around `mean_erb_centroid` in ERB units.
     pub spectral_spread_erb: f64,
+    /// Normalized 48-band perceptual energy histogram summing to `1.0` when non-silent.
     pub band_energy_histogram: Vec<f64>,
+    /// Mu-law perceptual loudness histogram (`[0.0, 1.0]` per band).
     pub band_loudness_histogram: Vec<f64>,
+    /// Count of significant tonal partial tracks with peak amplitude `>= 0.01 * global_peak_amp`.
+    pub significant_partial_count: usize,
+    /// Normalized `< 100 Hz` L/R phase/energy correlation (`1.0` for mono, `[-1.0, 1.0]` for stereo).
+    pub sub_lr_correlation: f64,
 }
 
 /// Perceptual ERB filterbank transform boundary.
 pub trait EarFilterbank {
+    /// Returns the ERB analysis grid used by this filterbank.
     fn grid(&self) -> &EarGrid;
     /// Forward transform: single-channel PCM -> `band_subbands[band][sample]`.
     fn analyze_channel(&self, pcm: &[f64]) -> Vec<Vec<f64>>;
@@ -445,6 +579,7 @@ pub trait EarFilterbank {
 
 /// Three-morphology decomposition boundary (`AudioBuffer` -> `SoundAnatomy`).
 pub trait MorphologyDecomposer {
+    /// Decomposes `audio` into coherent tonal tracks, isolated transients, and stochastic dust.
     fn decompose(&self, audio: &AudioBuffer) -> Result<SoundAnatomy, SculptError>;
 }
 
@@ -456,11 +591,13 @@ pub trait MacroExtractor {
 
 /// Sculpting operator boundary (`SoundAnatomy` + `SculptParams` -> `SoundAnatomy`).
 pub trait AnatomyOperator {
+    /// Applies Phase 1 macros, Phase 3 psychoacoustics, and Phase 2 nonlinearities to `anatomy`.
     fn apply(&self, anatomy: &SoundAnatomy, params: &SculptParams) -> SoundAnatomy;
 }
 
 /// Cross-sound morphology grafting boundary.
 pub trait ChimeraComposer {
+    /// Grafts donor morphologies onto `host` according to `graft`.
     fn compose(
         &self,
         host: &SoundAnatomy,
@@ -471,5 +608,6 @@ pub trait ChimeraComposer {
 
 /// Phase-coherent resynthesis boundary (`SoundAnatomy` -> `AudioBuffer`).
 pub trait CoherentSynthesizer {
+    /// Synthesizes `anatomy` back into PCM audio with onset-locked `time_stretch`.
     fn synthesize(&self, anatomy: &SoundAnatomy, time_stretch: f64) -> AudioBuffer;
 }

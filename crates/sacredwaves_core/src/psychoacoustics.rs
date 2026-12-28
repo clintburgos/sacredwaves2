@@ -111,7 +111,7 @@ pub fn apply_sub_clean_lock(anatomy: &mut SoundAnatomy, cutoff_hz: f64, strength
     }
 }
 
-/// Step 1: Continuous sensory-dissonance gravity on upper partials (`>= cutoff_hz`).
+/// Stereo-pooled continuous sensory-dissonance gravity on upper partials (`>= cutoff_hz`).
 /// Negative `effective_dissonance` pulls partials smoothly into consonance valleys;
 /// positive `effective_dissonance` pushes partials toward peak roughness (`ΔE ≈ 0.25 ERB`).
 fn apply_dissonance_gravity(
@@ -132,19 +132,24 @@ fn apply_dissonance_gravity(
     };
     let nyquist_hz = (anatomy.sample_rate.max(2) as f64) * 0.5;
     let max_erb = erb_from_hz(nyquist_hz).max(min_upper_erb + 0.1);
+    let pool_stereo = anatomy.num_channels == 2;
 
-    // Group active upper partial points by `(channel, frame)`.
-    let mut per_ch_frame: FramePartialMap = BTreeMap::new();
+    // Group active upper partial points by `frame` when stereo (pooling L+R to preserve balance)
+    // or `(channel, frame)` otherwise.
+    let mut per_group: FramePartialMap = BTreeMap::new();
     for (ti, track) in anatomy.tonal.tracks.iter().enumerate() {
+        let group_ch = if pool_stereo { 0 } else { track.channel };
         for (pi, pt) in track.points.iter().enumerate() {
             if pt.amp_smooth > 1e-9
                 && pt.erb_smooth.is_finite()
                 && hz_from_erb(pt.erb_smooth) >= cutoff_hz
             {
-                per_ch_frame
-                    .entry((track.channel, pt.frame))
-                    .or_default()
-                    .push((ti, pi, pt.erb_smooth, pt.amp_smooth));
+                per_group.entry((group_ch, pt.frame)).or_default().push((
+                    ti,
+                    pi,
+                    pt.erb_smooth,
+                    pt.amp_smooth,
+                ));
             }
         }
     }
@@ -164,16 +169,53 @@ fn apply_dissonance_gravity(
     let step_lr: f64 = 0.03 * diss_mag;
     let max_substep: f64 = 0.08 * diss_mag.max(1.0);
 
-    for (_key, group) in per_ch_frame {
-        if group.len() < 2 {
+    for (_key, group) in per_group {
+        // Cluster opposite-channel coincident partials (within 1e-4 ERB) into a single pooled
+        // oscillator so symmetric or panned stereo chords receive identical L/R ERB shifts.
+        struct PooledCluster {
+            erb: f64,
+            amp: f64,
+            members: Vec<(usize, usize)>,
+        }
+        let mut clusters: Vec<PooledCluster> = Vec::new();
+        for &(ti, pi, erb, amp) in &group {
+            let ch = anatomy.tonal.tracks[ti].channel;
+            if pool_stereo {
+                if let Some(cluster) = clusters.iter_mut().find(|c| {
+                    (c.erb - erb).abs() < 1e-4
+                        && c.members
+                            .iter()
+                            .all(|&(mti, _)| anatomy.tonal.tracks[mti].channel != ch)
+                }) {
+                    let total_amp = cluster.amp + amp;
+                    if total_amp > 0.0 {
+                        cluster.erb = (cluster.erb * cluster.amp + erb * amp) / total_amp;
+                    }
+                    cluster.amp = total_amp;
+                    cluster.members.push((ti, pi));
+                    continue;
+                }
+            }
+            clusters.push(PooledCluster {
+                erb,
+                amp,
+                members: vec![(ti, pi)],
+            });
+        }
+
+        if clusters.len() < 2 {
             continue;
         }
-        let n = group.len();
-        let amp_max = group.iter().map(|x| x.3).fold(0.0_f64, f64::max).max(1e-12);
-        let init_erb: Vec<f64> = group.iter().map(|x| x.2).collect();
-        let norm_amp: Vec<f64> = group
+        let n = clusters.len();
+        let amp_max = clusters
             .iter()
-            .map(|x| (x.3 / amp_max).clamp(0.0, 1.0))
+            .map(|c| c.amp)
+            .fold(0.0_f64, f64::max)
+            .max(1e-12);
+        let init_erb: Vec<f64> = clusters.iter().map(|c| c.erb).collect();
+        let norm_amp: Vec<f64> = clusters
+            .iter()
+            .map(|c| (c.amp / amp_max).clamp(0.0, 1.0))
             .collect();
         let mut cur_erb = init_erb.clone();
         let mut next_erb = init_erb.clone();
@@ -191,8 +233,6 @@ fn apply_dissonance_gravity(
                     let diff = cur_erb[i] - cur_erb[j];
                     let delta = diff.abs();
                     if delta < 1e-5 {
-                        // Exact unison: already minimum roughness for consonance;
-                        // break symmetry deterministically when pushing toward gritty rub.
                         if diss_sign > 0.0 {
                             let tie_dir = if i < j { -1.0 } else { 1.0 };
                             grad += w * PLOMP_S * tie_dir;
@@ -203,7 +243,6 @@ fn apply_dissonance_gravity(
                     }
                 }
                 let norm_grad = grad / weight_sum.max(1.0);
-                // Consonance (diss_sign < 0) moves down gradient (-); clash (diss_sign > 0) moves up (+).
                 let step_delta = (diss_sign * step_lr * norm_grad).clamp(-max_substep, max_substep);
                 let displaced = (cur_erb[i] + step_delta)
                     .clamp(init_erb[i] - max_disp, init_erb[i] + max_disp)
@@ -213,9 +252,11 @@ fn apply_dissonance_gravity(
             cur_erb.copy_from_slice(&next_erb);
         }
 
-        for i in 0..n {
-            let (ti, pi, _, _) = group[i];
-            target_erbs[ti][pi] = cur_erb[i];
+        for (c, final_erb) in clusters.iter().zip(cur_erb) {
+            let delta = final_erb - c.erb;
+            for &(ti, pi) in &c.members {
+                target_erbs[ti][pi] = (orig_erbs[ti][pi] + delta).clamp(min_upper_erb, max_erb);
+            }
         }
     }
 
@@ -491,11 +532,205 @@ fn apply_roughness_trajectories(
     }
 }
 
-/// Applies all Phase 3 psychoacoustic & cochlear illusion transforms in canonical §5.3 order:
-/// 1) Continuous sensory-dissonance gravity (`>= sub_clean_cutoff_hz`)
-/// 2) Missing-fundamental harmonic illusion (`2*f0, 3*f0, 4*f0` for `f0 in [28..160] Hz`)
-/// 3) Clean-sub lock (`< sub_clean_cutoff_hz`)
+/// Folds stereo `< cutoff_hz` tonal partials and dust band envelopes to mono phase/energy alignment.
+pub fn apply_sub_mono_fold(anatomy: &mut SoundAnatomy, cutoff_hz: f64) {
+    if anatomy.num_channels != 2 || !cutoff_hz.is_finite() || cutoff_hz <= 0.0 {
+        return;
+    }
+
+    // 1) Fold `< cutoff_hz` dust envelopes symmetrically: 0.5 * (L + R).
+    if anatomy.dust.band_envelopes.len() >= 2 {
+        let num_bands = anatomy.dust.band_envelopes[0]
+            .len()
+            .min(anatomy.dust.band_envelopes[1].len());
+        for b in 0..num_bands {
+            let band_hz = anatomy
+                .grid
+                .band_center_hz
+                .get(b)
+                .copied()
+                .or_else(|| anatomy.grid.band_center_erb.get(b).map(|&e| hz_from_erb(e)))
+                .unwrap_or(1000.0);
+            if band_hz < cutoff_hz {
+                let (left_bands, right_bands) = anatomy.dust.band_envelopes.split_at_mut(1);
+                for (vl, vr) in left_bands[0][b]
+                    .iter_mut()
+                    .zip(right_bands[0][b].iter_mut())
+                {
+                    let avg = 0.5 * (vl.max(0.0) + vr.max(0.0));
+                    *vl = avg;
+                    *vr = avg;
+                }
+            }
+        }
+    }
+
+    // 2) Fold `< cutoff_hz` tonal tracks symmetrically across L and R.
+    let mut sub_indices: Vec<usize> = Vec::new();
+    for (ti, tr) in anatomy.tonal.tracks.iter().enumerate() {
+        if tr.channel < 2
+            && tr
+                .points
+                .iter()
+                .any(|pt| hz_from_erb(pt.erb_smooth) < cutoff_hz && pt.amp_smooth > 1e-12)
+        {
+            sub_indices.push(ti);
+        }
+    }
+    if sub_indices.is_empty() {
+        return;
+    }
+
+    let track_meta: Vec<(usize, usize, f64, f64)> = sub_indices
+        .iter()
+        .map(|&ti| {
+            let tr = &anatomy.tonal.tracks[ti];
+            let sub_pts: Vec<&PartialPoint> = tr
+                .points
+                .iter()
+                .filter(|pt| hz_from_erb(pt.erb_smooth) < cutoff_hz)
+                .collect();
+            let mean_erb = if sub_pts.is_empty() {
+                0.0
+            } else {
+                sub_pts.iter().map(|p| p.erb_smooth).sum::<f64>() / (sub_pts.len() as f64)
+            };
+            let peak_amp = sub_pts
+                .iter()
+                .map(|p| (p.amp_smooth + p.amp_drift).max(0.0))
+                .fold(0.0_f64, f64::max);
+            (tr.channel, tr.onset_frame, mean_erb, peak_amp)
+        })
+        .collect();
+
+    let mut paired = vec![false; sub_indices.len()];
+    let mut next_id = anatomy.tonal.tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+    let mut cloned_tracks: Vec<PartialTrack> = Vec::new();
+
+    for i in 0..sub_indices.len() {
+        if paired[i] || track_meta[i].0 != 0 {
+            continue;
+        }
+        let mut best_j: Option<usize> = None;
+        let mut best_dist = 0.45_f64;
+        for j in 0..sub_indices.len() {
+            if paired[j] || track_meta[j].0 != 1 {
+                continue;
+            }
+            if track_meta[i].1.abs_diff(track_meta[j].1) > 2 {
+                continue;
+            }
+            let d_erb = (track_meta[i].2 - track_meta[j].2).abs();
+            if d_erb <= best_dist {
+                best_dist = d_erb;
+                best_j = Some(j);
+            }
+        }
+
+        if let Some(j) = best_j {
+            paired[i] = true;
+            paired[j] = true;
+            let ti_l = sub_indices[i];
+            let ti_r = sub_indices[j];
+            let l_stronger = track_meta[i].3 >= track_meta[j].3;
+
+            let (low, high) = if ti_l < ti_r {
+                let (a, b) = anatomy.tonal.tracks.split_at_mut(ti_r);
+                (&mut a[ti_l], &mut b[0])
+            } else {
+                let (a, b) = anatomy.tonal.tracks.split_at_mut(ti_l);
+                (&mut b[0], &mut a[ti_r])
+            };
+            let (tr_l, tr_r) = if ti_l < ti_r {
+                (low, high)
+            } else {
+                (high, low)
+            };
+
+            let ref_onset_phase = if l_stronger {
+                tr_l.onset_phase
+            } else {
+                tr_r.onset_phase
+            };
+            tr_l.onset_phase = ref_onset_phase;
+            tr_r.onset_phase = ref_onset_phase;
+
+            // Index right frames by frame index for O(1) matching.
+            let r_by_frame: BTreeMap<usize, usize> = tr_r
+                .points
+                .iter()
+                .enumerate()
+                .map(|(idx, pt)| (pt.frame, idx))
+                .collect();
+
+            for pl in &mut tr_l.points {
+                if hz_from_erb(pl.erb_smooth) >= cutoff_hz {
+                    continue;
+                }
+                if let Some(&rj) = r_by_frame.get(&pl.frame) {
+                    let pr = &mut tr_r.points[rj];
+                    let avg_erb = 0.5 * (pl.erb_smooth + pr.erb_smooth);
+                    let avg_erb_drift = 0.5 * (pl.erb_drift + pr.erb_drift);
+                    let avg_amp = 0.5 * (pl.amp_smooth + pr.amp_smooth);
+                    let avg_amp_drift = 0.5 * (pl.amp_drift + pr.amp_drift);
+                    let ref_phase = if l_stronger {
+                        pl.inst_phase
+                    } else {
+                        pr.inst_phase
+                    };
+                    pl.erb_smooth = avg_erb;
+                    pr.erb_smooth = avg_erb;
+                    pl.erb_drift = avg_erb_drift;
+                    pr.erb_drift = avg_erb_drift;
+                    pl.amp_smooth = avg_amp;
+                    pr.amp_smooth = avg_amp;
+                    pl.amp_drift = avg_amp_drift;
+                    pr.amp_drift = avg_amp_drift;
+                    pl.inst_phase = ref_phase;
+                    pr.inst_phase = ref_phase;
+                }
+            }
+        }
+    }
+
+    // Any unpaired sub partial gets halved and mirrored into the opposite channel.
+    for (idx, &ti) in sub_indices.iter().enumerate() {
+        if paired[idx] {
+            continue;
+        }
+        let tr = &mut anatomy.tonal.tracks[ti];
+        let other_ch = 1 - tr.channel;
+        let mut mirror_pts = Vec::new();
+        for pt in &mut tr.points {
+            if hz_from_erb(pt.erb_smooth) < cutoff_hz {
+                pt.amp_smooth *= 0.5;
+                pt.amp_drift *= 0.5;
+                mirror_pts.push(pt.clone());
+            }
+        }
+        if !mirror_pts.is_empty() {
+            let onset_frame = mirror_pts[0].frame;
+            let onset_phase = tr.onset_phase;
+            cloned_tracks.push(PartialTrack {
+                id: next_id,
+                channel: other_ch,
+                onset_frame,
+                onset_phase,
+                points: mirror_pts,
+            });
+            next_id += 1;
+        }
+    }
+
+    anatomy.tonal.tracks.extend(cloned_tracks);
+}
+
+/// Applies all Phase 3 psychoacoustic & cochlear illusion transforms:
+/// 1) Stereo-pooled sensory-dissonance gravity (`>= sub_clean_cutoff_hz`)
+/// 2) Clean-sub lock (`< sub_clean_cutoff_hz`, before missing-fundamental so `2f0..4f0` stay intact)
+/// 3) Missing-fundamental harmonic illusion (`2*f0, 3*f0, 4*f0` for `f0 in [28..160] Hz`)
 /// 4) Critical-band roughness trajectories (`>= sub_clean_cutoff_hz`)
+/// 5) Optional stereo sub mono-fold (`< sub_clean_cutoff_hz`)
 pub fn apply_psychoacoustics(
     anatomy: &SoundAnatomy,
     psycho: &PsychoParams,
@@ -537,19 +772,25 @@ pub fn apply_psychoacoustics(
         apply_dissonance_gravity(&mut out, cutoff_hz, effective_dissonance, extreme_physics);
     }
 
-    // 2) Missing-fundamental harmonic illusion (does not attenuate < 100 Hz physical energy).
-    if psycho.missing_fundamental > 0.0 {
-        apply_missing_fundamental(&mut out, psycho.missing_fundamental, extreme_physics);
-    }
-
-    // 3) Clean-sub lock (< cutoff_hz drift & beating suppression).
+    // 2) Clean-sub lock (< cutoff_hz drift & beating suppression) BEFORE missing_fundamental
+    //    so newly synthesized 2*f0 harmonics (e.g. 70..98 Hz) are never suppressed as sub beaters.
     if effective_sub_clean > 0.0 {
         apply_sub_clean_lock(&mut out, cutoff_hz, effective_sub_clean);
+    }
+
+    // 3) Missing-fundamental harmonic illusion (does not attenuate < 100 Hz physical energy).
+    if psycho.missing_fundamental > 0.0 {
+        apply_missing_fundamental(&mut out, psycho.missing_fundamental, extreme_physics);
     }
 
     // 4) Critical-band roughness trajectories (>= cutoff_hz).
     if psycho.roughness_boost > 0.0 {
         apply_roughness_trajectories(&mut out, cutoff_hz, psycho.roughness_boost, extreme_physics);
+    }
+
+    // 5) Optional stereo < cutoff_hz mono-fold.
+    if psycho.sub_mono_fold {
+        apply_sub_mono_fold(&mut out, cutoff_hz);
     }
 
     out

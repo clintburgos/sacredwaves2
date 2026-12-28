@@ -1,7 +1,7 @@
 //! Minimal end-to-end example loading a built-in demo fixture, sculpting in ERB space, and synthesizing output metrics.
 
 use sacredwaves_core::{
-    load_audio, AnatomyOperator, DefaultMacroExtractor, DefaultMorphologyDecomposer, LayerMask,
+    load_audio, AnatomyOperator, DefaultMacroExtractor, DefaultMorphologyDecomposer,
     MacroExtractor, MorphologyDecomposer, PhaseCoherentSynthesizer, SculptError, SculptParams,
     UnifiedAnatomyOperator,
 };
@@ -13,49 +13,27 @@ fn main() -> Result<(), SculptError> {
 
     let params = SculptParams::from_preset("02_inharmonic_glass_bell")?;
     let sculpted = UnifiedAnatomyOperator::new().apply(&anatomy, &params);
-    let result = PhaseCoherentSynthesizer::new()
-        .synthesize_with_stats(
-            &sculpted,
-            params.macros.time_stretch,
-            params.output_gain_db,
-            params.bypass_ceiling,
-            LayerMask::default(),
-            None,
-        )
-        .expect("uncancelled synthesis");
-
-    let mut sum_sq = 0.0_f64;
-    let mut peak = 0.0_f64;
-    let mut count = 0usize;
-    for ch in &result.audio.channels {
-        for &s in ch {
-            sum_sq += s * s;
-            peak = peak.max(s.abs());
-            count += 1;
-        }
-    }
-    let rms = if count > 0 {
-        (sum_sq / count as f64).sqrt()
-    } else {
-        0.0
-    };
+    let result = PhaseCoherentSynthesizer::new().synthesize_params(&sculpted, &params);
 
     println!(
-        "input={:.2}s sr={}Hz tracks={} transients={} ratios=[tonal={:.2}, hit={:.2}, dust={:.2}]",
+        "input={:.2}s sr={}Hz tracks={} significant={} transients={} sub_lr_corr={:.3} ratios=[tonal={:.2}, hit={:.2}, dust={:.2}]",
         input.duration_sec(),
         input.sample_rate,
         anatomy.tonal.tracks.len(),
+        profile.significant_partial_count,
         anatomy.transients.events.len(),
+        profile.sub_lr_correlation,
         profile.tonal_energy_ratio,
         profile.transient_energy_ratio,
         profile.dust_energy_ratio
     );
     println!(
-        "sculpted(02_inharmonic_glass_bell)={:.2}s rms={:.4} peak={:.4} ceiling_samples={}",
+        "sculpted(02_inharmonic_glass_bell)={:.2}s rms={:.4} peak={:.4} pre_peak={:.4} limited_samples={}",
         result.audio.duration_sec(),
-        rms,
-        peak,
-        result.ceiling_samples
+        result.audio.rms(),
+        result.audio.peak(),
+        result.pre_ceiling_peak,
+        result.limited_samples
     );
     Ok(())
 }

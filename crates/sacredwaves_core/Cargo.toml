@@ -4,10 +4,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
+exclude.workspace = true
 description = "Deterministic ERB-space inner-ear audio decomposition, sculpting, chimera grafting, and phase-coherent resynthesis."
 readme = "../../README.md"
 
@@ -17,7 +20,7 @@ workbench = []
 
 [dependencies]
 hound = "3.5"
-symphonia = { version = "0.5", features = ["wav", "pcm", "flac", "aac", "isomp4"] }
+symphonia = { version = "0.5", features = ["wav", "pcm", "flac", "aac", "isomp4", "mp3", "aiff", "alac"] }
 rustfft = "6.1"
 num-complex = "0.4"
 

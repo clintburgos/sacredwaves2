@@ -50,6 +50,7 @@ pub fn nearest_fracture(step: f64, x: f64) -> f64 {
     step * (x / step).round()
 }
 
+/// Compresses values above `threshold` by `ratio` and applies linear `makeup` gain.
 pub fn bucket_squeeze(threshold: f64, ratio: f64, makeup: f64, x: f64) -> f64 {
     let t = if threshold.is_nan() {
         f64::MIN_POSITIVE
@@ -71,6 +72,7 @@ pub fn bucket_squeeze(threshold: f64, ratio: f64, makeup: f64, x: f64) -> f64 {
     }
 }
 
+/// Quantizes `|x|` downward onto a uniform grid of spacing `step` (passive: `|q| <= |x|`).
 pub fn stepped_fracture(step: f64, x: f64) -> f64 {
     if step <= 0.0 || !step.is_finite() || x == 0.0 || !x.is_finite() {
         return x;
@@ -80,6 +82,7 @@ pub fn stepped_fracture(step: f64, x: f64) -> f64 {
     x.signum() * q
 }
 
+/// Computes bounded transient-to-layer ducking gain in `[0.15, 1.0]`.
 pub fn transient_duck_gain(duck_amount: f64, envelope: f64) -> f64 {
     let d = clamp_finite(duck_amount, 0.0, 1.0);
     let e = clamp_finite(envelope, 0.0, 1.0);
@@ -97,6 +100,26 @@ fn squeeze_params(squeeze_amount: f64, ratio: f64) -> (f64, f64) {
     };
     let makeup = (1.0 + squeeze_amount * (target_makeup - 1.0)).clamp(1.0, 2.5);
     (rel_t, makeup)
+}
+
+fn nearest_erb_band(erb: f64, band_centers: &[f64]) -> usize {
+    if band_centers.is_empty() {
+        return ((erb.max(0.0) * 1.2).round() as usize).min(47);
+    }
+    if band_centers.len() == 1 || erb <= band_centers[0] {
+        return 0;
+    }
+    let last = band_centers.len() - 1;
+    if erb >= band_centers[last] {
+        return last;
+    }
+    let hi = band_centers.partition_point(|&c| c < erb).clamp(1, last);
+    let lo = hi - 1;
+    if (band_centers[hi] - erb).abs() < (erb - band_centers[lo]).abs() {
+        hi
+    } else {
+        lo
+    }
 }
 
 fn project_erb_to_band_weights(erb: f64, band_centers: &[f64]) -> Option<(usize, f64, usize, f64)> {
@@ -162,21 +185,66 @@ pub fn apply_nonlinear_chamber_with_context(
         100.0
     };
 
-    // a) Per-bucket dynamic squeeze independently per partial, dust band, and transient event.
+    // a) Stereo-linked per-bucket dynamic squeeze independently per ERB band/frame, dust band/frame, and transient event.
+    let hop = out.grid.hop_size.max(1);
     let eff_tonal_squeeze = squeeze_amt * tonal_nl;
-    if eff_tonal_squeeze > 0.0 && squeeze_ratio > 1.0 {
+    if eff_tonal_squeeze > 0.0 && squeeze_ratio > 1.0 && !out.tonal.tracks.is_empty() {
         let (rel_t, makeup) = squeeze_params(eff_tonal_squeeze, squeeze_ratio);
+        let num_erb_bands = if !out.grid.band_center_erb.is_empty() {
+            out.grid.band_center_erb.len()
+        } else {
+            48
+        };
+        let max_tonal_frames = out
+            .tonal
+            .tracks
+            .iter()
+            .flat_map(|t| t.points.iter().map(|p| p.frame + 1))
+            .max()
+            .unwrap_or(0);
+
+        let mut band_peak = vec![0.0_f64; num_erb_bands];
+        let mut frame_band_det = if out.num_channels == 2 && max_tonal_frames > 0 {
+            vec![vec![0.0_f64; max_tonal_frames]; num_erb_bands]
+        } else {
+            Vec::new()
+        };
+
+        for track in &out.tonal.tracks {
+            for p in &track.points {
+                let b = nearest_erb_band(p.erb_smooth, &out.grid.band_center_erb);
+                let amp = p.amp_smooth.abs();
+                if amp > band_peak[b] {
+                    band_peak[b] = amp;
+                }
+                if !frame_band_det.is_empty()
+                    && p.frame < max_tonal_frames
+                    && amp > frame_band_det[b][p.frame]
+                {
+                    frame_band_det[b][p.frame] = amp;
+                }
+            }
+        }
+
         for track in &mut out.tonal.tracks {
-            let peak = track
-                .points
-                .iter()
-                .map(|p| p.amp_smooth.abs())
-                .fold(0.0_f64, f64::max);
-            if peak > 1e-12 {
-                let threshold = rel_t * peak;
-                for p in &mut track.points {
-                    p.amp_smooth =
-                        bucket_squeeze(threshold, squeeze_ratio, makeup, p.amp_smooth).max(0.0);
+            for p in &mut track.points {
+                let b = nearest_erb_band(p.erb_smooth, &out.grid.band_center_erb);
+                let peak = band_peak[b];
+                if peak > 1e-12 {
+                    let amp = p.amp_smooth.abs();
+                    let det = if !frame_band_det.is_empty() && p.frame < max_tonal_frames {
+                        frame_band_det[b][p.frame].max(amp)
+                    } else {
+                        amp
+                    };
+                    if det > 1e-12 {
+                        let threshold = rel_t * peak;
+                        let gr =
+                            bucket_squeeze(threshold, squeeze_ratio, makeup, det).max(0.0) / det;
+                        p.amp_smooth = (p.amp_smooth * gr).max(0.0);
+                    } else {
+                        p.amp_smooth = 0.0;
+                    }
                 }
             }
         }
@@ -185,13 +253,53 @@ pub fn apply_nonlinear_chamber_with_context(
     let eff_dust_squeeze = squeeze_amt * dust_nl;
     if eff_dust_squeeze > 0.0 && squeeze_ratio > 1.0 {
         let (rel_t, makeup) = squeeze_params(eff_dust_squeeze, squeeze_ratio);
-        for ch_bands in &mut out.dust.band_envelopes {
-            for band in ch_bands {
-                let peak = band.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-                if peak > 1e-12 {
-                    let threshold = rel_t * peak;
-                    for env in band {
-                        *env = bucket_squeeze(threshold, squeeze_ratio, makeup, *env).max(0.0);
+        let num_bands = out
+            .dust
+            .band_envelopes
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0);
+        for b in 0..num_bands {
+            let shared_peak = out
+                .dust
+                .band_envelopes
+                .iter()
+                .filter_map(|ch_bands| ch_bands.get(b))
+                .flat_map(|band| band.iter())
+                .map(|v| v.abs())
+                .fold(0.0_f64, f64::max);
+            if shared_peak > 1e-12 {
+                let threshold = rel_t * shared_peak;
+                if out.num_channels == 2 && out.dust.band_envelopes.len() >= 2 {
+                    let (left_ch, right_ch) = out.dust.band_envelopes.split_at_mut(1);
+                    if let (Some(l_band), Some(r_band)) =
+                        (left_ch[0].get_mut(b), right_ch[0].get_mut(b))
+                    {
+                        for (lv, rv) in l_band.iter_mut().zip(r_band.iter_mut()) {
+                            let l = lv.max(0.0);
+                            let r = rv.max(0.0);
+                            let det = l.max(r);
+                            if det > 1e-12 {
+                                let gr = bucket_squeeze(threshold, squeeze_ratio, makeup, det)
+                                    .max(0.0)
+                                    / det;
+                                *lv = l * gr;
+                                *rv = r * gr;
+                            } else {
+                                *lv = 0.0;
+                                *rv = 0.0;
+                            }
+                        }
+                    }
+                } else {
+                    for ch_bands in &mut out.dust.band_envelopes {
+                        if let Some(band) = ch_bands.get_mut(b) {
+                            for env in band {
+                                *env =
+                                    bucket_squeeze(threshold, squeeze_ratio, makeup, *env).max(0.0);
+                            }
+                        }
                     }
                 }
             }
@@ -199,14 +307,35 @@ pub fn apply_nonlinear_chamber_with_context(
     }
 
     let eff_trans_squeeze = squeeze_amt * trans_nl;
-    if eff_trans_squeeze > 0.0 && squeeze_ratio > 1.0 {
+    if !params.preserve_transient_crest && eff_trans_squeeze > 0.0 && squeeze_ratio > 1.0 {
         let (rel_t, makeup) = squeeze_params(eff_trans_squeeze, squeeze_ratio);
-        for ev in &mut out.transients.events {
-            let peak = ev
-                .local_waveform
-                .iter()
-                .map(|s| s.abs())
-                .fold(0.0_f64, f64::max);
+        let raw_peaks: Vec<f64> = out
+            .transients
+            .events
+            .iter()
+            .map(|ev| {
+                ev.local_waveform
+                    .iter()
+                    .map(|s| s.abs())
+                    .fold(0.0_f64, f64::max)
+            })
+            .collect();
+        let mut linked_ev_peaks = raw_peaks.clone();
+        if out.num_channels == 2 {
+            for (i, ev_i) in out.transients.events.iter().enumerate() {
+                let mut shared = raw_peaks[i];
+                for (j, ev_j) in out.transients.events.iter().enumerate() {
+                    if ev_j.channel != ev_i.channel
+                        && ev_i.peak_sample.abs_diff(ev_j.peak_sample) <= hop
+                    {
+                        shared = shared.max(raw_peaks[j]);
+                    }
+                }
+                linked_ev_peaks[i] = shared;
+            }
+        }
+
+        for (ev, peak) in out.transients.events.iter_mut().zip(linked_ev_peaks) {
             if peak > 1e-12 {
                 let threshold = rel_t * peak;
                 let orig_sq_sum: f64 = ev.local_waveform.iter().map(|s| s * s).sum();
@@ -275,7 +404,6 @@ pub fn apply_nonlinear_chamber_with_context(
     }
 
     // c) Bounded cross-layer coupling.
-    let hop = out.grid.hop_size.max(1);
     let max_partial_frame = out
         .tonal
         .tracks
@@ -332,7 +460,8 @@ pub fn apply_nonlinear_chamber_with_context(
 
             let sr = out.sample_rate.max(1) as f64;
             let hop_sec = hop as f64 / sr;
-            let decay = (-hop_sec / 0.120).exp();
+            let tau_sec = clamp_finite(params.duck_release_ms, 10.0, 1000.0) / 1000.0;
+            let decay = (-hop_sec / tau_sec).exp();
             let mut e_trans = vec![0.0_f64; num_frames];
             let mut env = 0.0_f64;
             for f in 0..num_frames {

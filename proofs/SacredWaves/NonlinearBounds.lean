@@ -1,4 +1,5 @@
 import Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv
+import Mathlib.Analysis.SpecialFunctions.Pow.Real
 import Mathlib.Algebra.Order.Floor.Defs
 import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.Positivity
@@ -169,5 +170,64 @@ theorem nearestFracture_error_bound (Δ x : ℝ) (hΔ : 0 < Δ) :
     field_simp [hΔ.ne']
   rw [hrewrite, abs_mul, abs_of_pos hΔ]
   nlinarith
+
+/-- Smooth algebraic soft-clipper `x / (1 + |x| ^ p) ^ (1 / p)` used in unity-slope audio warmth. -/
+noncomputable def algebraicClip (p x : ℝ) : ℝ :=
+  x / (1 + |x| ^ p) ^ (1 / p)
+
+/-- Unity-slope audio-layer saturator matching `nonlinear_chamber::apply_audio_warmth`. -/
+noncomputable def audioWarmth (d c x : ℝ) : ℝ :=
+  if d ≤ 0 then x
+  else
+    let p := 2 + 2 / min (max d (1 / 1000)) 1
+    let beta := d / (d + 1 / 4)
+    (1 - beta) * algebraicClip p x + beta * asymmetricWarmth (1 + d) c x
+
+/-- Zero-DC guarantee: `audioWarmth d c 0 = 0` for all drive `d` and asymmetry bias `c`. -/
+theorem audioWarmth_zero_at_zero (d c : ℝ) : audioWarmth d c 0 = 0 := by
+  unfold audioWarmth
+  split_ifs
+  · rfl
+  · simp only [algebraicClip, zero_div, mul_zero, zero_add]
+    rw [warmth_zero_at_zero, mul_zero]
+
+private lemma abs_algebraicClip_lt_one {p x : ℝ} (hp : 0 < p) :
+    |algebraicClip p x| < 1 := by
+  unfold algebraicClip
+  have hpow_nonneg : 0 ≤ |x| ^ p := Real.rpow_nonneg (abs_nonneg x) p
+  have hbase_pos : 0 < 1 + |x| ^ p := by linarith
+  have hden_pos : 0 < (1 + |x| ^ p) ^ (1 / p) := Real.rpow_pos_of_pos hbase_pos (1 / p)
+  rw [abs_div, abs_of_pos hden_pos, div_lt_one hden_pos]
+  have hexp_pos : 0 < 1 / p := div_pos zero_lt_one hp
+  have hlt_pow : (|x| ^ p) ^ (1 / p) < (1 + |x| ^ p) ^ (1 / p) :=
+    Real.rpow_lt_rpow hpow_nonneg (by linarith) hexp_pos
+  have hcancel : (|x| ^ p) ^ (1 / p) = |x| := by
+    rw [← Real.rpow_mul (abs_nonneg x), mul_one_div_cancel hp.ne', Real.rpow_one]
+  rwa [hcancel] at hlt_pow
+
+/-- Strict unit-bound guarantee: for `0 < d`, `|audioWarmth d c x| < 1`. -/
+theorem audioWarmth_bounded (d c x : ℝ) (hd : 0 < d) : |audioWarmth d c x| < 1 := by
+  unfold audioWarmth
+  simp only [not_le.mpr hd, ↓reduceIte]
+  set m : ℝ := min (max d (1 / 1000)) 1
+  have hm_pos : 0 < m := lt_min (lt_of_lt_of_le (by norm_num) (le_max_right d (1 / 1000))) zero_lt_one
+  have hp_pos : 0 < 2 + 2 / m := by positivity
+  set beta : ℝ := d / (d + 1 / 4)
+  have hden_pos : 0 < d + 1 / 4 := by linarith
+  have hbeta_pos : 0 < beta := div_pos hd hden_pos
+  have hbeta_lt_one : beta < 1 := (div_lt_one hden_pos).mpr (by linarith)
+  have h1mb_pos : 0 < 1 - beta := by linarith
+  have hclip : |algebraicClip (2 + 2 / m) x| < 1 := abs_algebraicClip_lt_one hp_pos
+  have hwarm : |asymmetricWarmth (1 + d) c x| < 1 := warmth_strictly_bounded (1 + d) c x (by linarith)
+  have htri :
+      |(1 - beta) * algebraicClip (2 + 2 / m) x + beta * asymmetricWarmth (1 + d) c x| ≤
+        |(1 - beta) * algebraicClip (2 + 2 / m) x| + |beta * asymmetricWarmth (1 + d) c x| :=
+    abs_add_le _ _
+  rw [abs_mul, abs_mul, abs_of_pos h1mb_pos, abs_of_pos hbeta_pos] at htri
+  have hterm1 : (1 - beta) * |algebraicClip (2 + 2 / m) x| < (1 - beta) * 1 :=
+    mul_lt_mul_of_pos_left hclip h1mb_pos
+  have hterm2 : beta * |asymmetricWarmth (1 + d) c x| < beta * 1 :=
+    mul_lt_mul_of_pos_left hwarm hbeta_pos
+  linarith
 
 end SacredWaves

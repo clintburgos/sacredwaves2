@@ -17,6 +17,8 @@
 //! # Ok::<(), sacredwaves_core::SculptError>(())
 //! ```
 
+#![warn(missing_docs)]
+
 pub mod audio_io;
 pub mod chimera;
 pub mod demo_fixtures;
@@ -40,8 +42,10 @@ pub use dust_bed::DefaultMorphologyDecomposer;
 pub use ear_space::CosineEarFilterbank;
 pub use macro_lenses::DefaultMacroExtractor;
 pub use presets::{
-    builtin_chimera_recipes, builtin_presets, find_chimera_recipe, find_preset, parameter_ranges,
-    ChimeraRecipeSpec, ParamRange, PresetSpec, UnifiedAnatomyOperator,
+    builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, find_chimera_recipe,
+    find_param_range, find_preset, merge_sculpt_patch_json, parameter_ranges,
+    parse_patch_layer_mask, parse_sculpt_patch_json, ChimeraRecipeSpec, ParamRange, PresetSpec,
+    UnifiedAnatomyOperator,
 };
 pub use resynth::PhaseCoherentSynthesizer;
 pub use types::*;

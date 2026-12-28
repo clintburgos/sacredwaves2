@@ -232,6 +232,7 @@ fn overlap_safe_tapers(
         .collect()
 }
 
+/// Extracts localized broadband transient attacks and returns `(TransientLayer, residual_audio)`.
 pub fn extract_transients(
     audio: &AudioBuffer,
     filterbank: &CosineEarFilterbank,

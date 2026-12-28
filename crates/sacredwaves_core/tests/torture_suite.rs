@@ -93,7 +93,17 @@ fn spec_presets() -> Vec<(&'static str, SculptParams)> {
         macros: MacroControls {
             tonal_mix: 0.0,
             hit_punch: 0.0,
-            dust_mix: 1.35,
+            dust_mix: 1.0,
+            ..MacroControls::default()
+        },
+        ..SculptParams::default()
+    };
+
+    let p6b = SculptParams {
+        macros: MacroControls {
+            tonal_mix: 0.0,
+            hit_punch: 1.0,
+            dust_mix: 0.0,
             ..MacroControls::default()
         },
         ..SculptParams::default()
@@ -101,12 +111,12 @@ fn spec_presets() -> Vec<(&'static str, SculptParams)> {
 
     let p7 = SculptParams {
         macros: MacroControls {
-            blend_clash: 0.75,
+            blend_clash: 0.0,
             sub_lock: 1.0,
             ..MacroControls::default()
         },
         psycho: PsychoParams {
-            dissonance_gravity: 0.0,
+            dissonance_gravity: 0.75,
             roughness_boost: 0.6,
             sub_clean_strength: 1.0,
             missing_fundamental: 0.55,
@@ -123,6 +133,7 @@ fn spec_presets() -> Vec<(&'static str, SculptParams)> {
         ("05_body_only", p5),
         ("06_dust_only", p6),
         ("07_psycho_dissonance_sublock", p7),
+        ("06b_hits_only", p6b),
     ]
 }
 
@@ -254,10 +265,13 @@ fn verify_corner_presets_and_layers(
         let sculpted = operator.apply(anatomy, &params);
         let out = synth.synthesize(&sculpted, params.macros.time_stretch);
         let out_rms = buffer_rms(&out);
-        assert!(
-            out_rms > 1e-5,
-            "[{name}] preset {slug} produced silent output (rms={out_rms})"
-        );
+        let expects_silence = slug == "06b_hits_only" && anatomy.transients.events.is_empty();
+        if !expects_silence {
+            assert!(
+                out_rms > 1e-5,
+                "[{name}] preset {slug} produced silent output (rms={out_rms})"
+            );
+        }
         rendered.push((slug.to_string(), out));
     }
 

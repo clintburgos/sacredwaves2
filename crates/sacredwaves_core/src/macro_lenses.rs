@@ -6,10 +6,12 @@ use crate::ear_space::{erb_from_hz, hz_from_erb, loudness_map};
 use crate::psychoacoustics::plomp_levelt_roughness;
 use crate::types::{ExtractedMacroProfile, MacroControls, MacroExtractor, SoundAnatomy};
 
+/// Default perceptual telemetry extractor computing layer ratios, centroid, roughness, sub correlation, and histograms.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultMacroExtractor;
 
 impl DefaultMacroExtractor {
+    /// Creates a new `DefaultMacroExtractor`.
     pub fn new() -> Self {
         Self
     }
@@ -44,23 +46,44 @@ impl MacroExtractor for DefaultMacroExtractor {
         let mut drift_sq_unweighted = 0.0;
         let mut total_points = 0usize;
 
+        // Track per-track peak amplitude for `significant_partial_count`.
+        let mut track_peaks: Vec<f64> = Vec::with_capacity(anatomy.tonal.tracks.len());
+        let mut global_peak_amp = 0.0_f64;
+
+        // Group `< 100 Hz` tonal phasors by `(frame, band)` for stereo `sub_lr_correlation`.
+        let mut sub_tonal_phasors: BTreeMap<(usize, usize), ([f64; 2], [f64; 2])> = BTreeMap::new();
+
         // Group active partial points by (channel, frame) for roughness estimation.
         let mut frame_partials: BTreeMap<(usize, usize), Vec<(f64, f64)>> = BTreeMap::new();
 
         for track in &anatomy.tonal.tracks {
+            let mut tr_peak = 0.0_f64;
             for pt in &track.points {
                 let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+                tr_peak = tr_peak.max(amp);
+                global_peak_amp = global_peak_amp.max(amp);
                 let erb = (pt.erb_smooth + pt.erb_drift).max(0.0);
                 let e = 0.5 * amp * amp * hop;
                 tonal_energy += e;
 
+                let b = if num_bands > 0 {
+                    let idx = nearest_band_index(&anatomy.grid.band_center_erb, erb);
+                    hist[idx] += e;
+                    idx
+                } else {
+                    0
+                };
+
                 if hz_from_erb(erb) < 100.0 {
                     sub_tonal_energy += e;
-                }
-
-                if num_bands > 0 {
-                    let b = nearest_band_index(&anatomy.grid.band_center_erb, erb);
-                    hist[b] += e;
+                    if track.channel < 2 && amp > 1e-12 {
+                        let entry = sub_tonal_phasors
+                            .entry((pt.frame, b))
+                            .or_insert(([0.0; 2], [0.0; 2]));
+                        let (s, c) = pt.inst_phase.sin_cos();
+                        entry.0[track.channel] += amp * c;
+                        entry.1[track.channel] += amp * s;
+                    }
                 }
 
                 let w = amp * amp;
@@ -76,7 +99,15 @@ impl MacroExtractor for DefaultMacroExtractor {
                         .push((erb, amp));
                 }
             }
+            track_peaks.push(tr_peak);
         }
+
+        let significant_partial_count = if global_peak_amp > 1e-12 {
+            let sig_thresh = 0.01 * global_peak_amp;
+            track_peaks.iter().filter(|&&p| p >= sig_thresh).count()
+        } else {
+            0
+        };
 
         let mut transient_energy = 0.0;
         for ev in &anatomy.transients.events {
@@ -240,6 +271,56 @@ impl MacroExtractor for DefaultMacroExtractor {
             0.0
         };
 
+        let sub_lr_correlation = if anatomy.num_channels < 2 {
+            1.0
+        } else {
+            let mut dot = 0.0_f64;
+            let mut norm_l = 0.0_f64;
+            let mut norm_r = 0.0_f64;
+            for (re, im) in sub_tonal_phasors.values() {
+                dot += re[0] * re[1] + im[0] * im[1];
+                norm_l += re[0] * re[0] + im[0] * im[0];
+                norm_r += re[1] * re[1] + im[1] * im[1];
+            }
+            if norm_l > 1e-18 && norm_r > 1e-18 {
+                (dot / (norm_l * norm_r).sqrt()).clamp(-1.0, 1.0)
+            } else if norm_l > 1e-18 || norm_r > 1e-18 {
+                0.0
+            } else if anatomy.dust.band_envelopes.len() >= 2 {
+                let mut d_dot = 0.0_f64;
+                let mut d_l = 0.0_f64;
+                let mut d_r = 0.0_f64;
+                let ch_l = &anatomy.dust.band_envelopes[0];
+                let ch_r = &anatomy.dust.band_envelopes[1];
+                for (b, (bl, br)) in ch_l.iter().zip(ch_r.iter()).enumerate() {
+                    let band_hz = anatomy
+                        .grid
+                        .band_center_hz
+                        .get(b)
+                        .copied()
+                        .unwrap_or(1000.0);
+                    if band_hz < 100.0 {
+                        for (&vl, &vr) in bl.iter().zip(br.iter()) {
+                            let al = vl.max(0.0);
+                            let ar = vr.max(0.0);
+                            d_dot += al * ar;
+                            d_l += al * al;
+                            d_r += ar * ar;
+                        }
+                    }
+                }
+                if d_l > 1e-18 && d_r > 1e-18 {
+                    (d_dot / (d_l * d_r).sqrt()).clamp(-1.0, 1.0)
+                } else if d_l > 1e-18 || d_r > 1e-18 {
+                    0.0
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            }
+        };
+
         ExtractedMacroProfile {
             tonal_energy_ratio,
             transient_density_hz,
@@ -252,12 +333,13 @@ impl MacroExtractor for DefaultMacroExtractor {
             spectral_spread_erb,
             band_energy_histogram: hist,
             band_loudness_histogram,
+            significant_partial_count,
+            sub_lr_correlation,
         }
     }
 }
 
-/// Applies Phase 1 macro warps directly inside `SoundAnatomy` (excluding `time_stretch`,
-/// which is consumed by `CoherentSynthesizer::synthesize`, and Phase 3 `sub_lock`/`blend_clash`).
+/// Applies Phase 1 macro warps directly inside `SoundAnatomy`.
 pub fn apply_phase1_macros(
     anatomy: &SoundAnatomy,
     macros: &MacroControls,

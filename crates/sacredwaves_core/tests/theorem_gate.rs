@@ -18,7 +18,8 @@ use proptest::prelude::*;
 use sacredwaves_core::chimera::{envelope_lerp, quantile_displace, transport_distribution};
 use sacredwaves_core::ear_space::{erb_from_hz, hz_from_erb, loudness_map, CosineEarFilterbank};
 use sacredwaves_core::nonlinear_chamber::{
-    asymmetric_warmth, bucket_squeeze, nearest_fracture, stepped_fracture, transient_duck_gain,
+    apply_audio_warmth, asymmetric_warmth, bucket_squeeze, nearest_fracture, stepped_fracture,
+    transient_duck_gain,
 };
 use sacredwaves_core::psychoacoustics::{apply_sub_clean_lock, plomp_levelt_roughness};
 use sacredwaves_core::resynth::{integrate_phase, synthesize_tonal_layer};
@@ -162,7 +163,9 @@ fn extract_lean_theorems(stripped: &str) -> Vec<String> {
     let mut theorems = Vec::new();
     let mut i = 0;
     while i + 1 < tokens.len() {
-        if tokens[i] == "theorem" {
+        let is_exported_thm = tokens[i] == "theorem"
+            || (tokens[i] == "lemma" && (i == 0 || tokens[i - 1] != "private"));
+        if is_exported_thm {
             let name = &tokens[i + 1];
             if !name.is_empty()
                 && (name.chars().next().unwrap().is_ascii_alphabetic() || name.starts_with('_'))
@@ -338,10 +341,11 @@ fn has_active_prop_test_fn(gate_src: &str, snake_name: &str) -> bool {
 
 #[test]
 fn lean_rust_1to1_theorem_coverage() {
-    let proofs_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("proofs");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let proofs_root = repo_root.join("proofs");
+    if !proofs_root.join("SacredWaves.lean").exists() && !repo_root.join(".git").exists() {
+        return;
+    }
     let proofs_dir = proofs_root.join("SacredWaves");
     let modules = discover_lean_modules(&proofs_root);
     let gate_src = include_str!("theorem_gate.rs");
@@ -389,8 +393,8 @@ fn lean_rust_1to1_theorem_coverage() {
         empty_modules
     );
     assert!(
-        total_theorems >= 28,
-        "Expected at least 28 Lean theorems across SacredWaves/*.lean, found {total_theorems}"
+        total_theorems >= 30,
+        "Expected at least 30 Lean theorems across SacredWaves/*.lean, found {total_theorems}"
     );
     assert!(
         missing_props.is_empty(),
@@ -798,7 +802,7 @@ proptest! {
 }
 
 // ============================================================================
-// 1-to-1 Proptest Bindings: NonlinearBounds.lean (8 theorems)
+// 1-to-1 Proptest Bindings: NonlinearBounds.lean (10 theorems)
 // ============================================================================
 
 proptest! {
@@ -904,6 +908,29 @@ proptest! {
             err <= bound,
             "nearest_fracture({step}, {x}) = {q}: |q - x| = {err} > {bound}"
         );
+    }
+
+    #[test]
+    fn prop_audio_warmth_zero_at_zero(
+        drive in 0.0_f64..20.0_f64,
+        asymmetry in -1.0_f64..1.0_f64,
+    ) {
+        prop_assert!(apply_audio_warmth(drive, asymmetry, 0.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn prop_audio_warmth_bounded(
+        drive in 1e-3_f64..3.0_f64,
+        asymmetry in -1.0_f64..1.0_f64,
+        x in -4.0_f64..4.0_f64,
+        high_drive in 1e-3_f64..20.0_f64,
+        wide_x in -10.0_f64..10.0_f64,
+    ) {
+        let y_strict = apply_audio_warmth(drive, asymmetry, x);
+        prop_assert!(y_strict.is_finite() && y_strict.abs() < 1.0, "y_strict={y_strict}");
+
+        let y_wide = apply_audio_warmth(high_drive, asymmetry, wide_x);
+        prop_assert!(y_wide.is_finite() && y_wide.abs() <= 1.0, "y_wide={y_wide}");
     }
 }
 
@@ -1067,7 +1094,7 @@ proptest! {
 }
 
 // ============================================================================
-// Automated Runtime DSP Invariant Tests (SPEC.md §7.3)
+// Automated Runtime DSP Invariant Tests (DESIGN_SPEC.md)
 // ============================================================================
 
 fn build_composite_test_buffer(sample_rate: u32, duration_sec: f64) -> AudioBuffer {

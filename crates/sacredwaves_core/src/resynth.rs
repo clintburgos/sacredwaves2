@@ -10,7 +10,7 @@ use crate::ear_space::{hz_from_erb, CosineEarFilterbank};
 use crate::nonlinear_chamber::apply_audio_warmth;
 use crate::types::{
     AudioBuffer, CoherentSynthesizer, DustLayer, EarFilterbank, EarGrid, LayerMask,
-    LayerWarmthState, SoundAnatomy, SynthesizeResult, TonalLayer, TransientLayer,
+    LayerWarmthState, SculptParams, SoundAnatomy, SynthesizeResult, TonalLayer, TransientLayer,
 };
 
 #[inline]
@@ -351,8 +351,10 @@ fn stretch_residual_ola_cancellable(
         hann.push(w);
     }
 
-    let mut out = vec![0.0; total_samples];
-    let mut norm = vec![0.0; total_samples];
+    let mut dc_out = vec![0.0; total_samples];
+    let mut dc_norm = vec![0.0; total_samples];
+    let mut ac_out = vec![0.0; total_samples];
+    let mut ac_norm_sq = vec![0.0; total_samples];
     let mut grain_samples = vec![0.0; grain_len];
 
     let num_grains = total_samples.div_ceil(syn_hop);
@@ -399,20 +401,28 @@ fn stretch_residual_ola_cancellable(
         for (i, &s) in grain_samples[..valid_len].iter().enumerate() {
             if s.is_finite() {
                 let w = hann[i];
-                let s_decorr = grain_mean + pol * (s - grain_mean);
                 let out_idx = out_start + i;
-                out[out_idx] += w * s_decorr;
-                norm[out_idx] += w;
+                dc_out[out_idx] += w * grain_mean;
+                dc_norm[out_idx] += w;
+                ac_out[out_idx] += w * pol * (s - grain_mean);
+                ac_norm_sq[out_idx] += w * w;
             }
         }
     }
 
+    let mut out = vec![0.0; total_samples];
     for n in 0..total_samples {
-        if norm[n] > 1e-12 {
-            out[n] /= norm[n];
+        let dc = if dc_norm[n] > 1e-12 {
+            dc_out[n] / dc_norm[n]
         } else {
-            out[n] = 0.0;
-        }
+            0.0
+        };
+        let ac = if ac_norm_sq[n] > 1e-24 {
+            ac_out[n] / ac_norm_sq[n].sqrt()
+        } else {
+            0.0
+        };
+        out[n] = dc + ac;
     }
 
     Some(out)
@@ -735,8 +745,36 @@ fn synthesize_dust_layer_cancellable(
 pub struct PhaseCoherentSynthesizer;
 
 impl PhaseCoherentSynthesizer {
+    /// Creates a new `PhaseCoherentSynthesizer`.
     pub fn new() -> Self {
         Self
+    }
+
+    /// Synthesizes `anatomy` using `time_stretch`, `output_gain_db`, and `bypass_ceiling` from `params`.
+    pub fn synthesize_params(
+        &self,
+        anatomy: &SoundAnatomy,
+        params: &SculptParams,
+    ) -> SynthesizeResult {
+        self.synthesize_params_with_mask(anatomy, params, LayerMask::default())
+    }
+
+    /// Synthesizes `anatomy` using `params` and a non-destructive `LayerMask`.
+    pub fn synthesize_params_with_mask(
+        &self,
+        anatomy: &SoundAnatomy,
+        params: &SculptParams,
+        mask: LayerMask,
+    ) -> SynthesizeResult {
+        self.synthesize_with_stats(
+            anatomy,
+            params.macros.time_stretch,
+            params.output_gain_db,
+            params.bypass_ceiling,
+            mask,
+            None,
+        )
+        .expect("uncancelled synthesis cannot return None")
     }
 
     /// Synthesizes `anatomy` with optional layer masking, output gain trim, ceiling bypass, and cancellation token.
@@ -823,6 +861,9 @@ impl PhaseCoherentSynthesizer {
         };
 
         let mut ceiling_samples = 0usize;
+        let mut limited_samples = 0usize;
+        let mut over_0dbfs_samples = 0usize;
+        let mut pre_ceiling_peak = 0.0_f64;
         let mut layer_energies = [0.0_f64; 3];
         let mut channels = vec![vec![0.0; out_samples]; num_channels];
 
@@ -841,8 +882,12 @@ impl PhaseCoherentSynthesizer {
                 layer_energies[1] += s_tr * s_tr;
                 layer_energies[2] += s_d * s_d;
                 let sum = s_t + s_tr + s_d;
-                if sum.is_finite() && sum.abs() > 0.9999 {
-                    ceiling_samples += 1;
+                if sum.is_finite() {
+                    let abs_sum = sum.abs();
+                    pre_ceiling_peak = pre_ceiling_peak.max(abs_sum);
+                    if abs_sum > 1.0 {
+                        over_0dbfs_samples += 1;
+                    }
                 }
                 *slot = if bypass_ceiling {
                     if sum.is_finite() {
@@ -851,7 +896,14 @@ impl PhaseCoherentSynthesizer {
                         0.0
                     }
                 } else {
-                    soft_ceiling(sum)
+                    let out_val = soft_ceiling(sum);
+                    if sum.is_finite() && sum.abs() > 0.9999 {
+                        ceiling_samples += 1;
+                    }
+                    if sum.is_finite() && (out_val - sum).abs() > 1e-15 {
+                        limited_samples += 1;
+                    }
+                    out_val
                 };
             }
         }
@@ -862,6 +914,9 @@ impl PhaseCoherentSynthesizer {
                 channels,
             },
             ceiling_samples,
+            pre_ceiling_peak,
+            limited_samples,
+            over_0dbfs_samples,
             layer_energies,
         })
     }
@@ -1167,15 +1222,31 @@ mod tests {
         assert_eq!(res.layer_energies[0], 0.0);
         assert!(res.layer_energies[1] > 1.0);
         assert_eq!(res.layer_energies[2], 0.0);
-        assert!(res.ceiling_samples > 0);
-        let peak = res.audio.channels[0]
-            .iter()
-            .map(|s| s.abs())
-            .fold(0.0_f64, f64::max);
+        assert_eq!(res.ceiling_samples, 0);
+        assert_eq!(res.limited_samples, 0);
+        assert!(res.over_0dbfs_samples > 0);
+        assert!(res.pre_ceiling_peak > 1.2);
+        let peak = res.audio.peak();
         assert!(
             peak > 1.2,
             "bypass_ceiling should preserve >1.0 peak, got {peak}"
         );
+
+        let res_limited = syn
+            .synthesize_with_stats(
+                &anatomy,
+                1.0,
+                6.0,
+                false,
+                LayerMask::from_solo_mute(false, true, false, false, false, false),
+                None,
+            )
+            .unwrap();
+        assert!(res_limited.ceiling_samples > 0);
+        assert!(res_limited.limited_samples > 0);
+        assert!(res_limited.over_0dbfs_samples > 0);
+        assert!(res_limited.pre_ceiling_peak > 1.2);
+        assert!(res_limited.audio.peak() <= 1.0);
 
         let gen = AtomicU64::new(2);
         let cancelled = syn.synthesize_with_stats(

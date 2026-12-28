@@ -40,6 +40,7 @@ struct ActiveTrack {
     last_frame: usize,
     last_erb: f64,
     last_amp: f64,
+    last_phase: f64,
 }
 
 #[inline]
@@ -290,6 +291,7 @@ fn finalize_track(
     }
 }
 
+/// Tracks phase-locked sinusoidal partial trajectories and subtracts them to yield the dust residual.
 pub fn track_tonal_layer(residual: &AudioBuffer, grid: &EarGrid) -> (TonalLayer, AudioBuffer) {
     let num_channels = residual.channels.len();
     let total_samples = residual.channels.first().map_or(0, Vec::len);
@@ -362,9 +364,17 @@ pub fn track_tonal_layer(residual: &AudioBuffer, grid: &EarGrid) -> (TonalLayer,
                     continue;
                 }
                 let gap_penalty = if gap == 2 { 0.15 } else { 0.0 };
+                let dt = (gap as f64) * (hop_size as f64) / fs;
                 for (p_idx, pk) in peaks.iter().enumerate() {
                     let d_erb = (pk.erb - tr.last_erb).abs();
                     if d_erb <= MAX_LINK_DELTA_ERB {
+                        let f_mid = 0.5 * (hz_from_erb(tr.last_erb) + hz_from_erb(pk.erb));
+                        let pred_phase = tr.last_phase + 2.0 * PI * f_mid * dt;
+                        let phase_jump = wrap_pi(pk.raw_phase - pred_phase).abs() > 0.45 * PI;
+                        let amp_jump = gap == 1 && tr.last_amp > 0.0 && pk.amp > 2.4 * tr.last_amp;
+                        if phase_jump || amp_jump {
+                            continue;
+                        }
                         let amp_ratio = ((pk.amp + 1e-12) / (tr.last_amp + 1e-12)).ln().abs();
                         let cost = d_erb + 0.05 * amp_ratio + gap_penalty;
                         pairs.push((t_idx, p_idx, cost));
@@ -416,6 +426,7 @@ pub fn track_tonal_layer(residual: &AudioBuffer, grid: &EarGrid) -> (TonalLayer,
                 tr.last_frame = f;
                 tr.last_erb = pk.erb;
                 tr.last_amp = pk.amp;
+                tr.last_phase = pk.raw_phase;
             }
 
             // Retire tracks that missed > 1 frame (i.e. last_frame + 2 <= f)
@@ -448,6 +459,7 @@ pub fn track_tonal_layer(residual: &AudioBuffer, grid: &EarGrid) -> (TonalLayer,
                         last_frame: f,
                         last_erb: pk.erb,
                         last_amp: pk.amp,
+                        last_phase: pk.raw_phase,
                     });
                 }
             }

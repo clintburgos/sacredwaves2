@@ -11,12 +11,12 @@ use sacredwaves_core::ear_space::{erb_from_hz, hz_from_erb, CosineEarFilterbank}
 use sacredwaves_core::nonlinear_chamber::apply_audio_warmth;
 use sacredwaves_core::resynth::{synthesize_dust_layer, PhaseCoherentSynthesizer};
 use sacredwaves_core::{
-    AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams,
-    CoherentSynthesizer, DefaultChimeraComposer, DefaultMacroExtractor,
-    DefaultMorphologyDecomposer, DustLayer, EarFilterbank, ExportBitDepth, LayerMask,
-    LayerWarmthState, MacroControls, MacroExtractor, MorphologyDecomposer, NonlinearParams,
-    PartialPoint, PartialTrack, PsychoParams, SculptParams, SoundAnatomy, TonalLayer,
-    TransientEvent, TransientLayer, UnifiedAnatomyOperator,
+    builtin_presets, merge_sculpt_patch_json, parse_patch_layer_mask, AlignmentMode,
+    AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams, CoherentSynthesizer,
+    DefaultChimeraComposer, DefaultMacroExtractor, DefaultMorphologyDecomposer, DustLayer,
+    EarFilterbank, ExportBitDepth, LayerMask, LayerWarmthState, MacroControls, MacroExtractor,
+    MorphologyDecomposer, NonlinearParams, PartialPoint, PartialTrack, PsychoParams, SculptError,
+    SculptParams, SoundAnatomy, TonalLayer, TransientEvent, TransientLayer, UnifiedAnatomyOperator,
 };
 
 fn assert_all_finite(buf: &AudioBuffer, label: &str) {
@@ -909,4 +909,430 @@ fn regression_demo_corners_load_and_synthesize_cleanly() {
         assert_eq!(out.channels.len(), 2);
         assert!(buffer_rms(&out) > 1e-4, "[{uri}] synthesized silent");
     }
+}
+
+#[test]
+fn regression_4x_dust_ola_preserves_unity_rms_and_dc() {
+    let mut state = 0x55AA_1234_9876_FEDC_u64;
+    let noise: Vec<f64> = (0..16_384)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let u = ((state >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+            0.2 * (2.0 * u - 1.0)
+        })
+        .collect();
+
+    let fb = CosineEarFilterbank::new(48_000, 2048, 512, 48);
+    let num_frames = 16_384 / 512;
+    let uniform_env = vec![vec![vec![0.5; num_frames]; 48]];
+    let dust = DustLayer {
+        num_frames,
+        orig_band_envelopes: uniform_env.clone(),
+        band_envelopes: uniform_env,
+        raw_residual: vec![noise],
+    };
+
+    let y1 = synthesize_dust_layer(&dust, &fb, 16_384, 1.0, LayerWarmthState::default());
+    let rms1 = AudioBuffer::mono(48_000, y1[0].clone()).rms();
+
+    for &stretch in &[4.0_f64, 8.0_f64] {
+        let len = (16_384.0 * stretch) as usize;
+        let ys = synthesize_dust_layer(&dust, &fb, len, stretch, LayerWarmthState::default());
+        let rms_s = AudioBuffer::mono(48_000, ys[0].clone()).rms();
+        let diff_db = 20.0 * (rms_s / rms1.max(1e-18)).log10();
+        assert!(
+            diff_db.abs() <= 1.0,
+            "{stretch}x OLA dust RMS drifted by {diff_db:.3} dB (expected within ±1.0 dB)"
+        );
+    }
+
+    // Exact DC signal preservation check
+    let dc_dust = DustLayer {
+        num_frames,
+        orig_band_envelopes: vec![vec![vec![0.42; num_frames]; 48]],
+        band_envelopes: vec![vec![vec![0.42; num_frames]; 48]],
+        raw_residual: vec![vec![0.42; 16_384]],
+    };
+    let dc_out = synthesize_dust_layer(&dc_dust, &fb, 65_536, 4.0, LayerWarmthState::default());
+    let mean_dc = dc_out[0][4096..61_440].iter().sum::<f64>() / (61_440 - 4096) as f64;
+    assert!(
+        (mean_dc - 0.42).abs() < 1e-3,
+        "4x DC dust drifted from 0.42 to {mean_dc}"
+    );
+}
+
+#[test]
+fn regression_stereo_balance_preserved_on_shimmer_chord_polish() {
+    let dec = DefaultMorphologyDecomposer::new();
+    let op = UnifiedAnatomyOperator::new();
+    let syn = PhaseCoherentSynthesizer::new();
+
+    // 1. Built-in symmetric/panned electric-piano chord progression (full 2.0s untrimmed)
+    let chord = load_audio("demo:corner2_polyphonic").expect("load corner2");
+    let in_l = AudioBuffer::mono(chord.sample_rate, chord.channels[0].clone()).rms();
+    let in_r = AudioBuffer::mono(chord.sample_rate, chord.channels[1].clone()).rms();
+    let in_bal_db = 20.0 * (in_l / in_r.max(1e-18)).log10();
+
+    let anat = dec.decompose(&chord).expect("decompose corner2");
+    for slug in ["11_shimmer_chord_polish", "03_per_layer_squeeze_warmth"] {
+        let params = SculptParams::from_preset(slug).unwrap();
+        let sculpted = op.apply(&anat, &params);
+        let res = syn.synthesize_params(&sculpted, &params);
+        let out_l = AudioBuffer::mono(res.audio.sample_rate, res.audio.channels[0].clone()).rms();
+        let out_r = AudioBuffer::mono(res.audio.sample_rate, res.audio.channels[1].clone()).rms();
+        let out_bal_db = 20.0 * (out_l / out_r.max(1e-18)).log10();
+        assert!(
+            (out_bal_db - in_bal_db).abs() < 0.25,
+            "[{slug}] stereo L/R balance shifted from {in_bal_db:.3} dB to {out_bal_db:.3} dB"
+        );
+    }
+
+    // 2. Centered stereo dissonant interval under shimmer_chord_polish stays sample-balanced
+    let sr = 48_000u32;
+    let n = 12_000usize;
+    let mono_chord: Vec<f64> = (0..n)
+        .map(|i| {
+            let t = i as f64 / sr as f64;
+            0.3 * (2.0 * PI * 440.0 * t).sin() + 0.3 * (2.0 * PI * 490.0 * t).sin()
+        })
+        .collect();
+    let centered = AudioBuffer::stereo(sr, mono_chord.clone(), mono_chord);
+    let anat_c = dec.decompose(&centered).unwrap();
+    let p11 = SculptParams::from_preset("11_shimmer_chord_polish").unwrap();
+    let out_c = syn.synthesize_params(&op.apply(&anat_c, &p11), &p11).audio;
+    let out_cl = AudioBuffer::mono(sr, out_c.channels[0].clone()).rms();
+    let out_cr = AudioBuffer::mono(sr, out_c.channels[1].clone()).rms();
+    assert!(
+        (20.0 * (out_cl / out_cr.max(1e-18)).log10()).abs() < 0.05,
+        "centered stereo chord lost L/R balance: L={out_cl}, R={out_cr}"
+    );
+}
+
+#[test]
+fn regression_merge_sculpt_patch_json_and_levenshtein_hints() {
+    let base = SculptParams::from_preset("02_inharmonic_glass_bell").unwrap();
+    let (merged, chimera) = merge_sculpt_patch_json(
+        &base,
+        None,
+        r#"{"output_gain_db":-4.0,"macros":{"dust_mix":0.5}}"#,
+    )
+    .unwrap();
+    assert!(chimera.is_none());
+    assert!((merged.macros.dispersion_stretch - 2.15).abs() < 1e-12);
+    assert!((merged.macros.time_stretch - 1.45).abs() < 1e-12);
+    assert!((merged.macros.dust_mix - 0.5).abs() < 1e-12);
+    assert!((merged.output_gain_db - (-4.0)).abs() < 1e-12);
+
+    let err_typo =
+        merge_sculpt_patch_json(&base, None, r#"{"nonlinear":{"warmth_drve":1.0}}"#).unwrap_err();
+    match err_typo {
+        SculptError::InvalidParameter(msg) => {
+            assert!(msg.contains("warmth_drive"), "expected hint, got: {msg}");
+        }
+        other => panic!("expected InvalidParameter, got {other:?}"),
+    }
+
+    let mask =
+        parse_patch_layer_mask(r#"{"layer_mask":{"tonal":true,"transients":false,"dust":true}}"#)
+            .unwrap()
+            .unwrap();
+    assert!(mask.tonal && !mask.transients && mask.dust);
+}
+
+#[test]
+fn regression_sub_mono_fold_and_missing_fundamental_before_sub_lock() {
+    let op = UnifiedAnatomyOperator::new();
+    let ext = DefaultMacroExtractor::new();
+    let fb = CosineEarFilterbank::new(48_000, 2048, 512, 48);
+    let grid = fb.grid().clone();
+
+    // Stereo 55 Hz bass with 90-degree L/R phase offset -> sub_lr_correlation ~ 0.0 before fold, ~ +1.0 after fold.
+    let make_sub = |ch: usize, phase_off: f64| PartialTrack {
+        id: ch as u64 + 1,
+        channel: ch,
+        onset_frame: 0,
+        onset_phase: phase_off,
+        points: (0..8)
+            .map(|frame| PartialPoint {
+                frame,
+                erb_smooth: erb_from_hz(55.0),
+                erb_drift: 0.0,
+                amp_smooth: 0.7,
+                amp_drift: 0.0,
+                inst_phase: phase_off + frame as f64 * 0.35,
+            })
+            .collect(),
+    };
+    let stereo_sub = SoundAnatomy {
+        sample_rate: 48_000,
+        num_channels: 2,
+        total_samples: 8 * 512,
+        grid: grid.clone(),
+        tonal: TonalLayer {
+            tracks: vec![make_sub(0, 0.0), make_sub(1, PI * 0.5)],
+        },
+        transients: TransientLayer { events: vec![] },
+        dust: DustLayer {
+            num_frames: 8,
+            orig_band_envelopes: vec![vec![vec![0.1; 8]; 48], vec![vec![0.3; 8]; 48]],
+            band_envelopes: vec![vec![vec![0.1; 8]; 48], vec![vec![0.3; 8]; 48]],
+            raw_residual: vec![vec![0.0; 8 * 512]; 2],
+        },
+        tonal_warmth: LayerWarmthState::default(),
+        transient_warmth: LayerWarmthState::default(),
+        dust_warmth: LayerWarmthState::default(),
+    };
+    let prof_before = ext.extract_summary(&stereo_sub);
+    assert!(
+        prof_before.sub_lr_correlation.abs() < 0.1,
+        "expected ~0.0 L/R sub correlation before fold, got {}",
+        prof_before.sub_lr_correlation
+    );
+
+    let fold_params = SculptParams {
+        psycho: PsychoParams {
+            sub_mono_fold: true,
+            sub_clean_cutoff_hz: 100.0,
+            ..PsychoParams::default()
+        },
+        ..SculptParams::default()
+    };
+    let folded = op.apply(&stereo_sub, &fold_params);
+    let prof_after = ext.extract_summary(&folded);
+    assert!(
+        prof_after.sub_lr_correlation > 0.99,
+        "sub_mono_fold must raise sub_lr_correlation to >0.99, got {}",
+        prof_after.sub_lr_correlation
+    );
+    assert!((folded.dust.band_envelopes[0][0][0] - 0.2).abs() < 1e-12);
+    assert!((folded.dust.band_envelopes[1][0][0] - 0.2).abs() < 1e-12);
+
+    // 35 Hz fundamental + sub_lock = 1.0 + missing_fundamental = 1.0:
+    // newly synthesized 2*f0 = 70 Hz (< 100 Hz) must NOT be suppressed as a sub beater.
+    let sub_35 = SoundAnatomy {
+        sample_rate: 48_000,
+        num_channels: 1,
+        total_samples: 8 * 512,
+        grid,
+        tonal: TonalLayer {
+            tracks: vec![PartialTrack {
+                id: 1,
+                channel: 0,
+                onset_frame: 0,
+                onset_phase: 0.0,
+                points: (0..8)
+                    .map(|frame| PartialPoint {
+                        frame,
+                        erb_smooth: erb_from_hz(35.0),
+                        erb_drift: 0.0,
+                        amp_smooth: 0.8,
+                        amp_drift: 0.0,
+                        inst_phase: frame as f64 * 0.2,
+                    })
+                    .collect(),
+            }],
+        },
+        transients: TransientLayer { events: vec![] },
+        dust: DustLayer {
+            num_frames: 8,
+            orig_band_envelopes: vec![vec![vec![0.0; 8]; 48]],
+            band_envelopes: vec![vec![vec![0.0; 8]; 48]],
+            raw_residual: vec![vec![0.0; 8 * 512]],
+        },
+        tonal_warmth: LayerWarmthState::default(),
+        transient_warmth: LayerWarmthState::default(),
+        dust_warmth: LayerWarmthState::default(),
+    };
+    let mf_params = SculptParams {
+        macros: MacroControls {
+            sub_lock: 1.0,
+            ..MacroControls::default()
+        },
+        psycho: PsychoParams {
+            sub_clean_cutoff_hz: 100.0,
+            sub_clean_strength: 1.0,
+            missing_fundamental: 1.0,
+            ..PsychoParams::default()
+        },
+        ..SculptParams::default()
+    };
+    let mf_out = op.apply(&sub_35, &mf_params);
+    let has_70hz = mf_out.tonal.tracks.iter().any(|t| {
+        t.points
+            .first()
+            .map(|p| (hz_from_erb(p.erb_smooth) - 70.0).abs() < 0.5 && p.amp_smooth > 0.3)
+            .unwrap_or(false)
+    });
+    assert!(
+        has_70hz,
+        "2*f0 (70 Hz) harmonic was suppressed by sub_clean_lock instead of preserved"
+    );
+}
+
+#[test]
+fn regression_preserve_transient_crest_and_duck_release_ms() {
+    let op = UnifiedAnatomyOperator::new();
+    let fb = CosineEarFilterbank::new(48_000, 2048, 512, 48);
+    let grid = fb.grid().clone();
+
+    let anat = SoundAnatomy {
+        sample_rate: 48_000,
+        num_channels: 1,
+        total_samples: 24 * 512,
+        grid,
+        tonal: TonalLayer {
+            tracks: vec![PartialTrack {
+                id: 1,
+                channel: 0,
+                onset_frame: 0,
+                onset_phase: 0.0,
+                points: (0..24)
+                    .map(|frame| PartialPoint {
+                        frame,
+                        erb_smooth: erb_from_hz(440.0),
+                        erb_drift: 0.0,
+                        amp_smooth: 0.5,
+                        amp_drift: 0.0,
+                        inst_phase: 0.0,
+                    })
+                    .collect(),
+            }],
+        },
+        transients: TransientLayer {
+            events: vec![TransientEvent {
+                id: 1,
+                channel: 0,
+                peak_sample: 512,
+                frame_index: 1,
+                duration_samples: 5,
+                band_energies: vec![0.4; 48],
+                local_waveform: vec![0.1, 0.2, 0.9, 0.2, 0.1],
+            }],
+        },
+        dust: DustLayer {
+            num_frames: 24,
+            orig_band_envelopes: vec![vec![vec![0.0; 24]; 48]],
+            band_envelopes: vec![vec![vec![0.0; 24]; 48]],
+            raw_residual: vec![vec![0.0; 24 * 512]],
+        },
+        tonal_warmth: LayerWarmthState::default(),
+        transient_warmth: LayerWarmthState::default(),
+        dust_warmth: LayerWarmthState::default(),
+    };
+
+    // 1. preserve_transient_crest skips bucket_squeeze on transients while still allowing warmth
+    let p_crest = SculptParams {
+        nonlinear: NonlinearParams {
+            squeeze_amount: 1.0,
+            squeeze_ratio: 16.0,
+            warmth_drive: 1.5,
+            transient_nonlinear: 1.0,
+            preserve_transient_crest: true,
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    };
+    let out_crest = op.apply(&anat, &p_crest);
+    assert_eq!(
+        out_crest.transients.events[0].local_waveform,
+        anat.transients.events[0].local_waveform
+    );
+    assert_eq!(out_crest.transient_warmth.drive, 1.5);
+
+    // 2. Configurable duck_release_ms (20 ms recovers much faster than 500 ms at frame 8)
+    let p_fast = SculptParams {
+        nonlinear: NonlinearParams {
+            transient_duck_tonal: 1.0,
+            duck_release_ms: 20.0,
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    };
+    let p_slow = SculptParams {
+        nonlinear: NonlinearParams {
+            transient_duck_tonal: 1.0,
+            duck_release_ms: 500.0,
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    };
+    let out_fast = op.apply(&anat, &p_fast);
+    let out_slow = op.apply(&anat, &p_slow);
+    assert!(
+        out_fast.tonal.tracks[0].points[8].amp_smooth
+            > out_slow.tonal.tracks[0].points[8].amp_smooth + 0.1,
+        "20ms duck release should recover faster than 500ms at frame 8"
+    );
+}
+
+#[test]
+fn regression_4096_fft_decomposition_and_significant_partial_count() {
+    let buf = trim_audio_seconds(
+        &load_audio("demo:corner4_subbass").expect("load corner4"),
+        Some(1.0),
+    );
+    let dec = DefaultMorphologyDecomposer::with_fft_size(4096);
+    let anat = dec.decompose(&buf).expect("4096-pt decomposition");
+    assert_eq!(anat.grid.fft_size, 4096);
+    assert_eq!(anat.grid.hop_size, 512);
+    assert_eq!(anat.grid.num_bands, 48);
+
+    let prof = DefaultMacroExtractor::new().extract_summary(&anat);
+    assert!(prof.significant_partial_count > 0);
+    assert!(prof.significant_partial_count <= anat.tonal.tracks.len());
+    assert!(prof.sub_lr_correlation > 0.9);
+
+    let syn = PhaseCoherentSynthesizer::new();
+    let res = syn.synthesize_params(&anat, &SculptParams::default());
+    assert!(null_db(&buf, &res.audio) < -35.0);
+
+    assert!(matches!(
+        DefaultMorphologyDecomposer::new().decompose_with_fft_size(&buf, 1024),
+        Err(SculptError::InvalidParameter(_))
+    ));
+}
+
+#[test]
+fn regression_zero_limiting_factory_presets_on_demo_corners() {
+    let dec = DefaultMorphologyDecomposer::new();
+    let op = UnifiedAnatomyOperator::new();
+    let syn = PhaseCoherentSynthesizer::new();
+    let presets = builtin_presets();
+
+    let anatomies: Vec<(&str, SoundAnatomy)> = [
+        "demo:corner1_percussive",
+        "demo:corner2_polyphonic",
+        "demo:corner3_microtexture",
+        "demo:corner4_subbass",
+    ]
+    .into_iter()
+    .map(|uri| {
+        let buf = load_audio(uri).unwrap();
+        (uri, dec.decompose(&buf).unwrap())
+    })
+    .collect();
+
+    let mut limiting_hits = Vec::new();
+    for spec in &presets {
+        if spec.params.extreme_physics {
+            continue;
+        }
+        for (uri, anat) in &anatomies {
+            let sculpted = op.apply(anat, &spec.params);
+            let res = syn.synthesize_params(&sculpted, &spec.params);
+            if res.limited_samples > 0 {
+                limiting_hits.push(format!(
+                    "{} on {}: {} samples (pre_peak={:.4})",
+                    spec.slug, uri, res.limited_samples, res.pre_ceiling_peak
+                ));
+            }
+        }
+    }
+    assert!(
+        limiting_hits.is_empty(),
+        "factory presets triggered limiting:\n{}",
+        limiting_hits.join("\n")
+    );
 }

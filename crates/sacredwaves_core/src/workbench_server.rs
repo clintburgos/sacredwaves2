@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,19 +10,22 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use num_complex::Complex;
+use rustfft::FftPlanner;
+
 use crate::audio_io;
 use crate::chimera::DefaultChimeraComposer;
 use crate::demo_fixtures::{demo_corners, is_demo_uri, resolve_demo_slug};
 use crate::dust_bed::DefaultMorphologyDecomposer;
 use crate::macro_lenses::DefaultMacroExtractor;
 use crate::presets::{
-    builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, json_escape, json_unescape,
-    parameter_ranges, UnifiedAnatomyOperator,
+    builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, find_chimera_recipe,
+    find_preset, json_escape, json_unescape, parameter_ranges, UnifiedAnatomyOperator,
 };
 use crate::resynth::PhaseCoherentSynthesizer;
 use crate::types::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams, DustLayer,
-    ExportBitDepth, ExtractedMacroProfile, LayerMask, MacroControls, MacroExtractor,
+    EarGrid, ExportBitDepth, ExtractedMacroProfile, LayerMask, MacroControls, MacroExtractor,
     MorphologyDecomposer, NonlinearParams, PsychoParams, SculptError, SculptParams, SoundAnatomy,
     SynthesizeResult, TonalLayer, TransientLayer,
 };
@@ -37,12 +40,13 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
 const MAX_UNDO_DEPTH: usize = 3;
 const DBFS_FLOOR: f64 = -300.0;
-const EXPOSE_HEADERS: &str = "X-Render-Ms, X-Output-Duration-Sec, X-Output-Peak-Dbfs, X-Output-Rms-Dbfs, X-Ceiling-Samples, X-Sculpted-Histogram, X-Sculpted-Ratios, X-Waveform-Envelope";
+const EXPOSE_HEADERS: &str = "X-Render-Ms, X-Output-Duration-Sec, X-Output-Peak-Dbfs, X-Output-Rms-Dbfs, X-Pre-Ceiling-Peak-Dbfs, X-Output-Crest-Db, X-Output-Channel-Peaks, X-Output-Channel-Rms, X-Ceiling-Samples, X-Limited-Samples, X-Over-0dbfs-Samples, X-Sculpted-Histogram, X-Sculpted-Ratios, X-Sculpted-Profile, X-Waveform-Envelope";
 
 #[derive(Clone)]
 struct CachedSlot {
     id: String,
     path: String,
+    cli_path: Option<String>,
     dry_audio: AudioBuffer,
     was_trimmed: bool,
     original_duration_sec: f64,
@@ -51,23 +55,31 @@ struct CachedSlot {
     channels: usize,
     rms_dbfs: f64,
     peak_dbfs: f64,
+    identity_null_db: f64,
+    tonal_plus_transient_capture_db: f64,
+    partial_point_count: usize,
+    dust_rms: f64,
     lineage: Option<String>,
+    bounce_count: usize,
     anatomy: SoundAnatomy,
     profile: ExtractedMacroProfile,
 }
 
 struct SlotCacheMeta<'a> {
     path_label: &'a str,
+    cli_path: Option<String>,
+    fft_size: usize,
     was_trimmed: bool,
     original_duration_sec: f64,
     lineage: Option<String>,
+    bounce_count: usize,
     clear_undo: bool,
 }
 
 struct WorkbenchState {
     slots: Mutex<HashMap<String, CachedSlot>>,
     undo_stacks: Mutex<HashMap<String, Vec<CachedSlot>>>,
-    preview_gen: AtomicU64,
+    preview_gens: Mutex<HashMap<String, Arc<AtomicU64>>>,
     exports_dir: PathBuf,
 }
 
@@ -76,13 +88,43 @@ impl WorkbenchState {
         Self {
             slots: Mutex::new(HashMap::new()),
             undo_stacks: Mutex::new(HashMap::new()),
-            preview_gen: AtomicU64::new(0),
+            preview_gens: Mutex::new(HashMap::new()),
             exports_dir,
         }
     }
+
+    fn next_preview_gen(&self, host_id: &str) -> Result<(Arc<AtomicU64>, u64), SculptError> {
+        let counter = {
+            let mut guard = self
+                .preview_gens
+                .lock()
+                .map_err(|_| SculptError::Io("Preview gen lock poisoned".to_string()))?;
+            Arc::clone(
+                guard
+                    .entry(host_id.to_string())
+                    .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+            )
+        };
+        let gen = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok((counter, gen))
+    }
 }
 
+/// Starts the local HTTP workbench server on `127.0.0.1:<port>` with exports written to `exports_dir`.
 pub fn serve_workbench(port: u16, exports_dir: &Path) -> Result<(), SculptError> {
+    serve_workbench_with_hook(port, exports_dir, false, |_| {})
+}
+
+/// Starts the local HTTP workbench server, binds first, invokes `on_ready(actual_port)` once listening, and optionally suppresses startup logs when `quiet` is `true`.
+pub fn serve_workbench_with_hook<F>(
+    port: u16,
+    exports_dir: &Path,
+    quiet: bool,
+    on_ready: F,
+) -> Result<(), SculptError>
+where
+    F: FnOnce(u16),
+{
     fs::create_dir_all(exports_dir).map_err(|e| {
         SculptError::Io(format!(
             "Failed to create exports dir {}: {e}",
@@ -90,14 +132,31 @@ pub fn serve_workbench(port: u16, exports_dir: &Path) -> Result<(), SculptError>
         ))
     })?;
 
-    let addr = format!("127.0.0.1:{port}");
-    let listener = TcpListener::bind(&addr)
-        .map_err(|e| SculptError::Io(format!("Failed to bind {addr}: {e}")))?;
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+        if e.kind() == ErrorKind::AddrInUse {
+            SculptError::Io(format!(
+                "Port {port} is already in use on 127.0.0.1 (try `--port 7880 --open` or `--port 0` for an automatic free port): {e}"
+            ))
+        } else {
+            SculptError::Io(format!("Failed to bind 127.0.0.1:{port}: {e}"))
+        }
+    })?;
+
+    let actual_port = listener
+        .local_addr()
+        .map_err(|e| SculptError::Io(format!("Failed to inspect bound socket address: {e}")))?
+        .port();
 
     let state = Arc::new(WorkbenchState::new(exports_dir.to_path_buf()));
 
-    eprintln!("sacredwaves2 workbench listening on http://{addr}");
-    eprintln!("exports directory: {}", exports_dir.display());
+    if !quiet {
+        println!(
+            "SacredWaves Workbench listening on http://127.0.0.1:{actual_port} (exports: {}) — press Ctrl+C to stop",
+            exports_dir.display()
+        );
+    }
+
+    on_ready(actual_port);
 
     for stream_res in listener.incoming() {
         match stream_res {
@@ -290,9 +349,9 @@ fn route_request(
         return send_response(stream, 204, "No Content", "text/plain", &[], &[], true);
     }
 
-    if req.method == "GET" {
-        if let Some(filename) = req.path.strip_prefix("/api/exports/") {
-            return handle_get_export_file(stream, state, filename);
+    if req.method == "GET" || req.method == "HEAD" {
+        if let Some(relpath) = req.path.strip_prefix("/api/exports/") {
+            return handle_get_export_file(stream, state, relpath, req.method == "GET");
         }
     }
 
@@ -333,6 +392,7 @@ fn route_request(
             &[("Cache-Control", "public, max-age=86400")],
             false,
         ),
+        ("HEAD", "/api/original") => handle_get_original(stream, state, &req.query, false),
         ("GET", "/") | ("GET", "/index.html") => send_response(
             stream,
             200,
@@ -369,16 +429,18 @@ fn route_request(
             &[("Cache-Control", "public, max-age=86400")],
             true,
         ),
+        ("GET", "/api/health") => handle_get_health(stream, state),
         ("GET", "/api/presets") => handle_get_presets(stream),
         ("GET", "/api/fixtures") => handle_get_fixtures(stream, state),
         ("GET", "/api/slots") => handle_get_slots(stream, state),
-        ("GET", "/api/original") => handle_get_original(stream, state, &req.query),
+        ("DELETE", "/api/slots") => handle_delete_slots(stream, state, &req.query),
+        ("GET", "/api/original") => handle_get_original(stream, state, &req.query, true),
         ("POST", "/api/analyze") => handle_post_analyze(stream, state, &req.body),
         ("POST", "/api/upload") => handle_post_upload(stream, state, &req.query, &req.body),
         ("POST", "/api/swap") => handle_post_swap(stream, state, &req.body),
         ("POST", "/api/bounce") => handle_post_bounce(stream, state, &req.body),
         ("POST", "/api/undo-bounce") => handle_post_undo_bounce(stream, state, &req.body),
-        ("POST", "/api/preview") => handle_post_preview(stream, state, &req.body),
+        ("POST", "/api/preview") => handle_post_preview(stream, state, &req.query, &req.body),
         ("POST", "/api/export") => handle_post_export(stream, state, &req.body),
         ("POST", "/api/export-stems") => handle_post_export_stems(stream, state, &req.body),
         _ => send_json_error(
@@ -398,12 +460,25 @@ fn is_valid_slot_id(slot: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn handle_get_health(stream: &mut TcpStream, state: &WorkbenchState) -> Result<(), SculptError> {
+    let slots_loaded = state
+        .slots
+        .lock()
+        .map_err(|_| SculptError::Io("State lock poisoned".to_string()))?
+        .len();
+    let payload = format!(
+        "{{\"status\":\"ok\",\"version\":{},\"slots_loaded\":{slots_loaded}}}",
+        json_str(env!("CARGO_PKG_VERSION"))
+    );
+    send_json_ok(stream, &payload)
+}
+
 fn handle_get_presets(stream: &mut TcpStream) -> Result<(), SculptError> {
     let presets = builtin_presets();
     let recipes = builtin_chimera_recipes();
     let defaults = SculptParams::default();
 
-    let mut out = String::from("{\"presets\":[");
+    let mut out = String::from("{\"schema_version\":1,\"presets\":[");
     for (idx, p) in presets.iter().enumerate() {
         if idx > 0 {
             out.push(',');
@@ -425,6 +500,14 @@ fn handle_get_presets(stream: &mut TcpStream) -> Result<(), SculptError> {
         out.push_str(&format!("\"slug\":{},", json_str(r.slug)));
         out.push_str(&format!("\"name\":{},", json_str(r.name)));
         out.push_str(&format!("\"description\":{},", json_str(r.description)));
+        out.push_str(&format!(
+            "\"recommended_host_demo\":{},",
+            json_str(r.recommended_host_demo)
+        ));
+        out.push_str(&format!(
+            "\"recommended_donor_demo\":{},",
+            json_str(r.recommended_donor_demo)
+        ));
         out.push_str("\"chimera\":");
         out.push_str(&serialize_chimera_params(&r.chimera));
         out.push_str(",\"params\":");
@@ -570,12 +653,13 @@ fn handle_get_fixtures(stream: &mut TcpStream, state: &WorkbenchState) -> Result
         out.push_str(&format!("\"label\":{},", json_str(&label)));
         out.push_str(&format!("\"group\":{},", json_str(&group)));
         out.push_str(&format!("\"path\":{},", json_str(&token_path)));
-        if !rel_norm.contains('/') {
-            let dl_url = format!("/api/exports/{}", percent_encode_component(&rel_norm));
-            out.push_str(&format!("\"download_url\":{},", json_str(&dl_url)));
-        } else {
-            out.push_str("\"download_url\":null,");
-        }
+        let encoded_rel = rel_norm
+            .split('/')
+            .map(percent_encode_component)
+            .collect::<Vec<_>>()
+            .join("/");
+        let dl_url = format!("/api/exports/{encoded_rel}");
+        out.push_str(&format!("\"download_url\":{},", json_str(&dl_url)));
         out.push_str(&format!("\"mtime_sec\":{},", item.mtime_sec));
         out.push_str(&format!("\"bytes\":{}", item.bytes));
         out.push('}');
@@ -669,10 +753,55 @@ fn handle_get_slots(stream: &mut TcpStream, state: &WorkbenchState) -> Result<()
     send_json_ok(stream, &out)
 }
 
+fn handle_delete_slots(
+    stream: &mut TcpStream,
+    state: &WorkbenchState,
+    query: &HashMap<String, String>,
+) -> Result<(), SculptError> {
+    let mut guard = state
+        .slots
+        .lock()
+        .map_err(|_| SculptError::Io("State lock poisoned".to_string()))?;
+    let mut undo_guard = state
+        .undo_stacks
+        .lock()
+        .map_err(|_| SculptError::Io("Undo lock poisoned".to_string()))?;
+    let mut gen_guard = state
+        .preview_gens
+        .lock()
+        .map_err(|_| SculptError::Io("Preview gen lock poisoned".to_string()))?;
+
+    let deleted = if let Some(slot) = query.get("slot") {
+        if !is_valid_slot_id(slot) {
+            return send_json_error(
+                stream,
+                400,
+                "Bad Request",
+                "Query param 'slot' must match [A-Za-z0-9_-]{1,64}",
+            );
+        }
+        let existed = guard.remove(slot).is_some();
+        undo_guard.remove(slot);
+        gen_guard.remove(slot);
+        usize::from(existed)
+    } else {
+        let count = guard.len();
+        guard.clear();
+        undo_guard.clear();
+        gen_guard.clear();
+        count
+    };
+
+    let remaining = guard.len();
+    let payload = format!("{{\"deleted\":{deleted},\"remaining\":{remaining}}}");
+    send_json_ok(stream, &payload)
+}
+
 fn handle_get_original(
     stream: &mut TcpStream,
     state: &WorkbenchState,
     query: &HashMap<String, String>,
+    send_body: bool,
 ) -> Result<(), SculptError> {
     let slot = query.get("slot").map(String::as_str).unwrap_or("host");
     if !is_valid_slot_id(slot) {
@@ -701,7 +830,19 @@ fn handle_get_original(
         );
     };
 
-    let wav_bytes = audio_io::encode_wav_bytes(&audio, ExportBitDepth::Pcm16)
+    let default_depth = if audio.peak() > 1.0 {
+        ExportBitDepth::Float32
+    } else {
+        ExportBitDepth::Pcm16
+    };
+    let depth = match query.get("bit_depth").map(String::as_str) {
+        Some("32") | Some("32f") | Some("float32") => ExportBitDepth::Float32,
+        Some("24") | Some("pcm24") => ExportBitDepth::Pcm24,
+        Some("16") | Some("pcm16") => ExportBitDepth::Pcm16,
+        _ => default_depth,
+    };
+
+    let wav_bytes = audio_io::encode_wav_bytes(&audio, depth)
         .map_err(|e| SculptError::Io(format!("Failed encoding original WAV for '{slot}': {e}")))?;
 
     send_response(
@@ -711,29 +852,32 @@ fn handle_get_original(
         "audio/wav",
         &wav_bytes,
         &[("Cache-Control", "no-store")],
-        true,
+        send_body,
     )
 }
 
 fn handle_get_export_file(
     stream: &mut TcpStream,
     state: &WorkbenchState,
-    raw_filename: &str,
+    raw_relpath: &str,
+    send_body: bool,
 ) -> Result<(), SculptError> {
-    if raw_filename.is_empty()
-        || raw_filename.contains('/')
-        || raw_filename.contains('\\')
-        || raw_filename.contains("..")
+    if raw_relpath.is_empty()
+        || raw_relpath.starts_with('/')
+        || raw_relpath.contains('\\')
+        || raw_relpath
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
         return send_json_error(
             stream,
             400,
             "Bad Request",
-            "Export filename must be a single path component",
+            "Export path must be a safe relative path inside exports directory",
         );
     }
 
-    let lower = raw_filename.to_ascii_lowercase();
+    let lower = raw_relpath.to_ascii_lowercase();
     let content_type = if lower.ends_with(".wav") {
         "audio/wav"
     } else if lower.ends_with(".json") {
@@ -750,13 +894,13 @@ fn handle_get_export_file(
     let Ok(canon_dir) = fs::canonicalize(&state.exports_dir) else {
         return send_json_error(stream, 404, "Not Found", "Exports directory unavailable");
     };
-    let candidate = state.exports_dir.join(raw_filename);
+    let candidate = state.exports_dir.join(raw_relpath);
     let Ok(canon_file) = fs::canonicalize(&candidate) else {
         return send_json_error(
             stream,
             404,
             "Not Found",
-            &format!("Export file '{raw_filename}' not found"),
+            &format!("Export file '{raw_relpath}' not found"),
         );
     };
     if !canon_file.starts_with(&canon_dir) || !canon_file.is_file() {
@@ -768,21 +912,50 @@ fn handle_get_export_file(
         );
     }
 
-    let bytes = fs::read(&canon_file).map_err(|e| SculptError::Io(e.to_string()))?;
-    let safe_disp = raw_filename.replace('"', "_");
+    let file_len = fs::metadata(&canon_file)
+        .map(|m| m.len() as usize)
+        .unwrap_or(0);
+    let basename = Path::new(raw_relpath)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export.wav");
+    let safe_disp = basename.replace('"', "_");
     let disp_header = format!("attachment; filename=\"{safe_disp}\"");
-    send_response(
-        stream,
-        200,
-        "OK",
-        content_type,
-        &bytes,
-        &[
-            ("Content-Disposition", &disp_header),
-            ("Cache-Control", "no-store"),
-        ],
-        true,
-    )
+
+    if send_body {
+        let bytes = fs::read(&canon_file).map_err(|e| SculptError::Io(e.to_string()))?;
+        send_response_len(
+            stream,
+            HttpHead {
+                code: 200,
+                reason: "OK",
+                content_type,
+                content_len: bytes.len(),
+            },
+            &bytes,
+            &[
+                ("Content-Disposition", &disp_header),
+                ("Cache-Control", "no-store"),
+            ],
+            true,
+        )
+    } else {
+        send_response_len(
+            stream,
+            HttpHead {
+                code: 200,
+                reason: "OK",
+                content_type,
+                content_len: file_len,
+            },
+            &[],
+            &[
+                ("Content-Disposition", &disp_header),
+                ("Cache-Control", "no-store"),
+            ],
+            false,
+        )
+    }
 }
 
 fn resolve_fixture_or_file_path(
@@ -874,14 +1047,45 @@ fn handle_post_analyze(
             "Field 'slot' must match [A-Za-z0-9_-]{1,64}",
         );
     }
-    let max_seconds = json
-        .get("max_seconds")
-        .and_then(JsonValue::as_f64)
-        .unwrap_or(15.0);
+    let max_seconds = match json.get("max_seconds") {
+        None | Some(JsonValue::Null) => 15.0,
+        Some(JsonValue::Number(n)) if n.is_finite() && *n >= 0.0 => *n,
+        Some(_) => {
+            return send_json_error(
+                stream,
+                400,
+                "Bad Request",
+                "Field 'max_seconds' must be a non-negative finite number",
+            )
+        }
+    };
+    let fft_size = match json.get("fft_size") {
+        None | Some(JsonValue::Null) => 2048usize,
+        Some(JsonValue::Number(n))
+            if n.is_finite()
+                && (*n - n.round()).abs() < 1e-9
+                && matches!(n.round() as usize, 2048 | 4096) =>
+        {
+            n.round() as usize
+        }
+        Some(_) => {
+            return send_json_error(
+                stream,
+                400,
+                "Bad Request",
+                "Field 'fft_size' must be 2048 or 4096",
+            )
+        }
+    };
 
     let (resolved_path, display_label) = match resolve_fixture_or_file_path(state, path) {
         Ok(res) => res,
         Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
+    };
+    let cli_path = if is_demo_uri(path) {
+        Some(display_label.clone())
+    } else {
+        Some(resolved_path.to_string_lossy().to_string())
     };
 
     let mut audio = match audio_io::load_audio(&resolved_path) {
@@ -900,9 +1104,12 @@ fn handle_post_analyze(
 
     let meta = SlotCacheMeta {
         path_label: &display_label,
+        cli_path,
+        fft_size,
         was_trimmed,
         original_duration_sec,
         lineage: None,
+        bounce_count: 0,
         clear_undo: true,
     };
     match analyze_and_cache(state, slot, audio, meta) {
@@ -931,6 +1138,35 @@ fn handle_post_upload(
         );
     }
 
+    let max_seconds = match query.get("max_seconds") {
+        None => 15.0,
+        Some(raw) => match raw.trim().parse::<f64>() {
+            Ok(v) if v.is_finite() && v >= 0.0 => v,
+            _ => {
+                return send_json_error(
+                    stream,
+                    400,
+                    "Bad Request",
+                    "Query param 'max_seconds' must be a non-negative finite number",
+                )
+            }
+        },
+    };
+    let fft_size = match query.get("fft_size") {
+        None => 2048usize,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n @ (2048 | 4096)) => n,
+            _ => {
+                return send_json_error(
+                    stream,
+                    400,
+                    "Bad Request",
+                    "Query param 'fft_size' must be 2048 or 4096",
+                )
+            }
+        },
+    };
+
     let name = query
         .get("name")
         .map(|s| s.as_str())
@@ -941,10 +1177,6 @@ fn handle_post_upload(
         .and_then(|n| n.to_str())
         .unwrap_or("upload.wav")
         .to_string();
-    let max_seconds = query
-        .get("max_seconds")
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(15.0);
 
     let hint_ext = Path::new(&clean_name)
         .extension()
@@ -967,9 +1199,12 @@ fn handle_post_upload(
 
     let meta = SlotCacheMeta {
         path_label: &clean_name,
+        cli_path: None,
+        fft_size,
         was_trimmed,
         original_duration_sec,
         lineage: None,
+        bounce_count: 0,
         clear_undo: true,
     };
     match analyze_and_cache(state, slot, audio, meta) {
@@ -1027,15 +1262,111 @@ fn amp_to_dbfs(amp: f64) -> f64 {
     }
 }
 
+fn compute_null_db(orig: &AudioBuffer, recon: &AudioBuffer) -> f64 {
+    let mut sig_sq = 0.0_f64;
+    let mut err_sq = 0.0_f64;
+    for (ch_o, ch_r) in orig.channels.iter().zip(recon.channels.iter()) {
+        let len = ch_o.len().min(ch_r.len());
+        for i in 0..len {
+            let a = if ch_o[i].is_finite() { ch_o[i] } else { 0.0 };
+            let b = if ch_r[i].is_finite() { ch_r[i] } else { 0.0 };
+            sig_sq += a * a;
+            let d = a - b;
+            err_sq += d * d;
+        }
+        for &s in &ch_o[len..] {
+            if s.is_finite() {
+                sig_sq += s * s;
+                err_sq += s * s;
+            }
+        }
+    }
+    if err_sq <= 0.0 {
+        DBFS_FLOOR
+    } else {
+        (10.0 * (err_sq / sig_sq.max(1e-30)).log10()).max(DBFS_FLOOR)
+    }
+}
+
+fn compute_channel_dbfs(audio: &AudioBuffer) -> (Vec<f64>, Vec<f64>) {
+    let mut peaks = Vec::with_capacity(audio.channels.len());
+    let mut rms_vals = Vec::with_capacity(audio.channels.len());
+    for ch in &audio.channels {
+        let mut sum_sq = 0.0_f64;
+        let mut count = 0usize;
+        let mut peak = 0.0_f64;
+        for &s in ch {
+            if s.is_finite() {
+                let a = s.abs();
+                if a > peak {
+                    peak = a;
+                }
+                sum_sq += s * s;
+                count += 1;
+            }
+        }
+        let rms = if count > 0 {
+            (sum_sq / count as f64).sqrt()
+        } else {
+            0.0
+        };
+        peaks.push(amp_to_dbfs(peak));
+        rms_vals.push(amp_to_dbfs(rms));
+    }
+    (peaks, rms_vals)
+}
+
+fn compute_slice_rms(channels: &[Vec<f64>]) -> f64 {
+    let mut sum_sq = 0.0_f64;
+    let mut count = 0usize;
+    for ch in channels {
+        for &s in ch {
+            if s.is_finite() {
+                sum_sq += s * s;
+                count += 1;
+            }
+        }
+    }
+    if count > 0 {
+        (sum_sq / count as f64).sqrt()
+    } else {
+        0.0
+    }
+}
+
 fn analyze_and_cache(
     state: &WorkbenchState,
     slot: &str,
     audio: AudioBuffer,
     meta: SlotCacheMeta<'_>,
 ) -> Result<String, SculptError> {
-    let anatomy = DefaultMorphologyDecomposer::new().decompose(&audio)?;
+    let anatomy = DefaultMorphologyDecomposer::with_fft_size(meta.fft_size).decompose(&audio)?;
     let profile = DefaultMacroExtractor::new().extract_summary(&anatomy);
     let (rms_dbfs, peak_dbfs) = compute_audio_dbfs(&audio);
+
+    let syn = PhaseCoherentSynthesizer::new();
+    let recon_full = syn
+        .synthesize_with_stats(&anatomy, 1.0, 0.0, true, LayerMask::default(), None)
+        .expect("uncancelled synthesis");
+    let identity_null_db = compute_null_db(&audio, &recon_full.audio);
+    let recon_tt = syn
+        .synthesize_with_stats(
+            &anatomy,
+            1.0,
+            0.0,
+            true,
+            LayerMask {
+                tonal: true,
+                transients: true,
+                dust: false,
+            },
+            None,
+        )
+        .expect("uncancelled synthesis");
+    let tonal_plus_transient_capture_db = compute_null_db(&audio, &recon_tt.audio);
+
+    let partial_point_count = anatomy.tonal.tracks.iter().map(|t| t.points.len()).sum();
+    let dust_rms = compute_slice_rms(&anatomy.dust.raw_residual);
 
     let duration_sec = if anatomy.sample_rate > 0 {
         anatomy.total_samples as f64 / anatomy.sample_rate as f64
@@ -1046,6 +1377,7 @@ fn analyze_and_cache(
     let cached = CachedSlot {
         id: slot.to_string(),
         path: meta.path_label.to_string(),
+        cli_path: meta.cli_path,
         dry_audio: audio,
         was_trimmed: meta.was_trimmed,
         original_duration_sec: meta.original_duration_sec,
@@ -1054,7 +1386,12 @@ fn analyze_and_cache(
         channels: anatomy.num_channels,
         rms_dbfs,
         peak_dbfs,
+        identity_null_db,
+        tonal_plus_transient_capture_db,
+        partial_point_count,
+        dust_rms,
         lineage: meta.lineage,
+        bounce_count: meta.bounce_count,
         anatomy,
         profile,
     };
@@ -1220,7 +1557,8 @@ fn handle_post_bounce(
         );
     }
 
-    let rendered = match render_from_request(state, &json, LayerMask::default(), None) {
+    let mask = parse_layer_mask(&json);
+    let rendered = match render_from_request(state, &json, mask, None) {
         Ok(res) => res,
         Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
     };
@@ -1238,17 +1576,42 @@ fn handle_post_bounce(
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| format!("Bounce ({mode_tag})"));
 
+    let (prev_lineage, prev_bounce_count) = {
+        let guard = state
+            .slots
+            .lock()
+            .map_err(|_| SculptError::Io("State lock poisoned".to_string()))?;
+        guard
+            .get(target_slot)
+            .map(|s| (s.lineage.clone(), s.bounce_count))
+            .unwrap_or((None, 0))
+    };
+    let next_bounce_count = prev_bounce_count + 1;
+    let final_lineage = match prev_lineage {
+        Some(prev) if prev_bounce_count > 0 => {
+            format!("{prev} -> {bounce_label} (#{next_bounce_count})")
+        }
+        _ => bounce_label.clone(),
+    };
+
     let duration_sec = rendered.synth.audio.duration_sec();
     let display_name = format!("{}.wav", sanitize_slug_component(&bounce_label));
+    let fft_size = match rendered.sculpted.grid.fft_size {
+        4096 => 4096,
+        _ => 2048,
+    };
     let meta = SlotCacheMeta {
         path_label: if display_name == ".wav" {
             "bounced.wav"
         } else {
             &display_name
         },
+        cli_path: None,
+        fft_size,
         was_trimmed: false,
         original_duration_sec: duration_sec,
-        lineage: Some(bounce_label),
+        lineage: Some(final_lineage),
+        bounce_count: next_bounce_count,
         clear_undo: false,
     };
 
@@ -1323,7 +1686,9 @@ fn parse_bit_depth_value(val: Option<&JsonValue>, default: ExportBitDepth) -> Ex
         Some(JsonValue::Number(n)) if (*n - 32.0).abs() < 0.5 => ExportBitDepth::Float32,
         Some(JsonValue::Number(n)) if (*n - 24.0).abs() < 0.5 => ExportBitDepth::Pcm24,
         Some(JsonValue::Number(n)) if (*n - 16.0).abs() < 0.5 => ExportBitDepth::Pcm16,
-        Some(JsonValue::String(s)) if s.eq_ignore_ascii_case("float32") || s == "32" => {
+        Some(JsonValue::String(s))
+            if s.eq_ignore_ascii_case("float32") || s.eq_ignore_ascii_case("32f") || s == "32" =>
+        {
             ExportBitDepth::Float32
         }
         Some(JsonValue::String(s)) if s.eq_ignore_ascii_case("pcm24") || s == "24" => {
@@ -1338,6 +1703,30 @@ fn parse_bit_depth_value(val: Option<&JsonValue>, default: ExportBitDepth) -> Ex
 
 fn parse_layer_mask(json: &JsonValue) -> LayerMask {
     let flag = |key: &str| json.get(key).and_then(JsonValue::as_bool).unwrap_or(false);
+    let has_solo_mute = flag("solo_tonal")
+        || flag("solo_transients")
+        || flag("solo_dust")
+        || flag("mute_tonal")
+        || flag("mute_transients")
+        || flag("mute_dust");
+    if !has_solo_mute {
+        if let Some(lm) = json
+            .get("layer_mask")
+            .filter(|v| !matches!(v, JsonValue::Null))
+        {
+            let mut mask = LayerMask::default();
+            if let Some(b) = lm.get("tonal").and_then(JsonValue::as_bool) {
+                mask.tonal = b;
+            }
+            if let Some(b) = lm.get("transients").and_then(JsonValue::as_bool) {
+                mask.transients = b;
+            }
+            if let Some(b) = lm.get("dust").and_then(JsonValue::as_bool) {
+                mask.dust = b;
+            }
+            return mask;
+        }
+    }
     LayerMask::from_solo_mute(
         flag("solo_tonal"),
         flag("solo_transients"),
@@ -1351,6 +1740,7 @@ fn parse_layer_mask(json: &JsonValue) -> LayerMask {
 fn handle_post_preview(
     stream: &mut TcpStream,
     state: &WorkbenchState,
+    query: &HashMap<String, String>,
     body: &[u8],
 ) -> Result<(), SculptError> {
     let started = Instant::now();
@@ -1365,33 +1755,77 @@ fn handle_post_preview(
         }
     };
 
+    let host_id = json
+        .get("host_id")
+        .or_else(|| json.get("slot"))
+        .and_then(JsonValue::as_str)
+        .unwrap_or("host");
+    if !is_valid_slot_id(host_id) {
+        return send_json_error(
+            stream,
+            400,
+            "Bad Request",
+            "Slot IDs must match [A-Za-z0-9_-]{1,64}",
+        );
+    }
+
     let depth = parse_bit_depth_value(json.get("bit_depth"), ExportBitDepth::Pcm16);
     let mask = parse_layer_mask(&json);
-    let my_gen = state.preview_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let (gen_counter, my_gen) = state.next_preview_gen(host_id)?;
 
-    let rendered = match render_from_request(state, &json, mask, Some((&state.preview_gen, my_gen)))
-    {
-        Ok(res) => res,
-        Err((499, _, msg)) => return send_json_error(stream, 499, "Request Cancelled", &msg),
-        Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
-    };
+    let rendered =
+        match render_from_request(state, &json, mask, Some((gen_counter.as_ref(), my_gen))) {
+            Ok(res) => res,
+            Err((499, _, msg)) => return send_json_error(stream, 499, "Request Cancelled", &msg),
+            Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
+        };
 
-    let wav_bytes = match audio_io::encode_wav_bytes(&rendered.synth.audio, depth) {
-        Ok(b) => b,
-        Err(e) => {
-            return send_json_error(
-                stream,
-                500,
-                "Internal Server Error",
-                &format!("WAV encode failed: {e}"),
-            )
+    let telemetry_only = query.get("telemetry").map(String::as_str) == Some("json");
+    let wav_bytes = if telemetry_only {
+        Vec::new()
+    } else {
+        match audio_io::encode_wav_bytes(&rendered.synth.audio, depth) {
+            Ok(b) => b,
+            Err(e) => {
+                return send_json_error(
+                    stream,
+                    500,
+                    "Internal Server Error",
+                    &format!("WAV encode failed: {e}"),
+                )
+            }
         }
     };
 
-    let (hist_header, ratios_header) =
-        compute_sculpted_telemetry(&rendered.sculpted, mask, &rendered.synth.layer_energies);
+    let (hist_vals, ratios_vals, profile_vals) = compute_sculpted_telemetry(
+        &rendered.host_dry,
+        &rendered.synth.audio,
+        &rendered.sculpted,
+        &rendered.params,
+        mask,
+        &rendered.synth.layer_energies,
+    );
+    let hist_header = hist_vals
+        .iter()
+        .map(|v| format!("{:.6}", if v.is_finite() { v.max(0.0) } else { 0.0 }))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ratios_header = format!(
+        "{:.6},{:.6},{:.6},{:.6}",
+        ratios_vals[0], ratios_vals[1], ratios_vals[2], ratios_vals[3]
+    );
+    let profile_header = format!(
+        "{:.4},{:.4},{:.4},{:.4},{:.4}",
+        profile_vals[0], profile_vals[1], profile_vals[2], profile_vals[3], profile_vals[4]
+    );
+
     let wf_header = compute_waveform_envelope(&rendered.host_dry, &rendered.synth.audio);
     let (out_rms_dbfs, out_peak_dbfs) = compute_audio_dbfs(&rendered.synth.audio);
+    let pre_ceil_peak_dbfs = amp_to_dbfs(rendered.synth.pre_ceiling_peak);
+    let crest_db = compute_crest_db(out_peak_dbfs, out_rms_dbfs);
+    let (ch_peaks, ch_rms) = compute_channel_dbfs(&rendered.synth.audio);
+    let ch_peaks_header = format_dbfs_csv(&ch_peaks);
+    let ch_rms_header = format_dbfs_csv(&ch_rms);
     let out_dur = rendered.synth.audio.duration_sec();
 
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -1399,34 +1833,215 @@ fn handle_post_preview(
     let dur_header = format!("{out_dur:.4}");
     let peak_header = format!("{out_peak_dbfs:.2}");
     let rms_header = format!("{out_rms_dbfs:.2}");
+    let pre_peak_header = format!("{pre_ceil_peak_dbfs:.2}");
+    let crest_header = format!("{crest_db:.2}");
     let ceil_header = rendered.synth.ceiling_samples.to_string();
+    let limited_header = rendered.synth.limited_samples.to_string();
+    let over0_header = rendered.synth.over_0dbfs_samples.to_string();
 
-    send_response(
-        stream,
-        200,
-        "OK",
-        "audio/wav",
-        &wav_bytes,
-        &[
-            ("X-Render-Ms", &ms_header),
-            ("X-Output-Duration-Sec", &dur_header),
-            ("X-Output-Peak-Dbfs", &peak_header),
-            ("X-Output-Rms-Dbfs", &rms_header),
-            ("X-Ceiling-Samples", &ceil_header),
-            ("X-Sculpted-Histogram", &hist_header),
-            ("X-Sculpted-Ratios", &ratios_header),
-            ("X-Waveform-Envelope", &wf_header),
-            ("Cache-Control", "no-store"),
-        ],
-        true,
-    )
+    let headers = [
+        ("X-Render-Ms", ms_header.as_str()),
+        ("X-Output-Duration-Sec", dur_header.as_str()),
+        ("X-Output-Peak-Dbfs", peak_header.as_str()),
+        ("X-Output-Rms-Dbfs", rms_header.as_str()),
+        ("X-Pre-Ceiling-Peak-Dbfs", pre_peak_header.as_str()),
+        ("X-Output-Crest-Db", crest_header.as_str()),
+        ("X-Output-Channel-Peaks", ch_peaks_header.as_str()),
+        ("X-Output-Channel-Rms", ch_rms_header.as_str()),
+        ("X-Ceiling-Samples", ceil_header.as_str()),
+        ("X-Limited-Samples", limited_header.as_str()),
+        ("X-Over-0dbfs-Samples", over0_header.as_str()),
+        ("X-Sculpted-Histogram", hist_header.as_str()),
+        ("X-Sculpted-Ratios", ratios_header.as_str()),
+        ("X-Sculpted-Profile", profile_header.as_str()),
+        ("X-Waveform-Envelope", wf_header.as_str()),
+        ("Cache-Control", "no-store"),
+    ];
+
+    if telemetry_only {
+        let json_body = format!(
+            "{{\"render_ms\":{},\"duration_sec\":{},\"output_peak_dbfs\":{},\"output_rms_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"sculpted_histogram\":{},\"sculpted_ratios\":[{},{},{},{}],\"sculpted_profile\":{{\"centroid_erb\":{},\"spread_erb\":{},\"drift_volatility\":{},\"sub_bass_ratio\":{},\"transient_density_hz\":{}}},\"waveform_envelope\":{}}}",
+            json_num(elapsed_ms),
+            json_num(out_dur),
+            json_num(out_peak_dbfs),
+            json_num(out_rms_dbfs),
+            json_num(pre_ceil_peak_dbfs),
+            json_num(crest_db),
+            serialize_num_array(&ch_peaks),
+            serialize_num_array(&ch_rms),
+            rendered.synth.ceiling_samples,
+            rendered.synth.limited_samples,
+            rendered.synth.over_0dbfs_samples,
+            serialize_num_array(&hist_vals),
+            json_num(ratios_vals[0]),
+            json_num(ratios_vals[1]),
+            json_num(ratios_vals[2]),
+            json_num(ratios_vals[3]),
+            json_num(profile_vals[0]),
+            json_num(profile_vals[1]),
+            json_num(profile_vals[2]),
+            json_num(profile_vals[3]),
+            json_num(profile_vals[4]),
+            json_str(&wf_header),
+        );
+        send_response(
+            stream,
+            200,
+            "OK",
+            "application/json; charset=utf-8",
+            json_body.as_bytes(),
+            &headers,
+            true,
+        )
+    } else {
+        send_response(stream, 200, "OK", "audio/wav", &wav_bytes, &headers, true)
+    }
+}
+
+fn compute_crest_db(peak_dbfs: f64, rms_dbfs: f64) -> f64 {
+    if peak_dbfs <= DBFS_FLOOR + 1.0 || rms_dbfs <= DBFS_FLOOR + 1.0 {
+        0.0
+    } else {
+        (peak_dbfs - rms_dbfs).max(0.0)
+    }
+}
+
+fn format_dbfs_csv(vals: &[f64]) -> String {
+    vals.iter()
+        .map(|v| format!("{v:.2}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn compute_pcm_band_energy_histogram(
+    dry: &AudioBuffer,
+    rendered: &AudioBuffer,
+    grid: &EarGrid,
+) -> Vec<f64> {
+    let num_bands = grid.num_bands.max(1);
+    let mut dry_sum_sq = 0.0_f64;
+    let mut dry_count = 0usize;
+    for ch in &dry.channels {
+        for &s in ch {
+            if s.is_finite() {
+                dry_sum_sq += s * s;
+            }
+            dry_count += 1;
+        }
+    }
+    let dry_ms = if dry_count > 0 {
+        (dry_sum_sq / dry_count as f64).max(1e-18)
+    } else {
+        1e-18
+    };
+
+    let mut out_sum_sq = 0.0_f64;
+    let mut out_count = 0usize;
+    for ch in &rendered.channels {
+        for &s in ch {
+            if s.is_finite() {
+                out_sum_sq += s * s;
+            }
+            out_count += 1;
+        }
+    }
+    let out_ms = if out_count > 0 {
+        out_sum_sq / out_count as f64
+    } else {
+        0.0
+    };
+    if out_ms <= 1e-24 || rendered.channels.is_empty() {
+        return vec![0.0; num_bands];
+    }
+
+    let fft_size = grid.fft_size.max(4);
+    let hop_size = grid.hop_size.clamp(1, fft_size - 1);
+    let num_bins = fft_size / 2 + 1;
+    let half_bins = fft_size / 2;
+    let has_nyquist = fft_size % 2 == 0;
+
+    let window: Vec<f64> = (0..fft_size)
+        .map(|n| 0.5 * (1.0 - (2.0 * std::f64::consts::PI * (n as f64) / (fft_size as f64)).cos()))
+        .collect();
+    let win_sq_sum = window.iter().map(|w| w * w).sum::<f64>().max(1e-12);
+    let norm = 1.0 / (fft_size as f64 * win_sq_sum);
+
+    let mut planner = FftPlanner::<f64>::new();
+    let fft_forward = planner.plan_fft_forward(fft_size);
+    let mut fft_buf = vec![Complex::new(0.0_f64, 0.0_f64); fft_size];
+    let mut band_sums = vec![0.0_f64; num_bands];
+    let has_weights = grid.band_weights.len() == num_bands && !grid.band_weights.is_empty();
+
+    for ch in &rendered.channels {
+        if ch.is_empty() {
+            continue;
+        }
+        let num_frames = ch.len().div_ceil(hop_size);
+        for f in 0..num_frames {
+            let start = f * hop_size;
+            for n in 0..fft_size {
+                let s = ch.get(start + n).copied().unwrap_or(0.0);
+                let clean = if s.is_finite() { s } else { 0.0 };
+                fft_buf[n] = Complex::new(clean * window[n], 0.0);
+            }
+            fft_forward.process(&mut fft_buf);
+
+            if has_weights {
+                for (b, weights) in grid.band_weights.iter().enumerate() {
+                    let bins = weights.len().min(num_bins);
+                    let mut e = 0.0_f64;
+                    for (k, &w) in weights[..bins].iter().enumerate() {
+                        if w > 0.0 {
+                            let mult = if k == 0 || (has_nyquist && k == half_bins) {
+                                1.0
+                            } else {
+                                2.0
+                            };
+                            e += w * fft_buf[k].norm_sqr() * mult * norm;
+                        }
+                    }
+                    band_sums[b] += e;
+                }
+            } else {
+                let bins_per_band = (num_bins / num_bands).max(1);
+                for (b, slot) in band_sums.iter_mut().enumerate() {
+                    let k0 = b * bins_per_band;
+                    let k1 = ((b + 1) * bins_per_band).min(num_bins);
+                    let mut e = 0.0_f64;
+                    for (k, bin) in fft_buf.iter().enumerate().take(k1).skip(k0) {
+                        let mult = if k == 0 || (has_nyquist && k == half_bins) {
+                            1.0
+                        } else {
+                            2.0
+                        };
+                        e += bin.norm_sqr() * mult * norm;
+                    }
+                    *slot += e;
+                }
+            }
+        }
+    }
+
+    let total_band_e: f64 = band_sums.iter().sum();
+    if total_band_e > 1e-24 {
+        let ratio_scale = (out_ms / dry_ms) / total_band_e;
+        band_sums
+            .into_iter()
+            .map(|v| (v * ratio_scale).max(0.0))
+            .collect()
+    } else {
+        vec![0.0; num_bands]
+    }
 }
 
 fn compute_sculpted_telemetry(
+    dry: &AudioBuffer,
+    rendered: &AudioBuffer,
     sculpted: &SoundAnatomy,
+    params: &SculptParams,
     mask: LayerMask,
     layer_energies: &[f64; 3],
-) -> (String, String) {
+) -> (Vec<f64>, [f64; 4], [f64; 5]) {
     let profile = if mask == LayerMask::default() {
         DefaultMacroExtractor::new().extract_summary(sculpted)
     } else {
@@ -1462,15 +2077,7 @@ fn compute_sculpted_telemetry(
         DefaultMacroExtractor::new().extract_summary(&masked)
     };
 
-    let hist_str = profile
-        .band_energy_histogram
-        .iter()
-        .map(|v| {
-            let clean = if v.is_finite() { v.max(0.0) } else { 0.0 };
-            format!("{clean:.6}")
-        })
-        .collect::<Vec<String>>()
-        .join(",");
+    let hist = compute_pcm_band_energy_histogram(dry, rendered, &sculpted.grid);
 
     let e_sum = layer_energies.iter().copied().sum::<f64>();
     let (r_tonal, r_trans, r_dust) = if e_sum > 1e-18 {
@@ -1487,9 +2094,64 @@ fn compute_sculpted_telemetry(
     } else {
         0.0
     };
-    let ratios_str = format!("{r_tonal:.6},{r_trans:.6},{r_dust:.6},{roughness:.6}");
 
-    (hist_str, ratios_str)
+    let hist_sum: f64 = hist.iter().sum();
+    let active_cutoff = if params.psycho.sub_clean_cutoff_hz.is_finite()
+        && params.psycho.sub_clean_cutoff_hz > 0.0
+    {
+        params.psycho.sub_clean_cutoff_hz
+    } else {
+        100.0
+    };
+    let (centroid_erb, spread_erb, sub_bass_ratio) =
+        if hist_sum > 1e-18 && sculpted.grid.band_center_erb.len() == hist.len() {
+            let mut centroid = 0.0_f64;
+            for (&h, &e) in hist.iter().zip(sculpted.grid.band_center_erb.iter()) {
+                centroid += (h / hist_sum) * e;
+            }
+            let mut var = 0.0_f64;
+            for (&h, &e) in hist.iter().zip(sculpted.grid.band_center_erb.iter()) {
+                let d = e - centroid;
+                var += (h / hist_sum) * d * d;
+            }
+            let sub = if sculpted.grid.band_center_hz.len() == hist.len() {
+                hist.iter()
+                    .zip(sculpted.grid.band_center_hz.iter())
+                    .filter(|(_, &hz)| hz < active_cutoff)
+                    .map(|(&h, _)| h / hist_sum)
+                    .sum::<f64>()
+                    .clamp(0.0, 1.0)
+            } else {
+                profile.sub_bass_ratio
+            };
+            (centroid, var.max(0.0).sqrt(), sub)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+
+    let drift_volatility = if mask.tonal {
+        profile.drift_volatility
+    } else {
+        0.0
+    };
+    let out_dur = rendered.duration_sec();
+    let transient_density_hz = if mask.transients && out_dur > 0.0 {
+        (sculpted.transients.events.len() as f64 / sculpted.num_channels.max(1) as f64) / out_dur
+    } else {
+        0.0
+    };
+
+    (
+        hist,
+        [r_tonal, r_trans, r_dust, roughness],
+        [
+            centroid_erb,
+            spread_erb,
+            drift_volatility,
+            sub_bass_ratio,
+            transient_density_hz,
+        ],
+    )
 }
 
 fn compute_waveform_envelope(dry: &AudioBuffer, rendered: &AudioBuffer) -> String {
@@ -1553,8 +2215,10 @@ fn handle_post_export(
         .and_then(JsonValue::as_str)
         .unwrap_or("single");
     let preset_tag = json
-        .get("preset")
+        .get("recipe")
+        .or_else(|| json.get("preset"))
         .and_then(JsonValue::as_str)
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or(mode);
     let requested_name = json
         .get("filename")
@@ -1566,8 +2230,15 @@ fn handle_post_export(
         Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
     };
 
-    let safe_name =
-        build_smart_export_filename(requested_name, &rendered.host_label, preset_tag, depth);
+    let safe_name = build_smart_export_filename(
+        &state.exports_dir,
+        requested_name,
+        &rendered.host_label,
+        rendered.donor_label.as_deref(),
+        preset_tag,
+        mask,
+        depth,
+    );
     let dest_path = state.exports_dir.join(&safe_name);
 
     if let Err(e) = audio_io::save_wav(&dest_path, &rendered.synth.audio, depth) {
@@ -1585,6 +2256,8 @@ fn handle_post_export(
         mode,
         preset_tag,
         depth,
+        mask,
+        json.get("bypassed"),
         &rendered.params,
         rendered.chimera.as_ref(),
     );
@@ -1600,13 +2273,16 @@ fn handle_post_export(
     let bytes = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
     let bit_label = bit_depth_tag(depth);
     let (rms_dbfs, peak_dbfs) = compute_audio_dbfs(&rendered.synth.audio);
+    let pre_ceiling_peak_dbfs = amp_to_dbfs(rendered.synth.pre_ceiling_peak);
+    let crest_factor_db = compute_crest_db(peak_dbfs, rms_dbfs);
+    let (channel_peaks_dbfs, channel_rms_dbfs) = compute_channel_dbfs(&rendered.synth.audio);
     let duration_sec = rendered.synth.audio.duration_sec();
     let render_ms = started.elapsed().as_millis();
     let dl_url = format!("/api/exports/{}", percent_encode_component(&safe_name));
     let sidecar_dl_url = format!("/api/exports/{}", percent_encode_component(&sidecar_name));
 
     let payload = format!(
-        "{{\"exported_path\":{},\"filename\":{},\"download_url\":{},\"sidecar_json_path\":{},\"sidecar_download_url\":{},\"bytes\":{},\"bit_depth\":{},\"duration_sec\":{},\"rms_dbfs\":{},\"peak_dbfs\":{},\"render_ms\":{}}}",
+        "{{\"exported_path\":{},\"filename\":{},\"download_url\":{},\"sidecar_json_path\":{},\"sidecar_download_url\":{},\"bytes\":{},\"bit_depth\":{},\"duration_sec\":{},\"rms_dbfs\":{},\"peak_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"render_ms\":{}}}",
         json_str(&dest_path.to_string_lossy()),
         json_str(&safe_name),
         json_str(&dl_url),
@@ -1617,6 +2293,13 @@ fn handle_post_export(
         json_num(duration_sec),
         json_num(rms_dbfs),
         json_num(peak_dbfs),
+        json_num(pre_ceiling_peak_dbfs),
+        json_num(crest_factor_db),
+        serialize_num_array(&channel_peaks_dbfs),
+        serialize_num_array(&channel_rms_dbfs),
+        rendered.synth.ceiling_samples,
+        rendered.synth.limited_samples,
+        rendered.synth.over_0dbfs_samples,
         render_ms
     );
     send_json_ok(stream, &payload)
@@ -1735,6 +2418,7 @@ struct PreparedSculpt {
     chimera: Option<ChimeraParams>,
     host_dry: AudioBuffer,
     host_label: String,
+    donor_label: Option<String>,
 }
 
 struct RenderOutput {
@@ -1744,6 +2428,7 @@ struct RenderOutput {
     chimera: Option<ChimeraParams>,
     host_dry: AudioBuffer,
     host_label: String,
+    donor_label: Option<String>,
 }
 
 fn compose_and_sculpt(
@@ -1756,6 +2441,7 @@ fn compose_and_sculpt(
         .unwrap_or("single");
     let host_id = json
         .get("host_id")
+        .or_else(|| json.get("slot"))
         .and_then(JsonValue::as_str)
         .unwrap_or("host");
     let donor_id = json
@@ -1770,13 +2456,59 @@ fn compose_and_sculpt(
         ));
     }
 
-    let mut sculpt_params = json
+    let has_params = json
         .get("params")
-        .map(parse_sculpt_params)
-        .unwrap_or_default();
+        .is_some_and(|v| !matches!(v, JsonValue::Null));
+    let mut sculpt_params = SculptParams::default();
+    let mut chimera_base: Option<ChimeraParams> = None;
+
+    let recipe_name = json
+        .get("recipe")
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let preset_name = json
+        .get("preset")
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(r_name) = recipe_name {
+        if let Some(rec) = find_chimera_recipe(r_name) {
+            sculpt_params = rec.params;
+            chimera_base = Some(rec.chimera);
+        } else if !has_params
+            || !(r_name.eq_ignore_ascii_case("single") || r_name.eq_ignore_ascii_case("chimera"))
+        {
+            return Err((
+                400,
+                "Bad Request",
+                format!("Unknown chimera recipe '{r_name}'"),
+            ));
+        }
+    } else if let Some(p_name) = preset_name {
+        let is_placeholder =
+            p_name.eq_ignore_ascii_case("single") || p_name.eq_ignore_ascii_case("chimera");
+        if is_placeholder && has_params {
+            // Legacy UI mode placeholder when explicit params are provided.
+        } else if let Some(p) = find_preset(p_name) {
+            sculpt_params = p.params;
+        } else if let Some(rec) = find_chimera_recipe(p_name) {
+            sculpt_params = rec.params;
+            chimera_base = Some(rec.chimera);
+        } else if !has_params || !is_placeholder {
+            return Err((400, "Bad Request", format!("Unknown preset '{p_name}'")));
+        }
+    }
+
+    if let Some(params_val) = json.get("params") {
+        if !matches!(params_val, JsonValue::Null) {
+            merge_sculpt_params_into(&mut sculpt_params, params_val);
+        }
+    }
     clamp_sculpt_params(&mut sculpt_params);
 
-    let (host_anatomy, host_dry, host_label, donor_anatomy) = {
+    let (host_anatomy, host_dry, host_label, donor_info) = {
         let guard = state.slots.lock().map_err(|_| {
             (
                 500,
@@ -1791,11 +2523,11 @@ fn compose_and_sculpt(
                 format!("Host slot '{host_id}' is not loaded. Analyze or upload audio first."),
             )
         })?;
-        let donor = if mode.eq_ignore_ascii_case("chimera") {
+        let donor = if mode.eq_ignore_ascii_case("chimera") || chimera_base.is_some() {
             Some(
                 guard
                     .get(donor_id)
-                    .map(|s| s.anatomy.clone())
+                    .map(|s| (s.anatomy.clone(), s.path.clone()))
                     .ok_or_else(|| {
                         (
                             400,
@@ -1817,14 +2549,17 @@ fn compose_and_sculpt(
         )
     };
 
-    let (base_anatomy, chimera_used) = if let Some(donor) = donor_anatomy {
-        let chimera_params = json
+    let (base_anatomy, chimera_used, donor_label) = if let Some((donor, d_label)) = donor_info {
+        let mut chimera_params = chimera_base.unwrap_or_else(|| ChimeraParams {
+            extreme_physics: sculpt_params.extreme_physics,
+            ..ChimeraParams::default()
+        });
+        if let Some(c_val) = json
             .get("chimera")
-            .map(|v| parse_chimera_params(v, sculpt_params.extreme_physics))
-            .unwrap_or_else(|| ChimeraParams {
-                extreme_physics: sculpt_params.extreme_physics,
-                ..ChimeraParams::default()
-            });
+            .filter(|v| !matches!(v, JsonValue::Null))
+        {
+            merge_chimera_params_into(&mut chimera_params, c_val);
+        }
         let composed = DefaultChimeraComposer::new()
             .compose(&host_anatomy, &donor, &chimera_params)
             .map_err(|e| {
@@ -1834,9 +2569,9 @@ fn compose_and_sculpt(
                     format!("Chimera composition failed: {e}"),
                 )
             })?;
-        (composed, Some(chimera_params))
+        (composed, Some(chimera_params), Some(d_label))
     } else {
-        (host_anatomy, None)
+        (host_anatomy, None, None)
     };
 
     let sculpted = UnifiedAnatomyOperator::new().apply(&base_anatomy, &sculpt_params);
@@ -1846,6 +2581,7 @@ fn compose_and_sculpt(
         chimera: chimera_used,
         host_dry,
         host_label,
+        donor_label,
     })
 }
 
@@ -1874,6 +2610,7 @@ fn render_from_request(
         chimera: prepared.chimera,
         host_dry: prepared.host_dry,
         host_label: prepared.host_label,
+        donor_label: prepared.donor_label,
     })
 }
 
@@ -1915,20 +2652,54 @@ fn sanitize_stem_token(raw: &str, fallback: &str) -> String {
 }
 
 fn build_smart_export_filename(
+    exports_dir: &Path,
     raw: &str,
     host_label: &str,
+    donor_label: Option<&str>,
     preset_tag: &str,
+    mask: LayerMask,
     depth: ExportBitDepth,
 ) -> String {
     if raw.trim().is_empty() {
         let host_stem = sanitize_stem_token(&clean_stem_from_label(host_label), "audio");
+        let subject_stem = match donor_label {
+            Some(dl) => {
+                let donor_stem = sanitize_stem_token(&clean_stem_from_label(dl), "donor");
+                format!("{host_stem}_x_{donor_stem}")
+            }
+            None => host_stem,
+        };
         let preset_stem = sanitize_stem_token(preset_tag, "sculpt");
+        let mask_tag = match (mask.tonal, mask.transients, mask.dust) {
+            (true, true, true) => None,
+            (true, false, false) => Some("body"),
+            (false, true, false) => Some("hits"),
+            (false, false, true) => Some("dust"),
+            (true, true, false) => Some("body_hits"),
+            (true, false, true) => Some("body_dust"),
+            (false, true, true) => Some("hits_dust"),
+            (false, false, false) => Some("muted"),
+        };
         let depth_tag = match depth {
             ExportBitDepth::Pcm16 => "16bit",
             ExportBitDepth::Pcm24 => "24bit",
             ExportBitDepth::Float32 => "32f",
         };
-        return format!("{host_stem}_{preset_stem}_{depth_tag}.wav");
+        let base = match mask_tag {
+            Some(mt) => format!("{subject_stem}_{preset_stem}_{mt}_{depth_tag}"),
+            None => format!("{subject_stem}_{preset_stem}_{depth_tag}"),
+        };
+        let first = format!("{base}.wav");
+        if !exports_dir.join(&first).exists() {
+            return first;
+        }
+        for idx in 1..10_000 {
+            let candidate = format!("{base}_{idx:02}.wav");
+            if !exports_dir.join(&candidate).exists() {
+                return candidate;
+            }
+        }
+        return first;
     }
     sanitize_export_filename(raw, preset_tag, depth)
 }
@@ -1982,24 +2753,44 @@ fn build_patch_sidecar_json(
     mode: &str,
     preset: &str,
     depth: ExportBitDepth,
+    mask: LayerMask,
+    bypassed_val: Option<&JsonValue>,
     params: &SculptParams,
     chimera: Option<&ChimeraParams>,
 ) -> String {
     let chimera_json = chimera
         .map(serialize_chimera_params)
         .unwrap_or_else(|| "null".to_string());
+    let b_flag = |k: &str| {
+        bypassed_val
+            .and_then(|b| b.get(k))
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false)
+    };
+    let bypassed_json = format!(
+        "{{\"macros\":{},\"nonlinear\":{},\"psycho\":{},\"chimera\":{}}}",
+        b_flag("macros"),
+        b_flag("nonlinear"),
+        b_flag("psycho"),
+        b_flag("chimera"),
+    );
+    let mask_json = format!(
+        "{{\"tonal\":{},\"transients\":{},\"dust\":{}}}",
+        mask.tonal, mask.transients, mask.dust
+    );
     format!(
-        "{{\"schema_version\":1,\"mode\":{},\"preset\":{},\"bit_depth\":{},\"params\":{},\"chimera\":{}}}",
+        "{{\"schema_version\":1,\"mode\":{},\"preset\":{},\"bit_depth\":{},\"layer_mask\":{},\"bypassed\":{},\"params\":{},\"chimera\":{}}}",
         json_str(mode),
         json_str(preset),
         json_str(bit_depth_tag(depth)),
+        mask_json,
+        bypassed_json,
         serialize_sculpt_params(params),
         chimera_json
     )
 }
 
-fn parse_sculpt_params(val: &JsonValue) -> SculptParams {
-    let mut out = SculptParams::default();
+fn merge_sculpt_params_into(out: &mut SculptParams, val: &JsonValue) {
     if let Some(ext) = val.get("extreme_physics").and_then(JsonValue::as_bool) {
         out.extreme_physics = ext;
     }
@@ -2008,6 +2799,8 @@ fn parse_sculpt_params(val: &JsonValue) -> SculptParams {
         out.bypass_ceiling = bc;
     }
 
+    let mut sub_lock_opt = None;
+    let mut blend_clash_opt = None;
     if let Some(m) = val.get("macros") {
         let d = &mut out.macros;
         set_finite(m, "pitch_shift_erb", &mut d.pitch_shift_erb);
@@ -2018,8 +2811,22 @@ fn parse_sculpt_params(val: &JsonValue) -> SculptParams {
         set_finite(m, "hit_punch", &mut d.hit_punch);
         set_finite(m, "tonal_mix", &mut d.tonal_mix);
         set_finite(m, "dust_mix", &mut d.dust_mix);
-        set_finite(m, "sub_lock", &mut d.sub_lock);
-        set_finite(m, "blend_clash", &mut d.blend_clash);
+        if let Some(v) = m
+            .get("sub_lock")
+            .and_then(JsonValue::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            d.sub_lock = v;
+            sub_lock_opt = Some(v);
+        }
+        if let Some(v) = m
+            .get("blend_clash")
+            .and_then(JsonValue::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            d.blend_clash = v;
+            blend_clash_opt = Some(v);
+        }
     }
 
     if let Some(n) = val.get("nonlinear") {
@@ -2035,26 +2842,79 @@ fn parse_sculpt_params(val: &JsonValue) -> SculptParams {
         set_finite(n, "transient_nonlinear", &mut d.transient_nonlinear);
         set_finite(n, "dust_nonlinear", &mut d.dust_nonlinear);
         set_finite(n, "duck_dust", &mut d.duck_dust);
+        set_finite(n, "duck_release_ms", &mut d.duck_release_ms);
+        if let Some(ptc) = n
+            .get("preserve_transient_crest")
+            .and_then(JsonValue::as_bool)
+        {
+            d.preserve_transient_crest = ptc;
+        }
     }
 
+    let mut sub_clean_opt = None;
+    let mut dissonance_opt = None;
     if let Some(p) = val.get("psycho") {
         let d = &mut out.psycho;
-        set_finite(p, "dissonance_gravity", &mut d.dissonance_gravity);
+        if let Some(v) = p
+            .get("dissonance_gravity")
+            .and_then(JsonValue::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            d.dissonance_gravity = v;
+            dissonance_opt = Some(v);
+        }
         set_finite(p, "roughness_boost", &mut d.roughness_boost);
         set_finite(p, "sub_clean_cutoff_hz", &mut d.sub_clean_cutoff_hz);
-        set_finite(p, "sub_clean_strength", &mut d.sub_clean_strength);
+        if let Some(v) = p
+            .get("sub_clean_strength")
+            .and_then(JsonValue::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            d.sub_clean_strength = v;
+            sub_clean_opt = Some(v);
+        }
         set_finite(p, "missing_fundamental", &mut d.missing_fundamental);
+        if let Some(smf) = p.get("sub_mono_fold").and_then(JsonValue::as_bool) {
+            d.sub_mono_fold = smf;
+        }
     }
 
-    out
+    match (sub_lock_opt, sub_clean_opt) {
+        (Some(l), Some(s)) => {
+            let chosen = if s != 0.0 || l == 0.0 { s } else { l };
+            out.macros.sub_lock = chosen;
+            out.psycho.sub_clean_strength = chosen;
+        }
+        (Some(l), None) => {
+            out.macros.sub_lock = l;
+            out.psycho.sub_clean_strength = l;
+        }
+        (None, Some(s)) => {
+            out.macros.sub_lock = s;
+            out.psycho.sub_clean_strength = s;
+        }
+        (None, None) => {}
+    }
+
+    match (blend_clash_opt, dissonance_opt) {
+        (Some(b), Some(d)) => {
+            let chosen = if d != 0.0 || b == 0.0 { d } else { b };
+            out.psycho.dissonance_gravity = chosen;
+            out.macros.blend_clash = 0.0;
+        }
+        (Some(b), None) => {
+            out.psycho.dissonance_gravity = b;
+            out.macros.blend_clash = 0.0;
+        }
+        (None, Some(d)) => {
+            out.psycho.dissonance_gravity = d;
+            out.macros.blend_clash = 0.0;
+        }
+        (None, None) => {}
+    }
 }
 
-fn parse_chimera_params(val: &JsonValue, extreme_fallback: bool) -> ChimeraParams {
-    let mut out = ChimeraParams {
-        extreme_physics: extreme_fallback,
-        ..ChimeraParams::default()
-    };
-
+fn merge_chimera_params_into(out: &mut ChimeraParams, val: &JsonValue) {
     if let Some(align) = val.get("alignment").and_then(JsonValue::as_str) {
         out.alignment = match align.to_ascii_lowercase().as_str() {
             "stretch" | "stretchdonortohost" | "stretch_donor_to_host" => {
@@ -2072,8 +2932,6 @@ fn parse_chimera_params(val: &JsonValue, extreme_fallback: bool) -> ChimeraParam
     if let Some(ext) = val.get("extreme_physics").and_then(JsonValue::as_bool) {
         out.extreme_physics = ext;
     }
-
-    out
 }
 
 fn set_finite(obj: &JsonValue, key: &str, target: &mut f64) {
@@ -2100,6 +2958,10 @@ fn serialize_slot_response(slot: &CachedSlot, undo_depth: usize) -> String {
     let mut out = String::from("{");
     out.push_str(&format!("\"id\":{},", json_str(&slot.id)));
     out.push_str(&format!("\"path\":{},", json_str(&slot.path)));
+    match &slot.cli_path {
+        Some(cp) => out.push_str(&format!("\"cli_path\":{},", json_str(cp))),
+        None => out.push_str("\"cli_path\":null,"),
+    }
     out.push_str(&format!(
         "\"duration_sec\":{},",
         json_num(slot.duration_sec)
@@ -2113,6 +2975,14 @@ fn serialize_slot_response(slot: &CachedSlot, undo_depth: usize) -> String {
     out.push_str(&format!("\"channels\":{},", slot.channels));
     out.push_str(&format!("\"rms_dbfs\":{},", json_num(slot.rms_dbfs)));
     out.push_str(&format!("\"peak_dbfs\":{},", json_num(slot.peak_dbfs)));
+    out.push_str(&format!(
+        "\"identity_null_db\":{},",
+        json_num(slot.identity_null_db)
+    ));
+    out.push_str(&format!(
+        "\"tonal_plus_transient_capture_db\":{},",
+        json_num(slot.tonal_plus_transient_capture_db)
+    ));
     match &slot.lineage {
         Some(l) => out.push_str(&format!("\"lineage\":{},", json_str(l))),
         None => out.push_str("\"lineage\":null,"),
@@ -2124,9 +2994,20 @@ fn serialize_slot_response(slot: &CachedSlot, undo_depth: usize) -> String {
         slot.anatomy.tonal.tracks.len()
     ));
     out.push_str(&format!(
+        "\"partial_point_count\":{},",
+        slot.partial_point_count
+    ));
+    out.push_str(&format!(
+        "\"significant_partial_count\":{},",
+        slot.profile.significant_partial_count
+    ));
+    out.push_str(&format!(
         "\"transient_events\":{},",
         slot.anatomy.transients.events.len()
     ));
+    out.push_str(&format!("\"dust_rms\":{},", json_num(slot.dust_rms)));
+    out.push_str(&format!("\"fft_size\":{},", slot.anatomy.grid.fft_size));
+    out.push_str(&format!("\"hop_size\":{},", slot.anatomy.grid.hop_size));
     out.push_str("\"band_center_hz\":");
     out.push_str(&serialize_num_array(&slot.anatomy.grid.band_center_hz));
     out.push_str(",\"band_center_erb\":");
@@ -2175,6 +3056,14 @@ fn serialize_profile(p: &ExtractedMacroProfile) -> String {
         "\"spectral_spread_erb\":{},",
         json_num(p.spectral_spread_erb)
     ));
+    out.push_str(&format!(
+        "\"significant_partial_count\":{},",
+        p.significant_partial_count
+    ));
+    out.push_str(&format!(
+        "\"sub_lr_correlation\":{},",
+        json_num(p.sub_lr_correlation)
+    ));
     out.push_str("\"band_energy_histogram\":");
     out.push_str(&serialize_num_array(&p.band_energy_histogram));
     out.push_str(",\"band_loudness_histogram\":");
@@ -2188,7 +3077,7 @@ fn serialize_sculpt_params(p: &SculptParams) -> String {
     let n: &NonlinearParams = &p.nonlinear;
     let y: &PsychoParams = &p.psycho;
     format!(
-        "{{\"extreme_physics\":{},\"output_gain_db\":{},\"bypass_ceiling\":{},\"macros\":{{\"pitch_shift_erb\":{},\"dispersion_stretch\":{},\"time_stretch\":{},\"tone_body_tilt\":{},\"micro_drift_scale\":{},\"hit_punch\":{},\"tonal_mix\":{},\"dust_mix\":{},\"sub_lock\":{},\"blend_clash\":{}}},\"nonlinear\":{{\"squeeze_amount\":{},\"squeeze_ratio\":{},\"warmth_drive\":{},\"warmth_asymmetry\":{},\"fracture_steps\":{},\"transient_duck_tonal\":{},\"tonal_excite_dust\":{},\"tonal_nonlinear\":{},\"transient_nonlinear\":{},\"dust_nonlinear\":{},\"duck_dust\":{}}},\"psycho\":{{\"dissonance_gravity\":{},\"roughness_boost\":{},\"sub_clean_cutoff_hz\":{},\"sub_clean_strength\":{},\"missing_fundamental\":{}}}}}",
+        "{{\"extreme_physics\":{},\"output_gain_db\":{},\"bypass_ceiling\":{},\"macros\":{{\"pitch_shift_erb\":{},\"dispersion_stretch\":{},\"time_stretch\":{},\"tone_body_tilt\":{},\"micro_drift_scale\":{},\"hit_punch\":{},\"tonal_mix\":{},\"dust_mix\":{},\"sub_lock\":{},\"blend_clash\":{}}},\"nonlinear\":{{\"squeeze_amount\":{},\"squeeze_ratio\":{},\"warmth_drive\":{},\"warmth_asymmetry\":{},\"fracture_steps\":{},\"transient_duck_tonal\":{},\"tonal_excite_dust\":{},\"tonal_nonlinear\":{},\"transient_nonlinear\":{},\"dust_nonlinear\":{},\"duck_dust\":{},\"duck_release_ms\":{},\"preserve_transient_crest\":{}}},\"psycho\":{{\"dissonance_gravity\":{},\"roughness_boost\":{},\"sub_clean_cutoff_hz\":{},\"sub_clean_strength\":{},\"missing_fundamental\":{},\"sub_mono_fold\":{}}}}}",
         p.extreme_physics,
         json_num(p.output_gain_db),
         p.bypass_ceiling,
@@ -2213,11 +3102,14 @@ fn serialize_sculpt_params(p: &SculptParams) -> String {
         json_num(n.transient_nonlinear),
         json_num(n.dust_nonlinear),
         json_num(n.duck_dust),
+        json_num(n.duck_release_ms),
+        n.preserve_transient_crest,
         json_num(y.dissonance_gravity),
         json_num(y.roughness_boost),
         json_num(y.sub_clean_cutoff_hz),
         json_num(y.sub_clean_strength),
         json_num(y.missing_fundamental),
+        y.sub_mono_fold,
     )
 }
 
@@ -2280,6 +3172,13 @@ fn send_json_error(
     )
 }
 
+struct HttpHead<'a> {
+    code: u16,
+    reason: &'a str,
+    content_type: &'a str,
+    content_len: usize,
+}
+
 fn send_response(
     stream: &mut TcpStream,
     code: u16,
@@ -2289,9 +3188,30 @@ fn send_response(
     extra_headers: &[(&str, &str)],
     send_body: bool,
 ) -> Result<(), SculptError> {
+    send_response_len(
+        stream,
+        HttpHead {
+            code,
+            reason,
+            content_type,
+            content_len: body.len(),
+        },
+        body,
+        extra_headers,
+        send_body,
+    )
+}
+
+fn send_response_len(
+    stream: &mut TcpStream,
+    meta: HttpHead<'_>,
+    body: &[u8],
+    extra_headers: &[(&str, &str)],
+    send_body: bool,
+) -> Result<(), SculptError> {
     let mut head = format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Expose-Headers: {EXPOSE_HEADERS}\r\nConnection: close\r\n",
-        body.len()
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Expose-Headers: {EXPOSE_HEADERS}\r\nConnection: close\r\n",
+        meta.code, meta.reason, meta.content_type, meta.content_len
     );
     for (k, v) in extra_headers {
         head.push_str(k);
@@ -2315,6 +3235,7 @@ fn send_response(
     Ok(())
 }
 
+/// Percent-encodes a single URL path component according to RFC 3986 unreserved characters.
 pub fn percent_encode_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
@@ -2328,6 +3249,7 @@ pub fn percent_encode_component(input: &str) -> String {
     out
 }
 
+/// Percent-decodes a URL path or query string component as UTF-8.
 pub fn percent_decode(input: &str) -> Result<String, SculptError> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -2741,10 +3663,19 @@ mod tests {
         http_exchange(addr, req.as_bytes())
     }
 
+    fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        let target = format!("{}:", name.to_ascii_lowercase());
+        head.lines()
+            .find(|l| l.to_ascii_lowercase().starts_with(&target))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim())
+    }
+
     #[test]
     fn workbench_http_endpoints_end_to_end() {
         let tmp_dir = std::env::temp_dir().join(format!(
-            "sacredwaves_wb_test_{}",
+            "sacredwaves_wb_test_{}_{}",
+            std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -2753,7 +3684,7 @@ mod tests {
         fs::create_dir_all(&tmp_dir).unwrap();
         let (addr, _state) = start_test_server(&tmp_dir);
 
-        // 1. Static UI assets, HEAD /, and /favicon.ico
+        // 1. Static UI assets, HEAD /, /favicon.ico, and /api/health
         let (head_h, body_h) = http_exchange(addr, b"HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(head_h.starts_with("HTTP/1.1 200 OK"));
         assert!(head_h.contains("Content-Length:"));
@@ -2767,6 +3698,19 @@ mod tests {
         assert!(head_fav.contains("image/svg+xml"));
         assert!(String::from_utf8_lossy(&body_fav).contains("<svg"));
 
+        let (head_health, body_health) =
+            http_exchange(addr, b"GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(head_health.starts_with("HTTP/1.1 200 OK"));
+        let health_json = parse_json(std::str::from_utf8(&body_health).unwrap()).unwrap();
+        assert_eq!(
+            health_json.get("status").and_then(JsonValue::as_str),
+            Some("ok")
+        );
+        assert_eq!(
+            health_json.get("slots_loaded").and_then(JsonValue::as_f64),
+            Some(0.0)
+        );
+
         let (head, body) = http_exchange(addr, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(head.starts_with("HTTP/1.1 200 OK"));
         assert!(String::from_utf8_lossy(&body).contains("SACREDWAVES"));
@@ -2777,7 +3721,7 @@ mod tests {
         let (head_js, _) = http_exchange(addr, b"GET /app.js HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(head_js.starts_with("HTTP/1.1 200 OK"));
 
-        // 2. Presets (12 presets + 5 chimera recipes + ranges) & Built-in Demo Fixtures
+        // 2. Presets (15 presets + 7 chimera recipes + schema_version + duck_release_ms range)
         let (head_p, body_p) = http_exchange(
             addr,
             b"GET /api/presets HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -2786,21 +3730,38 @@ mod tests {
         let presets_json = parse_json(std::str::from_utf8(&body_p).unwrap()).unwrap();
         assert_eq!(
             presets_json
+                .get("schema_version")
+                .and_then(JsonValue::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            presets_json
                 .get("presets")
                 .and_then(JsonValue::as_array)
                 .unwrap()
                 .len(),
-            12
+            15
         );
-        assert_eq!(
-            presets_json
-                .get("chimera_recipes")
-                .and_then(JsonValue::as_array)
-                .unwrap()
-                .len(),
-            5
-        );
-        assert!(presets_json.get("ranges").is_some());
+        let recipes_arr = presets_json
+            .get("chimera_recipes")
+            .and_then(JsonValue::as_array)
+            .unwrap();
+        assert_eq!(recipes_arr.len(), 7);
+        assert!(recipes_arr[0]
+            .get("recommended_host_demo")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .starts_with("demo:"));
+        assert!(recipes_arr[0]
+            .get("recommended_donor_demo")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .starts_with("demo:"));
+        assert!(presets_json
+            .get("ranges")
+            .and_then(|r| r.get("normal"))
+            .and_then(|n| n.get("duck_release_ms"))
+            .is_some());
 
         let (head_f, body_f) = http_exchange(
             addr,
@@ -2822,7 +3783,7 @@ mod tests {
             Some(true)
         );
 
-        // 3. Analyze built-in demo:corner1 into custom slot + host, and verify /api/slots & /api/original
+        // 3. Analyze built-in demo:corner1 into host, inspect M3 telemetry fields, HEAD/GET /api/original
         let (head_a, body_a) = post_json(
             addr,
             "/api/analyze",
@@ -2834,19 +3795,59 @@ mod tests {
             slot_a.get("was_trimmed").and_then(JsonValue::as_bool),
             Some(true)
         );
-        assert!(
+        assert_eq!(
+            slot_a.get("cli_path").and_then(JsonValue::as_str),
+            Some("demo:corner1_percussive")
+        );
+        assert_eq!(
+            slot_a.get("fft_size").and_then(JsonValue::as_f64),
+            Some(2048.0)
+        );
+        assert_eq!(
+            slot_a.get("hop_size").and_then(JsonValue::as_f64),
+            Some(512.0)
+        );
+        assert!(slot_a
+            .get("identity_null_db")
+            .and_then(JsonValue::as_f64)
+            .is_some());
+        assert!(slot_a
+            .get("tonal_plus_transient_capture_db")
+            .and_then(JsonValue::as_f64)
+            .is_some());
+        assert!(slot_a
+            .get("partial_point_count")
+            .and_then(JsonValue::as_f64)
+            .is_some());
+        assert!(slot_a
+            .get("significant_partial_count")
+            .and_then(JsonValue::as_f64)
+            .is_some());
+        assert!(slot_a.get("dust_rms").and_then(JsonValue::as_f64).is_some());
+        assert_eq!(
             slot_a
                 .get("band_center_hz")
                 .and_then(JsonValue::as_array)
                 .unwrap()
-                .len()
-                == 48
+                .len(),
+            48
         );
         assert!(slot_a
             .get("profile")
             .and_then(|p| p.get("transient_energy_ratio"))
             .and_then(JsonValue::as_f64)
             .is_some());
+
+        let (head_orig_h, body_orig_h) = http_exchange(
+            addr,
+            b"HEAD /api/original?slot=host HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(head_orig_h.starts_with("HTTP/1.1 200 OK"));
+        assert!(head_orig_h.contains("audio/wav"));
+        assert!(
+            body_orig_h.is_empty(),
+            "HEAD /api/original must have empty body"
+        );
 
         let (head_orig, body_orig) = http_exchange(
             addr,
@@ -2859,7 +3860,7 @@ mod tests {
         let (head_custom, _) = post_json(
             addr,
             "/api/analyze",
-            br#"{"path":"demo:corner4","slot":"aux_bus_1","max_seconds":0.4}"#,
+            br#"{"path":"demo:corner4","slot":"aux_bus_1","max_seconds":0.4,"fft_size":4096}"#,
         );
         assert!(head_custom.starts_with("HTTP/1.1 200 OK"));
 
@@ -2905,24 +3906,31 @@ mod tests {
             br#"{"mode":"single","host_id":"host","solo_dust":true,"params":{"macros":{"pitch_shift_erb":1.5}}}"#,
         );
         assert!(head_prev.starts_with("HTTP/1.1 200 OK"));
-        assert!(head_prev.contains("X-Render-Ms:"));
-        assert!(head_prev.contains("X-Output-Duration-Sec:"));
-        assert!(head_prev.contains("X-Output-Peak-Dbfs:"));
-        assert!(head_prev.contains("X-Output-Rms-Dbfs:"));
-        assert!(head_prev.contains("X-Ceiling-Samples:"));
-        assert!(head_prev.contains("X-Sculpted-Histogram:"));
-        assert!(head_prev.contains("X-Sculpted-Ratios:"));
-        assert!(head_prev.contains("X-Waveform-Envelope:"));
+        for h in [
+            "X-Render-Ms",
+            "X-Output-Duration-Sec",
+            "X-Output-Peak-Dbfs",
+            "X-Output-Rms-Dbfs",
+            "X-Pre-Ceiling-Peak-Dbfs",
+            "X-Output-Crest-Db",
+            "X-Output-Channel-Peaks",
+            "X-Output-Channel-Rms",
+            "X-Ceiling-Samples",
+            "X-Limited-Samples",
+            "X-Over-0dbfs-Samples",
+            "X-Sculpted-Histogram",
+            "X-Sculpted-Ratios",
+            "X-Sculpted-Profile",
+            "X-Waveform-Envelope",
+        ] {
+            assert!(
+                header_value(&head_prev, h).is_some(),
+                "missing header {h} in:\n{head_prev}"
+            );
+        }
         assert!(body_prev.starts_with(b"RIFF"));
-        let ratios_line = head_prev
-            .lines()
-            .find(|l| l.to_ascii_lowercase().starts_with("x-sculpted-ratios:"))
-            .unwrap();
-        let ratio_vals: Vec<f64> = ratios_line
-            .split_once(':')
+        let ratio_vals: Vec<f64> = header_value(&head_prev, "X-Sculpted-Ratios")
             .unwrap()
-            .1
-            .trim()
             .split(',')
             .map(|s| s.parse::<f64>().unwrap())
             .collect();
@@ -2930,7 +3938,7 @@ mod tests {
         assert_eq!(ratio_vals[0], 0.0);
         assert_eq!(ratio_vals[1], 0.0);
 
-        // 6. Bounce & Undo Bounce
+        // 6. Bounce & Undo Bounce + DELETE /api/slots
         let (head_b, body_b) = post_json(
             addr,
             "/api/bounce",
@@ -2946,6 +3954,7 @@ mod tests {
             b_json.get("lineage").and_then(JsonValue::as_str),
             Some("Glass Bounce")
         );
+        assert!(matches!(b_json.get("cli_path"), Some(JsonValue::Null)));
 
         let (head_ub, body_ub) = post_json(addr, "/api/undo-bounce", br#"{"slot":"host"}"#);
         assert!(head_ub.starts_with("HTTP/1.1 200 OK"));
@@ -2955,7 +3964,7 @@ mod tests {
             Some(false)
         );
 
-        // 7. Export WAV + sidecar + GET /api/exports/<file> + traversal guard + Export 3 stems
+        // 7. Export WAV + sidecar + GET/HEAD /api/exports/<file> + traversal guard + Export 3 stems
         let (head_exp, body_exp) = post_json(
             addr,
             "/api/export",
@@ -2972,12 +3981,27 @@ mod tests {
             .and_then(JsonValue::as_str)
             .unwrap();
         assert!(Path::new(sidecar_path).is_file());
+        let sidecar_text = fs::read_to_string(sidecar_path).unwrap();
+        let sidecar_parsed = parse_json(&sidecar_text).unwrap();
+        assert!(sidecar_parsed.get("layer_mask").is_some());
+        assert!(sidecar_parsed.get("bypassed").is_some());
+        assert!(exp_json.get("pre_ceiling_peak_dbfs").is_some());
+        assert!(exp_json.get("crest_factor_db").is_some());
+        assert!(exp_json.get("limited_samples").is_some());
+        assert!(exp_json.get("over_0dbfs_samples").is_some());
+        assert!(exp_json.get("channel_peaks_dbfs").is_some());
+        assert!(exp_json.get("channel_rms_dbfs").is_some());
 
         let get_exp_req = format!("GET {dl_url} HTTP/1.1\r\nHost: localhost\r\n\r\n");
         let (head_dl, body_dl) = http_exchange(addr, get_exp_req.as_bytes());
         assert!(head_dl.starts_with("HTTP/1.1 200 OK"));
         assert!(head_dl.contains("Content-Disposition: attachment"));
         assert!(body_dl.starts_with(b"RIFF"));
+
+        let head_exp_req = format!("HEAD {dl_url} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (head_dl_h, body_dl_h) = http_exchange(addr, head_exp_req.as_bytes());
+        assert!(head_dl_h.starts_with("HTTP/1.1 200 OK"));
+        assert!(body_dl_h.is_empty());
 
         let (head_trav, _) = http_exchange(
             addr,
@@ -3005,13 +4029,45 @@ mod tests {
             assert!(Path::new(p).is_file());
         }
 
+        // 8. DELETE /api/slots?slot=aux_bus_1 and DELETE /api/slots
+        let (head_del1, body_del1) = http_exchange(
+            addr,
+            b"DELETE /api/slots?slot=aux_bus_1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(head_del1.starts_with("HTTP/1.1 200 OK"));
+        let del1_json = parse_json(std::str::from_utf8(&body_del1).unwrap()).unwrap();
+        assert_eq!(
+            del1_json.get("deleted").and_then(JsonValue::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            del1_json.get("remaining").and_then(JsonValue::as_f64),
+            Some(2.0)
+        );
+
+        let (head_del_all, body_del_all) = http_exchange(
+            addr,
+            b"DELETE /api/slots HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(head_del_all.starts_with("HTTP/1.1 200 OK"));
+        let del_all_json = parse_json(std::str::from_utf8(&body_del_all).unwrap()).unwrap();
+        assert_eq!(
+            del_all_json.get("deleted").and_then(JsonValue::as_f64),
+            Some(2.0)
+        );
+        assert_eq!(
+            del_all_json.get("remaining").and_then(JsonValue::as_f64),
+            Some(0.0)
+        );
+
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
-    fn preview_cancellation_returns_499_when_superseded() {
+    fn preview_cancellation_is_scoped_per_host_id() {
         let tmp_dir = std::env::temp_dir().join(format!(
-            "sacredwaves_wb_cancel_test_{}",
+            "sacredwaves_wb_cancel_test_{}_{}",
+            std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -3023,21 +4079,361 @@ mod tests {
         let (head_a, _) = post_json(
             addr,
             "/api/analyze",
-            br#"{"path":"demo:corner2","slot":"host","max_seconds":0.5}"#,
+            br#"{"path":"demo:corner2","slot":"slot_a","max_seconds":0.3}"#,
+        );
+        assert!(head_a.starts_with("HTTP/1.1 200 OK"));
+        let (head_b, _) = post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner4","slot":"slot_b","max_seconds":0.3}"#,
+        );
+        assert!(head_b.starts_with("HTTP/1.1 200 OK"));
+
+        let (ctr_a, gen_a) = state.next_preview_gen("slot_a").unwrap();
+        let (ctr_b, gen_b) = state.next_preview_gen("slot_b").unwrap();
+        // Advancing slot_a must cancel slot_a's older request, while slot_b stays valid.
+        let _ = state.next_preview_gen("slot_a").unwrap();
+
+        let req_a = parse_json(r#"{"mode":"single","host_id":"slot_a"}"#).unwrap();
+        let res_a =
+            render_from_request(&state, &req_a, LayerMask::default(), Some((&ctr_a, gen_a)));
+        assert!(matches!(res_a, Err((499, _, _))));
+
+        let req_b = parse_json(r#"{"mode":"single","host_id":"slot_b"}"#).unwrap();
+        let res_b =
+            render_from_request(&state, &req_b, LayerMask::default(), Some((&ctr_b, gen_b)));
+        assert!(res_b.is_ok(), "slot_b must not be cancelled by slot_a");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn bounce_respects_layer_mask_and_accumulates_lineage() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sacredwaves_wb_bounce_mask_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let (addr, _state) = start_test_server(&tmp_dir);
+
+        // Upload a clean 440 Hz sine + single sharp transient click so layer isolation is unambiguous.
+        let sr = 44_100u32;
+        let len = 22_050usize;
+        let mut sig: Vec<f64> = (0..len)
+            .map(|n| 0.55 * (2.0 * std::f64::consts::PI * 440.0 * n as f64 / sr as f64).sin())
+            .collect();
+        sig[11_000] += 0.85;
+        let wav =
+            audio_io::encode_wav_bytes(&AudioBuffer::mono(sr, sig), ExportBitDepth::Pcm16).unwrap();
+        let req_up = format!(
+            "POST /api/upload?slot=host&name=sine_click.wav HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            wav.len()
+        );
+        let mut raw_up = req_up.into_bytes();
+        raw_up.extend_from_slice(&wav);
+        let (head_up, body_up) = http_exchange(addr, &raw_up);
+        assert!(head_up.starts_with("HTTP/1.1 200 OK"));
+        let orig_slot = parse_json(std::str::from_utf8(&body_up).unwrap()).unwrap();
+        let orig_rms = orig_slot
+            .get("rms_dbfs")
+            .and_then(JsonValue::as_f64)
+            .unwrap();
+        assert!(
+            orig_slot
+                .get("transient_events")
+                .and_then(JsonValue::as_f64)
+                .unwrap()
+                >= 1.0
+        );
+
+        // Bounce #1 with solo_transients: true -> strips the 440 Hz sine body, keeping only the click!
+        let (head_b1, body_b1) = post_json(
+            addr,
+            "/api/bounce",
+            br#"{"target_slot":"host","host_id":"host","solo_transients":true,"label":"Hits Pass"}"#,
+        );
+        assert!(head_b1.starts_with("HTTP/1.1 200 OK"));
+        let b1 = parse_json(std::str::from_utf8(&body_b1).unwrap()).unwrap();
+        assert_eq!(
+            b1.get("lineage").and_then(JsonValue::as_str),
+            Some("Hits Pass")
+        );
+        let b1_rms = b1.get("rms_dbfs").and_then(JsonValue::as_f64).unwrap();
+        assert!(
+            b1_rms < orig_rms - 10.0,
+            "solo_transients bounce should strip sustained 440 Hz sine: orig_rms={orig_rms}, b1_rms={b1_rms}"
+        );
+        assert!(
+            b1.get("transient_events")
+                .and_then(JsonValue::as_f64)
+                .unwrap()
+                >= 1.0
+        );
+
+        // Bounce #2 with solo_dust: true -> strips the transient click too and accumulates pass #2 in lineage!
+        let (head_b2, body_b2) = post_json(
+            addr,
+            "/api/bounce",
+            br#"{"target_slot":"host","host_id":"host","solo_dust":true,"label":"Dust Pass"}"#,
+        );
+        assert!(head_b2.starts_with("HTTP/1.1 200 OK"));
+        let b2 = parse_json(std::str::from_utf8(&body_b2).unwrap()).unwrap();
+        let lin2 = b2.get("lineage").and_then(JsonValue::as_str).unwrap();
+        assert!(lin2.contains("Hits Pass"), "got {lin2}");
+        assert!(lin2.contains("Dust Pass"), "got {lin2}");
+        assert!(lin2.contains("#2"), "got {lin2}");
+        let b2_rms = b2.get("rms_dbfs").and_then(JsonValue::as_f64).unwrap();
+        assert!(
+            b2_rms < b1_rms - 10.0,
+            "solo_dust bounce after solo_transients should drop transient energy too: b1_rms={b1_rms}, b2_rms={b2_rms}"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn preview_supports_slot_preset_partial_merge_telemetry_json_and_float32() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sacredwaves_wb_prev_m3_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let (addr, _state) = start_test_server(&tmp_dir);
+
+        let (head_a, _) = post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner2","slot":"custom_slot","max_seconds":0.4}"#,
         );
         assert!(head_a.starts_with("HTTP/1.1 200 OK"));
 
-        // Verify direct render_from_request cancellation when preview_gen advances past my_gen.
-        let my_gen = state.preview_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        state.preview_gen.fetch_add(1, Ordering::SeqCst);
-        let req_json = parse_json(r#"{"mode":"single","host_id":"host"}"#).unwrap();
-        let res = render_from_request(
-            &state,
-            &req_json,
-            LayerMask::default(),
-            Some((&state.preview_gen, my_gen)),
+        // Unknown preset without params -> 400
+        let (head_bad_p, _) = post_json(
+            addr,
+            "/api/preview",
+            br#"{"slot":"custom_slot","preset":"nonexistent_preset"}"#,
         );
-        assert!(matches!(res, Err((499, _, _))));
+        assert!(head_bad_p.starts_with("HTTP/1.1 400"));
+
+        // slot alias + preset + partial params merge + ?telemetry=json (no RIFF WAV bytes)
+        let (head_tel, body_tel) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"slot":"custom_slot","preset":"02_inharmonic_glass_bell","params":{"output_gain_db":-3.0}}"#,
+        );
+        assert!(head_tel.starts_with("HTTP/1.1 200 OK"));
+        assert!(head_tel.contains("application/json"));
+        assert!(!body_tel.starts_with(b"RIFF"));
+        let tel_json = parse_json(std::str::from_utf8(&body_tel).unwrap()).unwrap();
+        assert!(tel_json.get("crest_factor_db").is_some());
+        assert!(tel_json.get("channel_peaks_dbfs").is_some());
+        assert!(tel_json.get("channel_rms_dbfs").is_some());
+        assert!(tel_json.get("limited_samples").is_some());
+        assert!(tel_json.get("over_0dbfs_samples").is_some());
+        assert!(tel_json.get("pre_ceiling_peak_dbfs").is_some());
+        assert!(tel_json.get("sculpted_profile").is_some());
+
+        // Verify sculpted_histogram registers +6 dB output_gain_db (~4x energy vs 0 dB)
+        let (_, body_t0) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"slot":"custom_slot","params":{"output_gain_db":0.0}}"#,
+        );
+        let (_, body_t6) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"slot":"custom_slot","params":{"output_gain_db":6.0,"bypass_ceiling":true}}"#,
+        );
+        let sum_hist = |b: &[u8]| -> f64 {
+            parse_json(std::str::from_utf8(b).unwrap())
+                .unwrap()
+                .get("sculpted_histogram")
+                .and_then(JsonValue::as_array)
+                .unwrap()
+                .iter()
+                .filter_map(JsonValue::as_f64)
+                .sum()
+        };
+        let e0 = sum_hist(&body_t0);
+        let e6 = sum_hist(&body_t6);
+        assert!(
+            e6 > e0 * 3.5 && e6 < e0 * 4.5,
+            "expected +6 dB histogram energy ~4x 0 dB: e0={e0}, e6={e6}"
+        );
+
+        // bit_depth: 32 + bypass_ceiling + output_gain_db: 12 -> 32-bit Float WAV preserving > 1.0 peaks & X-Over-0dbfs-Samples > 0
+        let (head_32f, body_32f) = post_json(
+            addr,
+            "/api/preview",
+            br#"{"slot":"custom_slot","bit_depth":32,"params":{"output_gain_db":12.0,"bypass_ceiling":true}}"#,
+        );
+        assert!(head_32f.starts_with("HTTP/1.1 200 OK"));
+        assert!(body_32f.starts_with(b"RIFF"));
+        assert_eq!(&body_32f[34..36], &[32, 0], "expected 32 bits per sample");
+        let decoded_32f = audio_io::load_audio_bytes(&body_32f, Some("wav")).unwrap();
+        assert!(
+            decoded_32f.peak() > 1.2,
+            "expected Float32 preview WAV to preserve > 0 dBFS peak, got {}",
+            decoded_32f.peak()
+        );
+        let over0: usize = header_value(&head_32f, "X-Over-0dbfs-Samples")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(over0 > 0, "expected >0 over-0dBFS samples at +12 dB bypass");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn validation_exports_subdirs_collision_filenames_and_bind_hook() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sacredwaves_wb_val_m3_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub_dir = tmp_dir.join("session_a");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let (addr, _state) = start_test_server(&tmp_dir);
+
+        // Invalid fft_size on /api/analyze and /api/upload -> 400
+        let (h_fft1, _) = post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner1","fft_size":1024}"#,
+        );
+        assert!(h_fft1.starts_with("HTTP/1.1 400"));
+
+        let wav = audio_io::encode_wav_bytes(
+            &AudioBuffer::mono(44_100, vec![0.25; 2048]),
+            ExportBitDepth::Pcm16,
+        )
+        .unwrap();
+        let req_bad_max = format!(
+            "POST /api/upload?slot=host&max_seconds=abc HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            wav.len()
+        );
+        let mut raw_req = req_bad_max.into_bytes();
+        raw_req.extend_from_slice(&wav);
+        let (h_max, _) = http_exchange(addr, &raw_req);
+        assert!(h_max.starts_with("HTTP/1.1 400"));
+
+        let req_bad_fft = format!(
+            "POST /api/upload?slot=host&fft_size=512 HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            wav.len()
+        );
+        let mut raw_req2 = req_bad_fft.into_bytes();
+        raw_req2.extend_from_slice(&wav);
+        let (h_fft2, _) = http_exchange(addr, &raw_req2);
+        assert!(h_fft2.starts_with("HTTP/1.1 400"));
+
+        // Valid upload + collision-safe export filenames
+        let req_ok = format!(
+            "POST /api/upload?slot=host&name=take1.wav&max_seconds=0 HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            wav.len()
+        );
+        let mut raw_ok = req_ok.into_bytes();
+        raw_ok.extend_from_slice(&wav);
+        let (h_up, b_up) = http_exchange(addr, &raw_ok);
+        assert!(h_up.starts_with("HTTP/1.1 200 OK"));
+        let up_json = parse_json(std::str::from_utf8(&b_up).unwrap()).unwrap();
+        assert!(matches!(up_json.get("cli_path"), Some(JsonValue::Null)));
+
+        let (_, b_e1) = post_json(
+            addr,
+            "/api/export",
+            br#"{"host_id":"host","preset":"01_unedited_rebuild","bit_depth":24}"#,
+        );
+        let (_, b_e2) = post_json(
+            addr,
+            "/api/export",
+            br#"{"host_id":"host","preset":"01_unedited_rebuild","bit_depth":24}"#,
+        );
+        let f1 = parse_json(std::str::from_utf8(&b_e1).unwrap())
+            .unwrap()
+            .get("filename")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .to_string();
+        let f2 = parse_json(std::str::from_utf8(&b_e2).unwrap())
+            .unwrap()
+            .get("filename")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .to_string();
+        assert_ne!(f1, f2);
+        assert!(
+            f2.ends_with("_01.wav"),
+            "expected _01 collision suffix, got {f2}"
+        );
+
+        // Subdirectory export GET/HEAD + fixtures download_url
+        audio_io::save_wav(
+            sub_dir.join("nested.wav"),
+            &AudioBuffer::mono(44_100, vec![0.1; 1024]),
+            ExportBitDepth::Pcm16,
+        )
+        .unwrap();
+        let (h_fix, b_fix) = http_exchange(
+            addr,
+            b"GET /api/fixtures HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(h_fix.starts_with("HTTP/1.1 200 OK"));
+        let fix_str = std::str::from_utf8(&b_fix).unwrap();
+        assert!(
+            fix_str.contains("/api/exports/session_a/nested.wav"),
+            "missing subdirectory download_url in {fix_str}"
+        );
+
+        let (h_sub_h, b_sub_h) = http_exchange(
+            addr,
+            b"HEAD /api/exports/session_a/nested.wav HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(h_sub_h.starts_with("HTTP/1.1 200 OK"));
+        assert!(b_sub_h.is_empty());
+
+        let (h_sub_g, b_sub_g) = http_exchange(
+            addr,
+            b"GET /api/exports/session_a/nested.wav HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(h_sub_g.starts_with("HTTP/1.1 200 OK"));
+        assert!(b_sub_g.starts_with(b"RIFF"));
+
+        // Bind-first AddrInUse hint check + ephemeral port 0 hook check
+        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+        let err = serve_workbench_with_hook(busy_port, &tmp_dir, true, |_| {}).unwrap_err();
+        let err_msg = err.to_string();
+        assert!(err_msg.contains("--port 7880 --open"), "got: {err_msg}");
+        assert!(err_msg.contains("--port 0"), "got: {err_msg}");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tmp_ephemeral = tmp_dir.join("ephemeral_exports");
+        thread::spawn(move || {
+            let _ = serve_workbench_with_hook(0, &tmp_ephemeral, true, move |p| {
+                let _ = tx.send(p);
+            });
+        });
+        let bound_port = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(bound_port > 0);
+        let ephem_addr: std::net::SocketAddr = format!("127.0.0.1:{bound_port}").parse().unwrap();
+        let (h_ephem, b_ephem) = http_exchange(
+            ephem_addr,
+            b"GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(h_ephem.starts_with("HTTP/1.1 200 OK"));
+        assert!(String::from_utf8_lossy(&b_ephem).contains("\"status\":\"ok\""));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
