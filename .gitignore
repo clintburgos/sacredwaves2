@@ -1,0 +1,19 @@
+# Rust build outputs
+target/
+**/*.rs.bk
+
+# Lean build & package cache
+proofs/.lake/
+proofs/build/
+
+# Temporary analysis/render caches & large WAV outputs
+exports/
+renders/
+*.cache
+*.tmp
+
+# OS & editor junk
+.DS_Store
+.AppleDouble
+.LSOverride
+*.swp

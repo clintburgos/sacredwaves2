@@ -1,0 +1,13 @@
+[package]
+name = "sacredwaves_core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+hound = "3.5"
+symphonia = { version = "0.5", features = ["wav", "pcm", "flac", "aac", "isomp4"] }
+rustfft = "6.1"
+num-complex = "0.4"
+
+[dev-dependencies]
+proptest = "1.6"

@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/sacredwaves_core", "crates/sacredwaves_cli"]
+resolver = "2"
