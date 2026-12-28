@@ -1,3 +1,13 @@
 [workspace]
 members = ["crates/sacredwaves_core", "crates/sacredwaves_cli"]
 resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+repository = "https://github.com/clintburgos/sacredwaves2"
+homepage = "https://github.com/clintburgos/sacredwaves2"
+keywords = ["audio", "dsp", "psychoacoustics", "synthesis", "erb"]
+categories = ["multimedia::audio", "science"]

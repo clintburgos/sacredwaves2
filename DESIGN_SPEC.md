@@ -81,8 +81,8 @@ Every analyzed recording `x(t)` separates into three physical morphologies in pe
 ## Two-Gate Verification & 4-Corner Real-Audio Torture Suite
 
 1. **Gate 1 — Non-Stale Lean 4 + Runtime Property Gate:** `lake build` passes with zero `sorry` and zero custom axioms, and `cargo test` executes `theorem_gate.rs`, failing CI if any Lean theorem lacks a passing randomized Rust property test or violates perceptual energy, phase-continuity, or transient crest-factor bounds.
-2. **Gate 2 — Automatic 4-Corner Real-Audio Torture Renders (30-Second Human Ear Check):** Every milestone auto-renders an audition folder (`Unedited Perceptual Rebuild`, `Inharmonic Glass/Bell Stretch`, `Per-Layer Squeeze & Warmth`, `Digital Fracture`, `Body-Only / Dust-Only`) across four real corner fixtures from disk:
-   - **Sharp Percussive Loop:** `~/RustroverProjects/brut/samples/Loop HipHop.wav`
-   - **Polyphonic Melodic / Chord / Vocal Stem:** Curated `Noisy Brain` / `Vday 2023` musical stem
-   - **Chaotic Micro-Texture:** `~/Music/suno sounds/A Skittering Self-conscious Creature, Fluttering About At Varying Rates, From... (1).wav`
-   - **Deep Sub-Bass Pulse:** `~/Music/suno sounds/Undulating Dark Depth, Like A Sea Creature Thrashing Thousands Of Miles Away,... (1).wav`
+2. **Gate 2 — Automatic 4-Corner Real-Audio Torture Renders (30-Second Human Ear Check):** Every milestone auto-renders an audition folder (`Unedited Perceptual Rebuild`, `Inharmonic Glass/Bell Stretch`, `Per-Layer Squeeze & Warmth`, `Digital Fracture`, `Body-Only / Dust-Only / Hits-Only`, plus Phase 4 Chimeras) across four corner fixtures resolved from `$SACREDWAVES_FIXTURES_DIR` (or the deterministic built-in `demo:corner1..4` fixtures when `--synthetic` or no external fixture directory is provided):
+   - **Sharp Percussive Loop (`demo:corner1_percussive` / `corner1`):** Punchy drum loop with transient snap, 55/110 Hz bass groove, and subtle vinyl dust.
+   - **Polyphonic Melodic / Chord Stem (`demo:corner2_polyphonic` / `corner2`):** Lush stereo polyphonic chord progression with vibrato drift and room air.
+   - **Chaotic Micro-Texture (`demo:corner3_microtexture` / `corner3`):** Fluttering resonant click bursts, chirping formants, and stochastic grit.
+   - **Deep Sub-Bass Pulse (`demo:corner4_subbass` / `corner4`):** Clean 42–55 Hz sub-bass pulse paired with upper harmonic shimmer.

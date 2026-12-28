@@ -7,13 +7,16 @@ use std::path::PathBuf;
 use sacredwaves_core::audio_io::{
     encode_wav_bytes, load_audio, load_audio_bytes, trim_audio_seconds,
 };
-use sacredwaves_core::ear_space::erb_from_hz;
-use sacredwaves_core::resynth::PhaseCoherentSynthesizer;
+use sacredwaves_core::ear_space::{erb_from_hz, hz_from_erb, CosineEarFilterbank};
+use sacredwaves_core::nonlinear_chamber::apply_audio_warmth;
+use sacredwaves_core::resynth::{synthesize_dust_layer, PhaseCoherentSynthesizer};
 use sacredwaves_core::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams,
     CoherentSynthesizer, DefaultChimeraComposer, DefaultMacroExtractor,
-    DefaultMorphologyDecomposer, ExportBitDepth, MacroControls, MacroExtractor,
-    MorphologyDecomposer, NonlinearParams, PsychoParams, SculptParams, UnifiedAnatomyOperator,
+    DefaultMorphologyDecomposer, DustLayer, EarFilterbank, ExportBitDepth, LayerMask,
+    LayerWarmthState, MacroControls, MacroExtractor, MorphologyDecomposer, NonlinearParams,
+    PartialPoint, PartialTrack, PsychoParams, SculptParams, SoundAnatomy, TonalLayer,
+    TransientEvent, TransientLayer, UnifiedAnatomyOperator,
 };
 
 fn assert_all_finite(buf: &AudioBuffer, label: &str) {
@@ -108,6 +111,7 @@ fn probe_pure_silence_identity_and_extreme_excursions() {
                 fracture_steps: 1.0,
                 transient_duck_tonal: 1.0,
                 tonal_excite_dust: 1.0,
+                ..NonlinearParams::default()
             },
             psycho: PsychoParams {
                 dissonance_gravity: 3.0,
@@ -115,6 +119,7 @@ fn probe_pure_silence_identity_and_extreme_excursions() {
                 missing_fundamental: 2.0,
                 ..PsychoParams::default()
             },
+            ..SculptParams::default()
         };
 
         let ext_out = syn.synthesize(&op.apply(&anat, &extreme), extreme.macros.time_stretch);
@@ -366,6 +371,7 @@ fn probe_extreme_parameter_excursions_and_wav_export() {
                     missing_fundamental: 1.5,
                     ..PsychoParams::default()
                 },
+                ..SculptParams::default()
             };
 
             let sculpted = op.apply(&anat, &p);
@@ -420,45 +426,487 @@ fn probe_erb_zero_clamp_and_negative_pitch_shift() {
 
 #[test]
 fn regression_multichannel_m4a_load_and_e2e_decompose_synthesize() {
-    let Ok(home) = std::env::var("HOME") else {
-        return;
+    let dec = DefaultMorphologyDecomposer::new();
+    let syn = PhaseCoherentSynthesizer::new();
+
+    // Always run portable e2e load -> trim -> decompose -> synthesize on built-in demo audio.
+    let demo_buf = load_audio("demo:corner1_percussive").expect("load_audio demo:corner1");
+    let demo_slice = trim_audio_seconds(&demo_buf, Some(1.5));
+    let demo_anat = dec
+        .decompose(&demo_slice)
+        .expect("decompose 1.5s demo:corner1");
+    let demo_recon = syn.synthesize(&demo_anat, 1.0);
+    assert_eq!(demo_recon.sample_rate, demo_slice.sample_rate);
+    assert_eq!(demo_recon.channels.len(), demo_slice.channels.len());
+    assert_eq!(demo_recon.channels[0].len(), demo_slice.channels[0].len());
+    assert_all_finite(&demo_recon, "demo_corner1_e2e_synth");
+    assert!(null_db(&demo_slice, &demo_recon) < -35.0);
+
+    // Optional external M4A check when SACREDWAVES_TEST_M4A is configured on the host.
+    let m4a_path = match std::env::var("SACREDWAVES_TEST_M4A") {
+        Ok(p) if !p.trim().is_empty() => PathBuf::from(p),
+        _ => return,
     };
-    let m4a_path = PathBuf::from(home).join("Music/inspo-clips/chosen/light.m4a");
     if !m4a_path.exists() {
         return;
     }
 
-    let buf_path = load_audio(&m4a_path).expect("load_audio on light.m4a");
-    assert_eq!(buf_path.sample_rate, 48_000);
+    let buf_path = load_audio(&m4a_path).expect("load_audio on SACREDWAVES_TEST_M4A");
     assert_eq!(buf_path.channels.len(), 2);
     assert!(!buf_path.channels[0].is_empty());
-    assert_all_finite(&buf_path, "light_m4a_load_audio");
+    assert_all_finite(&buf_path, "test_m4a_load_audio");
 
-    let raw_bytes = fs::read(&m4a_path).expect("read light.m4a bytes");
+    let raw_bytes = fs::read(&m4a_path).expect("read SACREDWAVES_TEST_M4A bytes");
     let buf_bytes =
-        load_audio_bytes(&raw_bytes, Some("m4a")).expect("load_audio_bytes on light.m4a");
-    assert_eq!(buf_bytes.sample_rate, 48_000);
+        load_audio_bytes(&raw_bytes, Some("m4a")).expect("load_audio_bytes on test m4a");
+    assert_eq!(buf_bytes.sample_rate, buf_path.sample_rate);
     assert_eq!(buf_bytes.channels.len(), 2);
     assert_eq!(buf_bytes.channels[0].len(), buf_path.channels[0].len());
-    assert_all_finite(&buf_bytes, "light_m4a_load_audio_bytes");
+    assert_all_finite(&buf_bytes, "test_m4a_load_audio_bytes");
 
     let slice = trim_audio_seconds(&buf_path, Some(2.0));
-    assert_eq!(slice.channels[0].len(), 96_000);
-
-    let dec = DefaultMorphologyDecomposer::new();
-    let syn = PhaseCoherentSynthesizer::new();
     let anat = dec
         .decompose(&slice)
-        .expect("decompose 2s slice of light.m4a");
+        .expect("decompose 2s slice of SACREDWAVES_TEST_M4A");
     let recon = syn.synthesize(&anat, 1.0);
-    assert_eq!(recon.sample_rate, 48_000);
+    assert_eq!(recon.sample_rate, slice.sample_rate);
     assert_eq!(recon.channels.len(), 2);
     assert_eq!(recon.channels[0].len(), slice.channels[0].len());
-    assert_all_finite(&recon, "light_m4a_2s_e2e_synth");
+    assert_all_finite(&recon, "test_m4a_2s_e2e_synth");
     assert!(
         buffer_rms(&recon) > 1e-4,
-        "synthesized light.m4a unexpectedly silent"
+        "synthesized SACREDWAVES_TEST_M4A unexpectedly silent"
     );
     let db = null_db(&slice, &recon);
-    assert!(db < -35.0, "light.m4a 2s identity rebuild null={db:.2} dB");
+    assert!(
+        db < -35.0,
+        "SACREDWAVES_TEST_M4A 2s identity rebuild null={db:.2} dB"
+    );
+}
+
+#[test]
+fn regression_soft_ceiling_and_bypass_ceiling() {
+    let dec = DefaultMorphologyDecomposer::new();
+    let op = UnifiedAnatomyOperator::new();
+    let syn = PhaseCoherentSynthesizer::new();
+
+    // 1. Near-full-scale 0.9999 signal under 01_unedited_rebuild has zero ceiling squash.
+    let sr = 48_000u32;
+    let len = 4_096usize;
+    let mut pulse = vec![0.0_f64; len];
+    pulse[2_048] = 0.9999;
+    pulse[2_049] = -0.9999;
+    let buf = AudioBuffer::mono(sr, pulse);
+    let anat = dec.decompose(&buf).expect("decompose 0.9999 pulse");
+    let rebuild_params = SculptParams::from_preset("01_unedited_rebuild").unwrap();
+    let sculpted = op.apply(&anat, &rebuild_params);
+    let res = syn
+        .synthesize_with_stats(&sculpted, 1.0, 0.0, false, LayerMask::default(), None)
+        .unwrap();
+    assert_eq!(
+        res.ceiling_samples, 0,
+        "01_unedited_rebuild of 0.9999 signal triggered soft_ceiling ({} samples)",
+        res.ceiling_samples
+    );
+    assert!((res.audio.channels[0][2_048] - 0.9999).abs() < 1e-3);
+
+    // Direct 0.9999 transient anatomy passes untouched without ceiling squash.
+    let grid = CosineEarFilterbank::new(sr, 2048, 512, 48).grid().clone();
+    let direct_anat = SoundAnatomy {
+        sample_rate: sr,
+        num_channels: 1,
+        total_samples: 1024,
+        grid,
+        tonal: TonalLayer { tracks: vec![] },
+        transients: TransientLayer {
+            events: vec![TransientEvent {
+                id: 1,
+                channel: 0,
+                peak_sample: 512,
+                frame_index: 1,
+                duration_samples: 3,
+                band_energies: vec![0.5; 48],
+                local_waveform: vec![0.9999, -0.9999, 0.5],
+            }],
+        },
+        dust: DustLayer {
+            num_frames: 2,
+            orig_band_envelopes: vec![vec![vec![0.0; 2]; 48]],
+            band_envelopes: vec![vec![vec![0.0; 2]; 48]],
+            raw_residual: vec![vec![0.0; 1024]],
+        },
+        tonal_warmth: LayerWarmthState::default(),
+        transient_warmth: LayerWarmthState::default(),
+        dust_warmth: LayerWarmthState::default(),
+    };
+    let direct_out = syn.synthesize_with_options(&direct_anat, 1.0, 0.0, false);
+    assert_eq!(direct_out.channels[0][511], 0.9999);
+    assert_eq!(direct_out.channels[0][512], -0.9999);
+
+    // 2. bypass_ceiling: true passes > 1.0 values untouched via synthesize_with_options.
+    let limited = syn.synthesize_with_options(&direct_anat, 1.0, 6.0, false);
+    let bypassed = syn.synthesize_with_options(&direct_anat, 1.0, 6.0, true);
+    let expected_gain = 10.0_f64.powf(6.0 / 20.0);
+    assert!(limited.channels[0][511] <= 1.0 && limited.channels[0][511] > 0.9999);
+    assert!(
+        (bypassed.channels[0][511] - 0.9999 * expected_gain).abs() < 1e-12,
+        "bypass_ceiling did not pass >1.0 value untouched: got {}",
+        bypassed.channels[0][511]
+    );
+    assert!(
+        (bypassed.channels[0][512] + 0.9999 * expected_gain).abs() < 1e-12,
+        "bypass_ceiling did not pass <-1.0 value untouched: got {}",
+        bypassed.channels[0][512]
+    );
+}
+
+#[test]
+fn regression_dust_mix_zero_mutes_excite_dust_and_energy_ratio() {
+    let buf = load_audio("demo:corner2_polyphonic").expect("load demo:corner2");
+    let slice = trim_audio_seconds(&buf, Some(1.0));
+    let dec = DefaultMorphologyDecomposer::new();
+    let op = UnifiedAnatomyOperator::new();
+    let syn = PhaseCoherentSynthesizer::new();
+    let ext = DefaultMacroExtractor::new();
+
+    let anat = dec.decompose(&slice).expect("decompose corner2");
+    let params = SculptParams {
+        macros: MacroControls {
+            dust_mix: 0.0,
+            ..MacroControls::default()
+        },
+        nonlinear: NonlinearParams {
+            tonal_excite_dust: 1.0,
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    };
+
+    let sculpted = op.apply(&anat, &params);
+    let profile = ext.extract_summary(&sculpted);
+    assert_eq!(
+        profile.dust_energy_ratio, 0.0,
+        "dust_mix=0.0 with tonal_excite_dust>0 must yield dust_energy_ratio == 0.0"
+    );
+
+    let dust_only = syn
+        .synthesize_with_stats(
+            &sculpted,
+            1.0,
+            0.0,
+            false,
+            LayerMask {
+                tonal: false,
+                transients: false,
+                dust: true,
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(dust_only.layer_energies[2], 0.0);
+    assert_eq!(buffer_rms(&dust_only.audio), 0.0);
+}
+
+#[test]
+fn regression_transient_nonlinear_zero_preserves_crest() {
+    let buf = load_audio("demo:corner1_percussive").expect("load demo:corner1");
+    let slice = trim_audio_seconds(&buf, Some(1.0));
+    let dec = DefaultMorphologyDecomposer::new();
+    let op = UnifiedAnatomyOperator::new();
+    let syn = PhaseCoherentSynthesizer::new();
+
+    let anat = dec.decompose(&slice).expect("decompose corner1");
+    assert!(
+        !anat.transients.events.is_empty(),
+        "demo:corner1 must contain transient events"
+    );
+
+    let params = SculptParams {
+        macros: MacroControls {
+            tonal_mix: 0.0,
+            dust_mix: 0.0,
+            hit_punch: 1.0,
+            ..MacroControls::default()
+        },
+        nonlinear: NonlinearParams {
+            squeeze_amount: 1.0,
+            squeeze_ratio: 16.0,
+            warmth_drive: 4.0,
+            warmth_asymmetry: 0.75,
+            fracture_steps: 0.8,
+            transient_nonlinear: 0.0,
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    };
+
+    let sculpted = op.apply(&anat, &params);
+    assert_eq!(sculpted.transient_warmth.drive, 0.0);
+    for (orig, after) in anat
+        .transients
+        .events
+        .iter()
+        .zip(&sculpted.transients.events)
+    {
+        assert_eq!(orig.local_waveform, after.local_waveform);
+    }
+
+    let trans_mask = LayerMask {
+        tonal: false,
+        transients: true,
+        dust: false,
+    };
+    let raw_trans = syn
+        .synthesize_with_stats(&anat, 1.0, 0.0, false, trans_mask, None)
+        .unwrap()
+        .audio;
+    let sculpted_trans = syn
+        .synthesize_with_stats(&sculpted, 1.0, 0.0, false, trans_mask, None)
+        .unwrap()
+        .audio;
+
+    let crest = |b: &AudioBuffer| -> f64 {
+        let peak = b
+            .channels
+            .iter()
+            .flat_map(|c| c.iter())
+            .map(|s| s.abs())
+            .fold(0.0_f64, f64::max);
+        peak / buffer_rms(b).max(1e-18)
+    };
+    assert!(
+        (crest(&raw_trans) - crest(&sculpted_trans)).abs() < 1e-12,
+        "transient_nonlinear=0.0 altered transient crest factor"
+    );
+}
+
+#[test]
+fn regression_audio_warmth_chord_rms_and_continuity() {
+    let sr = 48_000.0;
+    let n = 4_800usize;
+    let chord: Vec<f64> = (0..n)
+        .map(|i| {
+            let t = i as f64 / sr;
+            0.22 * (2.0 * PI * 261.63 * t).sin()
+                + 0.22 * (2.0 * PI * 329.63 * t).sin()
+                + 0.22 * (2.0 * PI * 392.00 * t).sin()
+                + 0.18 * (2.0 * PI * 493.88 * t).sin()
+        })
+        .collect();
+    let in_rms = (chord.iter().map(|s| s * s).sum::<f64>() / n as f64).sqrt();
+
+    for &asym in &[-0.8_f64, 0.0, 0.8] {
+        let out: Vec<f64> = chord
+            .iter()
+            .map(|&s| apply_audio_warmth(0.25, asym, s))
+            .collect();
+        assert!(out.iter().all(|s| s.is_finite() && s.abs() < 1.0));
+        let out_rms = (out.iter().map(|s| s * s).sum::<f64>() / n as f64).sqrt();
+        let delta_db = 20.0 * (out_rms / in_rms).log10();
+        assert!(
+            delta_db.abs() <= 2.5,
+            "apply_audio_warmth(0.25, {asym}, chord) shifted RMS by {delta_db:.3} dB (> ±2.5 dB)"
+        );
+
+        for &x in &[-0.95_f64, -0.5, 0.0, 0.5, 0.95] {
+            let y = apply_audio_warmth(1e-4, asym, x);
+            assert!(
+                (y - x).abs() < 5e-4,
+                "discontinuity at drive=1e-4, asym={asym}, x={x}: y={y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn regression_4x_stretched_noise_no_ola_comb_filtering() {
+    let mut state = 0x9876_5432_10FE_DCBA_u64;
+    let noise: Vec<f64> = (0..16_384)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let u = ((state >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+            2.0 * u - 1.0
+        })
+        .collect();
+
+    let fb = CosineEarFilterbank::new(48_000, 2048, 512, 48);
+    let num_frames = 16_384 / 512;
+    let uniform_env = vec![vec![vec![0.5; num_frames]; 48]];
+    let dust = DustLayer {
+        num_frames,
+        orig_band_envelopes: uniform_env.clone(),
+        band_envelopes: uniform_env,
+        raw_residual: vec![noise],
+    };
+
+    let out = synthesize_dust_layer(&dust, &fb, 65_536, 4.0, LayerWarmthState::default());
+    let y = &out[0];
+    let lag = 384usize;
+    let mut num = 0.0_f64;
+    let mut den = 0.0_f64;
+    for i in 0..(y.len() - lag) {
+        num += y[i] * y[i + lag];
+        den += y[i] * y[i];
+    }
+    let acf = (num / den.max(1e-18)).abs();
+    assert!(
+        acf < 0.25,
+        "4.0x stretched noise lag-384 autocorrelation {acf:.4} >= 0.25 (periodic OLA comb filtering)"
+    );
+}
+
+#[test]
+fn regression_sub_lock_95hz_protects_tilt_and_erb_fracture() {
+    let op = UnifiedAnatomyOperator::new();
+    let fb = CosineEarFilterbank::new(48_000, 2048, 512, 48);
+    let grid = fb.grid().clone();
+
+    let erb_60 = erb_from_hz(60.0);
+    let erb_90 = erb_from_hz(90.0);
+    let erb_4k = erb_from_hz(4000.0);
+    let make_track = |id: u64, erb: f64, amp: f64| PartialTrack {
+        id,
+        channel: 0,
+        onset_frame: 0,
+        onset_phase: 0.0,
+        points: (0..6)
+            .map(|frame| PartialPoint {
+                frame,
+                erb_smooth: erb,
+                erb_drift: 0.05,
+                amp_smooth: amp,
+                amp_drift: 0.02,
+                inst_phase: 0.0,
+            })
+            .collect(),
+    };
+
+    let anat = SoundAnatomy {
+        sample_rate: 48_000,
+        num_channels: 1,
+        total_samples: 6 * 512,
+        grid,
+        tonal: TonalLayer {
+            tracks: vec![
+                make_track(1, erb_60, 0.7),
+                make_track(2, erb_90, 0.6),
+                make_track(3, erb_4k, 0.5),
+            ],
+        },
+        transients: TransientLayer { events: vec![] },
+        dust: DustLayer {
+            num_frames: 6,
+            orig_band_envelopes: vec![vec![vec![0.0; 6]; 48]],
+            band_envelopes: vec![vec![vec![0.0; 6]; 48]],
+            raw_residual: vec![vec![0.0; 6 * 512]],
+        },
+        tonal_warmth: LayerWarmthState::default(),
+        transient_warmth: LayerWarmthState::default(),
+        dust_warmth: LayerWarmthState::default(),
+    };
+
+    // 1. Sub lock protects < 95 Hz partials from tone_body_tilt while tilting >= 95 Hz.
+    let tilt_params = SculptParams {
+        macros: MacroControls {
+            sub_lock: 1.0,
+            tone_body_tilt: -1.0,
+            ..MacroControls::default()
+        },
+        psycho: PsychoParams {
+            sub_clean_cutoff_hz: 95.0,
+            ..PsychoParams::default()
+        },
+        ..SculptParams::default()
+    };
+    let tilted = op.apply(&anat, &tilt_params);
+    assert!((tilted.tonal.tracks[0].points[0].amp_smooth - 0.7).abs() < 1e-12);
+    assert!((tilted.tonal.tracks[1].points[0].amp_smooth - 0.6).abs() < 1e-12);
+    assert!(tilted.tonal.tracks[2].points[0].amp_smooth < 0.5);
+
+    // 2. Sub lock protects < 95 Hz partials from Phase 2 ERB fracture while quantizing >= 95 Hz.
+    let frac_params = SculptParams {
+        macros: MacroControls {
+            sub_lock: 1.0,
+            tone_body_tilt: 0.5,
+            ..MacroControls::default()
+        },
+        nonlinear: NonlinearParams {
+            fracture_steps: 0.75,
+            ..NonlinearParams::default()
+        },
+        psycho: PsychoParams {
+            sub_clean_cutoff_hz: 95.0,
+            ..PsychoParams::default()
+        },
+        ..SculptParams::default()
+    };
+    let fractured = op.apply(&anat, &frac_params);
+    assert!((hz_from_erb(fractured.tonal.tracks[0].points[0].erb_smooth) - 60.0).abs() < 1e-9);
+    assert!((hz_from_erb(fractured.tonal.tracks[1].points[0].erb_smooth) - 90.0).abs() < 1e-9);
+    assert!(
+        (fractured.tonal.tracks[2].points[0].erb_smooth - erb_4k).abs() > 1e-3,
+        "4000 Hz upper partial should be quantized by Phase 2 ERB fracture"
+    );
+}
+
+#[test]
+fn regression_macro_profile_ratios_and_loudness_bounds() {
+    let dec = DefaultMorphologyDecomposer::new();
+    let ext = DefaultMacroExtractor::new();
+
+    for uri in [
+        "demo:corner1_percussive",
+        "demo:corner2_polyphonic",
+        "demo:corner3_microtexture",
+        "demo:corner4_subbass",
+    ] {
+        let buf = trim_audio_seconds(&load_audio(uri).expect("load demo"), Some(1.0));
+        let anat = dec.decompose(&buf).expect("decompose demo");
+        let prof = ext.extract_summary(&anat);
+
+        let ratio_sum =
+            prof.tonal_energy_ratio + prof.transient_energy_ratio + prof.dust_energy_ratio;
+        assert!(
+            (ratio_sum - 1.0).abs() < 1e-6,
+            "[{uri}] energy ratios sum to {ratio_sum}, expected ~1.0"
+        );
+        for (idx, &v) in prof.band_loudness_histogram.iter().enumerate() {
+            assert!(
+                v.is_finite() && (0.0..=1.0).contains(&v),
+                "[{uri}] band_loudness_histogram[{idx}] out of [0, 1]: {v}"
+            );
+        }
+    }
+}
+
+#[test]
+fn regression_demo_corners_load_and_synthesize_cleanly() {
+    let dec = DefaultMorphologyDecomposer::new();
+    let op = UnifiedAnatomyOperator::new();
+    let syn = PhaseCoherentSynthesizer::new();
+    let preset = SculptParams::from_preset("02_inharmonic_glass_bell").unwrap();
+
+    for (uri, alias, expected_sr) in [
+        ("demo:corner1_percussive", "demo:corner1", 44_100u32),
+        ("demo:corner2_polyphonic", "demo:corner2", 48_000u32),
+        ("demo:corner3_microtexture", "demo:corner3", 48_000u32),
+        ("demo:corner4_subbass", "demo:corner4", 48_000u32),
+    ] {
+        let buf = load_audio(uri).expect("load canonical demo URI");
+        let buf_alias = load_audio(alias).expect("load short demo alias");
+        assert_eq!(buf.sample_rate, expected_sr);
+        assert_eq!(buf.channels.len(), 2);
+        assert_eq!(buf, buf_alias);
+
+        let slice = trim_audio_seconds(&buf, Some(0.5));
+        let anat = dec.decompose(&slice).expect("decompose demo corner");
+        let sculpted = op.apply(&anat, &preset);
+        let out = syn.synthesize(&sculpted, preset.macros.time_stretch);
+        assert_all_finite(&out, uri);
+        assert_eq!(out.sample_rate, expected_sr);
+        assert_eq!(out.channels.len(), 2);
+        assert!(buffer_rms(&out) > 1e-4, "[{uri}] synthesized silent");
+    }
 }

@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust Build, Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check no-default-features core build
+        run: cargo check -p sacredwaves_core --no-default-features
+
+      - name: Run workspace release tests and doctests
+        run: cargo test --workspace --release
+
+      - name: Run sculpt_demo example
+        run: cargo run --release -p sacredwaves_core --example sculpt_demo
+
+  lean:
+    name: Lean 4 Formal Proofs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup and build Lean 4 proofs
+        uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: proofs
+
+      - name: Verify Mathlib cache, build, and zero sorry or custom axioms
+        working-directory: proofs
+        run: |
+          lake exe cache get
+          lake build
+          if grep -rnE '\b(sorry|sorryAx|axiom)\b' SacredWaves.lean SacredWaves/; then
+            echo "error: forbidden sorry or custom axiom found in Lean proofs"
+            exit 1
+          fi

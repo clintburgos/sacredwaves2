@@ -1,6 +1,6 @@
 //! Per-layer dynamic squeeze, stepped lattice fracture, cross-layer coupling, and bounded asymmetric warmth.
 
-use crate::ear_space::erb_from_hz;
+use crate::ear_space::{erb_from_hz, hz_from_erb};
 use crate::types::{LayerWarmthState, NonlinearParams, SoundAnatomy};
 
 #[inline]
@@ -12,6 +12,7 @@ fn clamp_finite(value: f64, min: f64, max: f64) -> f64 {
     }
 }
 
+/// Bounded asymmetric hyperbolic tangent saturator (`asymmetricWarmth` in `NonlinearBounds.lean`).
 pub fn asymmetric_warmth(drive: f64, asymmetry: f64, x: f64) -> f64 {
     if drive <= 0.0 {
         return x;
@@ -19,6 +20,34 @@ pub fn asymmetric_warmth(drive: f64, asymmetry: f64, x: f64) -> f64 {
     let c = 0.4 * asymmetry.clamp(-1.0, 1.0);
     let tc = c.tanh();
     ((drive * x + c).tanh() - tc) / (1.0 + tc.abs())
+}
+
+/// Smooth unity-slope audio-layer saturator approaching `x` continuously as `drive -> 0+`
+/// while staying strictly bounded in `(-1.0, 1.0)` for all positive drives.
+pub fn apply_audio_warmth(drive: f64, asymmetry: f64, x: f64) -> f64 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    if !drive.is_finite() || drive <= 0.0 {
+        return x;
+    }
+    let p = 2.0 + 2.0 / drive.clamp(1e-3, 1.0);
+    let abs_x = x.abs();
+    let g = if abs_x <= 1.0 {
+        x / (1.0 + abs_x.powf(p)).powf(1.0 / p)
+    } else {
+        x.signum() / (1.0 + abs_x.powf(-p)).powf(1.0 / p)
+    };
+    let beta = drive / (drive + 0.25);
+    (1.0 - beta) * g + beta * asymmetric_warmth(1.0 + drive, asymmetry, x)
+}
+
+/// Nearest-grid quantization (`nearestFracture` in `NonlinearBounds.lean`) with error `<= step / 2`.
+pub fn nearest_fracture(step: f64, x: f64) -> f64 {
+    if step <= 0.0 || !step.is_finite() || !x.is_finite() {
+        return x;
+    }
+    step * (x / step).round()
 }
 
 pub fn bucket_squeeze(threshold: f64, ratio: f64, makeup: f64, x: f64) -> f64 {
@@ -90,9 +119,23 @@ fn project_erb_to_band_weights(erb: f64, band_centers: &[f64]) -> Option<(usize,
     Some((lo, w_lo, hi, w_hi))
 }
 
+/// Applies Phase 2 nonlinearities with default mute/sub-protection context.
 pub fn apply_nonlinear_chamber(
     anatomy: &SoundAnatomy,
     params: &NonlinearParams,
+    extreme_physics: bool,
+) -> SoundAnatomy {
+    apply_nonlinear_chamber_with_context(anatomy, params, false, 100.0, 0.0, extreme_physics)
+}
+
+/// Applies Phase 2 squeeze, lattice fracture, cross-layer coupling, and warmth state,
+/// respecting `dust_muted` and `< sub_clean_cutoff_hz` sub-bass pitch protection.
+pub fn apply_nonlinear_chamber_with_context(
+    anatomy: &SoundAnatomy,
+    params: &NonlinearParams,
+    dust_muted: bool,
+    sub_clean_cutoff_hz: f64,
+    effective_sub_clean: f64,
     extreme_physics: bool,
 ) -> SoundAnatomy {
     if params == &NonlinearParams::default() {
@@ -102,16 +145,27 @@ pub fn apply_nonlinear_chamber(
     let mut out = anatomy.clone();
 
     let squeeze_amt = clamp_finite(params.squeeze_amount, 0.0, 1.0);
-    let max_ratio = if extreme_physics { 64.0 } else { 16.0 };
+    let max_ratio = if extreme_physics { 32.0 } else { 16.0 };
     let squeeze_ratio = clamp_finite(params.squeeze_ratio, 1.0, max_ratio);
     let fracture_s = clamp_finite(params.fracture_steps, 0.0, 1.0);
     let duck_amt = clamp_finite(params.transient_duck_tonal, 0.0, 1.0);
+    let duck_dust_amt = clamp_finite(params.duck_dust, 0.0, 1.0);
     let excite_amt = clamp_finite(params.tonal_excite_dust, 0.0, 1.0);
+    let tonal_nl = clamp_finite(params.tonal_nonlinear, 0.0, 1.0);
+    let trans_nl = clamp_finite(params.transient_nonlinear, 0.0, 1.0);
+    let dust_nl = clamp_finite(params.dust_nonlinear, 0.0, 1.0);
+
+    let sub_clean = clamp_finite(effective_sub_clean, 0.0, 1.0);
+    let cutoff_hz = if sub_clean_cutoff_hz.is_finite() {
+        sub_clean_cutoff_hz.max(0.0)
+    } else {
+        100.0
+    };
 
     // a) Per-bucket dynamic squeeze independently per partial, dust band, and transient event.
-    if squeeze_amt > 0.0 && squeeze_ratio > 1.0 {
-        let (rel_t, makeup) = squeeze_params(squeeze_amt, squeeze_ratio);
-
+    let eff_tonal_squeeze = squeeze_amt * tonal_nl;
+    if eff_tonal_squeeze > 0.0 && squeeze_ratio > 1.0 {
+        let (rel_t, makeup) = squeeze_params(eff_tonal_squeeze, squeeze_ratio);
         for track in &mut out.tonal.tracks {
             let peak = track
                 .points
@@ -126,7 +180,11 @@ pub fn apply_nonlinear_chamber(
                 }
             }
         }
+    }
 
+    let eff_dust_squeeze = squeeze_amt * dust_nl;
+    if eff_dust_squeeze > 0.0 && squeeze_ratio > 1.0 {
+        let (rel_t, makeup) = squeeze_params(eff_dust_squeeze, squeeze_ratio);
         for ch_bands in &mut out.dust.band_envelopes {
             for band in ch_bands {
                 let peak = band.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
@@ -138,7 +196,11 @@ pub fn apply_nonlinear_chamber(
                 }
             }
         }
+    }
 
+    let eff_trans_squeeze = squeeze_amt * trans_nl;
+    if eff_trans_squeeze > 0.0 && squeeze_ratio > 1.0 {
+        let (rel_t, makeup) = squeeze_params(eff_trans_squeeze, squeeze_ratio);
         for ev in &mut out.transients.events {
             let peak = ev
                 .local_waveform
@@ -163,9 +225,10 @@ pub fn apply_nonlinear_chamber(
     }
 
     // b) Stepped digital fracture on partial amp_smooth, erb_smooth, and dust band_envelopes.
-    if fracture_s > 0.0 {
-        let delta_a = 0.02 + 0.25 * fracture_s;
-        let delta_e = 0.15 + 1.2 * fracture_s;
+    let eff_tonal_frac = fracture_s * tonal_nl;
+    if eff_tonal_frac > 0.0 {
+        let delta_a = 0.02 + 0.25 * eff_tonal_frac;
+        let delta_e = 0.15 + 1.2 * eff_tonal_frac;
 
         for track in &mut out.tonal.tracks {
             let peak = track
@@ -182,10 +245,22 @@ pub fn apply_nonlinear_chamber(
                     }
                     p.amp_smooth = new_amp;
                 }
-                p.erb_smooth = ((p.erb_smooth / delta_e).round() * delta_e).max(0.0);
+                let orig_erb = p.erb_smooth;
+                let orig_hz = hz_from_erb(orig_erb.max(0.0));
+                let sub_factor = if orig_hz < cutoff_hz {
+                    1.0 - sub_clean
+                } else {
+                    1.0
+                };
+                let quantized_erb = nearest_fracture(delta_e, orig_erb).max(0.0);
+                p.erb_smooth = (orig_erb + sub_factor * (quantized_erb - orig_erb)).max(0.0);
             }
         }
+    }
 
+    let eff_dust_frac = fracture_s * dust_nl;
+    if eff_dust_frac > 0.0 {
+        let delta_a = 0.02 + 0.25 * eff_dust_frac;
         for ch_bands in &mut out.dust.band_envelopes {
             for band in ch_bands {
                 let peak = band.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
@@ -214,7 +289,10 @@ pub fn apply_nonlinear_chamber(
         .max(out.total_samples.div_ceil(hop))
         .max(max_partial_frame + 1);
 
-    if duck_amt > 0.0 && !out.transients.events.is_empty() && num_frames > 0 {
+    if (duck_amt > 0.0 || duck_dust_amt > 0.0)
+        && !out.transients.events.is_empty()
+        && num_frames > 0
+    {
         let max_ev_peak = out
             .transients
             .events
@@ -262,18 +340,32 @@ pub fn apply_nonlinear_chamber(
                 e_trans[f] = env;
             }
 
-            for track in &mut out.tonal.tracks {
-                for p in &mut track.points {
-                    let e = e_trans.get(p.frame).copied().unwrap_or(0.0);
-                    let gain = transient_duck_gain(duck_amt, e);
-                    p.amp_smooth *= gain;
-                    p.amp_drift *= gain;
+            if duck_amt > 0.0 {
+                for track in &mut out.tonal.tracks {
+                    for p in &mut track.points {
+                        let e = e_trans.get(p.frame).copied().unwrap_or(0.0);
+                        let gain = transient_duck_gain(duck_amt, e);
+                        p.amp_smooth *= gain;
+                        p.amp_drift *= gain;
+                    }
+                }
+            }
+
+            if duck_dust_amt > 0.0 {
+                for ch_bands in &mut out.dust.band_envelopes {
+                    for band in ch_bands {
+                        for (f, env_val) in band.iter_mut().enumerate() {
+                            let e = e_trans.get(f).copied().unwrap_or(0.0);
+                            let gain = transient_duck_gain(duck_dust_amt, e);
+                            *env_val = (*env_val * gain).max(0.0);
+                        }
+                    }
                 }
             }
         }
     }
 
-    if excite_amt > 0.0 && !out.dust.band_envelopes.is_empty() {
+    if excite_amt > 0.0 && !dust_muted && !out.dust.band_envelopes.is_empty() {
         let num_ch = out.dust.band_envelopes.len();
         let num_bands = out.dust.band_envelopes[0].len();
         let dust_frames = out.dust.band_envelopes[0]
@@ -339,13 +431,20 @@ pub fn apply_nonlinear_chamber(
 
     // d) Per-layer warmth state applied inside CoherentSynthesizer before summation.
     let max_drive = if extreme_physics { 12.0 } else { 4.0 };
-    let warmth = LayerWarmthState {
-        drive: clamp_finite(params.warmth_drive, 0.0, max_drive),
-        asymmetry: clamp_finite(params.warmth_asymmetry, -1.0, 1.0),
+    let clamped_drive = clamp_finite(params.warmth_drive, 0.0, max_drive);
+    let asym = clamp_finite(params.warmth_asymmetry, -1.0, 1.0);
+    out.tonal_warmth = LayerWarmthState {
+        drive: clamped_drive * tonal_nl,
+        asymmetry: asym,
     };
-    out.tonal_warmth = warmth;
-    out.transient_warmth = warmth;
-    out.dust_warmth = warmth;
+    out.transient_warmth = LayerWarmthState {
+        drive: clamped_drive * trans_nl,
+        asymmetry: asym,
+    };
+    out.dust_warmth = LayerWarmthState {
+        drive: clamped_drive * dust_nl,
+        asymmetry: asym,
+    };
 
     out
 }
@@ -356,6 +455,7 @@ mod tests {
     use crate::types::{
         DustLayer, EarGrid, PartialPoint, PartialTrack, TonalLayer, TransientEvent, TransientLayer,
     };
+    use std::f64::consts::PI;
 
     fn dummy_anatomy() -> SoundAnatomy {
         let num_bands = 4;
@@ -443,6 +543,50 @@ mod tests {
     }
 
     #[test]
+    fn audio_warmth_preserves_chord_rms_and_small_drive_continuity() {
+        let sr = 48_000.0;
+        let n = 4800usize;
+        let chord: Vec<f64> = (0..n)
+            .map(|i| {
+                let t = i as f64 / sr;
+                0.22 * (2.0 * PI * 261.63 * t).sin()
+                    + 0.22 * (2.0 * PI * 329.63 * t).sin()
+                    + 0.22 * (2.0 * PI * 392.00 * t).sin()
+                    + 0.18 * (2.0 * PI * 493.88 * t).sin()
+            })
+            .collect();
+        let in_rms = (chord.iter().map(|s| s * s).sum::<f64>() / n as f64).sqrt();
+        for &asym in &[-0.8, 0.0, 0.8] {
+            let out: Vec<f64> = chord
+                .iter()
+                .map(|&s| apply_audio_warmth(0.25, asym, s))
+                .collect();
+            assert!(out.iter().all(|s| s.is_finite() && s.abs() < 1.0));
+            let out_rms = (out.iter().map(|s| s * s).sum::<f64>() / n as f64).sqrt();
+            let delta_db = 20.0 * (out_rms / in_rms).log10();
+            assert!(
+                delta_db.abs() <= 2.5,
+                "warmth drive=0.25 asym={asym} shifted chord RMS by {delta_db:.3} dB"
+            );
+        }
+
+        // Continuity at drive -> 0+ and exact zero-DC / unit bound
+        assert_eq!(apply_audio_warmth(0.0, 0.5, 0.95), 0.95);
+        assert_eq!(apply_audio_warmth(0.25, 0.9, 0.0), 0.0);
+        let small = apply_audio_warmth(1e-4, 0.5, 0.95);
+        assert!(
+            (small - 0.95).abs() < 5e-4,
+            "expected smooth continuity at drive=1e-4, got {small}"
+        );
+        let tiny = apply_audio_warmth(1e-9, 0.5, 0.95);
+        assert!(
+            (tiny - 0.95).abs() < 1e-8,
+            "expected drive -> 0+ convergence, got {tiny}"
+        );
+        assert!(apply_audio_warmth(0.01, 0.5, 10.0).abs() < 1.0);
+    }
+
+    #[test]
     fn squeeze_clamps_and_respects_bound() {
         for &(t, r, m, x) in &[
             (0.0, 0.5, -1.0, 0.5),
@@ -463,6 +607,12 @@ mod tests {
                 let q = stepped_fracture(step, x);
                 assert!(q.abs() <= x.abs(), "step={step}, x={x}, q={q}");
                 assert!((q - x).abs() <= step + 1e-12, "step={step}, x={x}, q={q}");
+
+                let nq = nearest_fracture(step, x);
+                assert!(
+                    (nq - x).abs() <= step * 0.5 + 1e-12,
+                    "nearest_fracture step={step}, x={x}, nq={nq}"
+                );
             }
         }
     }
@@ -503,6 +653,7 @@ mod tests {
             fracture_steps: 0.5,
             transient_duck_tonal: 0.8,
             tonal_excite_dust: 0.6,
+            ..NonlinearParams::default()
         };
         let std_out = apply_nonlinear_chamber(&a, &params, false);
         assert_eq!(std_out.tonal_warmth.drive, 4.0);
@@ -519,5 +670,41 @@ mod tests {
         assert!((ext_out.tonal.tracks[0].points[0].erb_smooth - 9.75).abs() < 1e-12);
         // Tonal excitation increases dust envelope near ERB 9.75 (bands 1 and 2)
         assert!(ext_out.dust.band_envelopes[0][2][0] > a.dust.band_envelopes[0][2][0]);
+    }
+
+    #[test]
+    fn context_respects_dust_muted_sub_protection_and_per_layer_nl() {
+        let mut a = dummy_anatomy();
+        a.tonal.tracks[0].points[0].erb_smooth = erb_from_hz(55.0);
+        // Simulate dust_mix = 0.0
+        for ch_b in &mut a.dust.band_envelopes {
+            for b in ch_b {
+                b.fill(0.0);
+            }
+        }
+        let params = NonlinearParams {
+            squeeze_amount: 0.8,
+            squeeze_ratio: 8.0,
+            warmth_drive: 3.0,
+            fracture_steps: 0.6,
+            tonal_excite_dust: 0.9,
+            transient_nonlinear: 0.0,
+            ..NonlinearParams::default()
+        };
+        let out = apply_nonlinear_chamber_with_context(&a, &params, true, 100.0, 1.0, false);
+        // dust_muted=true prevents shimmer injection
+        assert!(out.dust.band_envelopes[0]
+            .iter()
+            .flatten()
+            .all(|&v| v == 0.0));
+        // transient_nonlinear=0.0 preserves raw transient waveform and sets transient warmth drive to 0
+        assert_eq!(
+            out.transients.events[0].local_waveform,
+            a.transients.events[0].local_waveform
+        );
+        assert_eq!(out.transient_warmth.drive, 0.0);
+        assert_eq!(out.tonal_warmth.drive, 3.0);
+        // 55 Hz < 100 Hz with effective_sub_clean=1.0 is protected from ERB fracture
+        assert!((out.tonal.tracks[0].points[0].erb_smooth - erb_from_hz(55.0)).abs() < 1e-12);
     }
 }

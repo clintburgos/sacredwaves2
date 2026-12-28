@@ -44,6 +44,9 @@ pub fn transport_distribution(p_host: &[f64], p_donor: &[f64], t: f64) -> Vec<f6
     }
 
     let mut out = vec![0.0; n];
+    let mut flows = Vec::with_capacity(2 * n);
+    let mut src_indices = Vec::with_capacity(2 * n);
+    let mut dst_indices = Vec::with_capacity(2 * n);
     let mut i = 0usize;
     let mut j = 0usize;
     let mut rem_a = a[0];
@@ -66,15 +69,9 @@ pub fn transport_distribution(p_host: &[f64], p_donor: &[f64], t: f64) -> Vec<f6
         }
 
         let flow = rem_a.min(rem_b);
-        let z = ((1.0 - t) * (i as f64) + t * (j as f64)).clamp(0.0, (n - 1) as f64);
-        let lo = (z.floor() as usize).min(n - 1);
-        let frac = z - (lo as f64);
-        if lo + 1 < n {
-            out[lo] += flow * (1.0 - frac);
-            out[lo + 1] += flow * frac;
-        } else {
-            out[n - 1] += flow;
-        }
+        flows.push(flow);
+        src_indices.push(i as f64);
+        dst_indices.push(j as f64);
 
         if rem_a <= rem_b {
             rem_b -= flow;
@@ -88,6 +85,19 @@ pub fn transport_distribution(p_host: &[f64], p_donor: &[f64], t: f64) -> Vec<f6
             if j < n {
                 rem_b = b[j];
             }
+        }
+    }
+
+    let z_vec = quantile_displace(&src_indices, &dst_indices, t);
+    for (flow, z_raw) in flows.into_iter().zip(z_vec) {
+        let z = z_raw.clamp(0.0, (n - 1) as f64);
+        let lo = (z.floor() as usize).min(n - 1);
+        let frac = z - (lo as f64);
+        if lo + 1 < n {
+            out[lo] += flow * (1.0 - frac);
+            out[lo + 1] += flow * frac;
+        } else {
+            out[n - 1] += flow;
         }
     }
 

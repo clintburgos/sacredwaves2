@@ -1,11 +1,19 @@
 [package]
 name = "sacredwaves_cli"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "CLI and local HTTP workbench server for SacredWaves deterministic audio sculpting."
+readme = "../../README.md"
 
 [[bin]]
 name = "sacredwaves"
 path = "src/main.rs"
 
 [dependencies]
-sacredwaves_core = { path = "../sacredwaves_core" }
+sacredwaves_core = { path = "../sacredwaves_core", version = "0.1.0" }

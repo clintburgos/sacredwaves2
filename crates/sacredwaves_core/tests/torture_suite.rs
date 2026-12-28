@@ -13,24 +13,31 @@ use sacredwaves_core::{
     SoundAnatomy, UnifiedAnatomyOperator,
 };
 
-const REAL_CORNERS_REL: &[(&str, &str)] = &[
-    (
-        "corner1_percussive",
-        "RustroverProjects/brut/samples/Loop HipHop.wav",
-    ),
-    (
-        "corner2_polyphonic",
-        "Music/unreleased/Vday 2023/2. Bubu - Music for Cats.wav",
-    ),
-    (
-        "corner3_microtexture",
-        "Music/suno sounds/A Skittering Self-conscious Creature, Fluttering About At Varying Rates, From... (1).wav",
-    ),
-    (
-        "corner4_subbass",
-        "Music/suno sounds/Undulating Dark Depth, Like A Sea Creature Thrashing Thousands Of Miles Away,... (1).wav",
-    ),
+const DEMO_CORNERS: &[(&str, &str)] = &[
+    ("corner1_percussive", "demo:corner1_percussive"),
+    ("corner2_polyphonic", "demo:corner2_polyphonic"),
+    ("corner3_microtexture", "demo:corner3_microtexture"),
+    ("corner4_subbass", "demo:corner4_subbass"),
 ];
+
+fn resolve_corner_source(slug: &str, demo_uri: &str) -> PathBuf {
+    if let Ok(dir_str) = std::env::var("SACREDWAVES_FIXTURES_DIR") {
+        let trimmed = dir_str.trim();
+        if !trimmed.is_empty() {
+            let dir = PathBuf::from(trimmed);
+            let short = slug.split('_').next().unwrap_or(slug);
+            for stem in [slug, short] {
+                for ext in ["wav", "flac", "m4a", "aiff", "aif", "mp3", "ogg"] {
+                    let candidate = dir.join(format!("{stem}.{ext}"));
+                    if candidate.exists() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+    }
+    PathBuf::from(demo_uri)
+}
 
 fn spec_presets() -> Vec<(&'static str, SculptParams)> {
     let p1 = SculptParams::default();
@@ -439,27 +446,11 @@ fn torture_suite_synthetic_pipeline_and_presets() {
 }
 
 #[test]
-fn torture_suite_real_disk_fixtures_fast_slice() {
-    let Ok(home) = std::env::var("HOME") else {
-        return;
-    };
-    let home_dir = PathBuf::from(home);
-    let resolved: Vec<(&str, PathBuf)> = REAL_CORNERS_REL
+fn torture_suite_four_corner_fixtures_fast_slice() {
+    let resolved: Vec<(&str, PathBuf)> = DEMO_CORNERS
         .iter()
-        .map(|(name, rel)| (*name, home_dir.join(rel)))
+        .map(|(slug, uri)| (*slug, resolve_corner_source(slug, uri)))
         .collect();
-    let missing: Vec<PathBuf> = resolved
-        .iter()
-        .filter(|(_, p)| !p.exists())
-        .map(|(_, p)| p.clone())
-        .collect();
-    if !missing.is_empty() {
-        eprintln!(
-            "Skipping real-disk 4-corner fixture test (fixtures absent on this host): {:?}",
-            missing
-        );
-        return;
-    }
 
     let decomposer = DefaultMorphologyDecomposer::new();
     let operator = UnifiedAnatomyOperator::new();
@@ -467,8 +458,8 @@ fn torture_suite_real_disk_fixtures_fast_slice() {
     let synth = PhaseCoherentSynthesizer::new();
 
     let mut anatomies = Vec::with_capacity(resolved.len());
-    for (name, path) in &resolved {
-        let full = load_audio(path).unwrap_or_else(|e| panic!("load {}: {e}", path.display()));
+    for (name, source) in &resolved {
+        let full = load_audio(source).unwrap_or_else(|e| panic!("load {}: {e}", source.display()));
         let slice = slice_audio(&full, 2.5);
         let anat = decomposer
             .decompose(&slice)

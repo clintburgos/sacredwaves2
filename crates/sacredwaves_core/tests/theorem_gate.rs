@@ -1,5 +1,14 @@
 //! Property-based Lean-to-Rust 1-to-1 theorem coverage gate and runtime DSP invariant tests.
 
+// ℝ -> f64 IEEE-754 floating-point tolerances:
+// - Exact algebraic / transcendental roundtrips (ERB <-> Hz, phase telescope, W1 geodesic,
+//   nearest/stepped fracture, duck envelope, partition-of-unity energy): `1e-12` to `1e-9` scaled
+//   by `(1 + |x|)`.
+// - STFT / cosine filterbank perfect reconstruction & morphology split null residual: `< -90 dB`.
+// - Full decompose -> identity resynthesize pipeline: `< -35 dB` null residual, `<= ±0.5 dB` RMS drift.
+// - Time-stretch invariants: transient crest factor within `±1.5 dB`, second-difference phase
+//   continuity within `0.025` (unitary) or `0.03 * peak` (composite).
+
 use std::f64::consts::PI;
 use std::fs;
 use std::path::Path;
@@ -9,7 +18,7 @@ use proptest::prelude::*;
 use sacredwaves_core::chimera::{envelope_lerp, quantile_displace, transport_distribution};
 use sacredwaves_core::ear_space::{erb_from_hz, hz_from_erb, loudness_map, CosineEarFilterbank};
 use sacredwaves_core::nonlinear_chamber::{
-    asymmetric_warmth, bucket_squeeze, stepped_fracture, transient_duck_gain,
+    asymmetric_warmth, bucket_squeeze, nearest_fracture, stepped_fracture, transient_duck_gain,
 };
 use sacredwaves_core::psychoacoustics::{apply_sub_clean_lock, plomp_levelt_roughness};
 use sacredwaves_core::resynth::{integrate_phase, synthesize_tonal_layer};
@@ -20,13 +29,35 @@ use sacredwaves_core::{
     TonalLayer, TransientLayer, UnifiedAnatomyOperator,
 };
 
-const LEAN_MODULES: &[&str] = &[
-    "PerceptualScale.lean",
-    "Filterbank.lean",
-    "PhaseCoherence.lean",
-    "NonlinearBounds.lean",
-    "EnvelopeTransport.lean",
-];
+fn discover_lean_modules(proofs_root: &Path) -> Vec<String> {
+    let index_path = proofs_root.join("SacredWaves.lean");
+    let raw = fs::read_to_string(&index_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", index_path.display()));
+    let stripped = strip_lean_comments_and_strings(&raw);
+    let mut modules = Vec::new();
+    for line in stripped.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some("import") {
+            if let Some(target) = parts.next() {
+                if let Some(mod_name) = target.strip_prefix("SacredWaves.") {
+                    if !mod_name.is_empty()
+                        && mod_name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        modules.push(format!("{mod_name}.lean"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        !modules.is_empty(),
+        "no `import SacredWaves.<Mod>` lines discovered in {}",
+        index_path.display()
+    );
+    modules
+}
 
 fn shared_filterbank() -> &'static CosineEarFilterbank {
     static FB: OnceLock<CosineEarFilterbank> = OnceLock::new();
@@ -165,19 +196,154 @@ fn camel_to_snake(name: &str) -> String {
     out
 }
 
-fn has_prop_test_fn(gate_src: &str, snake_name: &str) -> bool {
-    let pat_paren = format!("fn prop_{snake_name}(");
-    let pat_space = format!("fn prop_{snake_name} ");
-    gate_src.contains(&pat_paren) || gate_src.contains(&pat_space)
+fn strip_rust_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+    let mut block_depth = 0usize;
+    let mut in_line_comment = false;
+    let mut in_string = false;
+
+    while i < len {
+        if in_line_comment {
+            if bytes[i] == b'\n' {
+                in_line_comment = false;
+                out.push('\n');
+            }
+            i += 1;
+            continue;
+        }
+        if block_depth > 0 {
+            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth += 1;
+                i += 2;
+                continue;
+            }
+            if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+                if block_depth == 0 {
+                    out.push(' ');
+                }
+                continue;
+            }
+            if bytes[i] == b'\n' {
+                out.push('\n');
+            }
+            i += 1;
+            continue;
+        }
+        if in_string {
+            if bytes[i] == b'\\' && i + 1 < len {
+                out.push(' ');
+                out.push(' ');
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_string = false;
+                out.push('"');
+            } else if bytes[i] == b'\n' {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+            i += 1;
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            block_depth = 1;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_string = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn has_active_prop_test_fn(gate_src: &str, snake_name: &str) -> bool {
+    let cleaned = strip_rust_comments(gate_src);
+    let needle = format!("fn prop_{snake_name}");
+    let mut search_from = 0usize;
+
+    while let Some(rel_idx) = cleaned[search_from..].find(&needle) {
+        let fn_start = search_from + rel_idx;
+        let after_idx = fn_start + needle.len();
+        search_from = after_idx;
+
+        let boundary_before = fn_start == 0
+            || !cleaned[..fn_start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let boundary_after = cleaned[after_idx..]
+            .chars()
+            .next()
+            .is_some_and(|c| c == '(' || c.is_ascii_whitespace());
+        if !boundary_before || !boundary_after {
+            continue;
+        }
+
+        // Walk backwards across consecutive `#[...]` attributes immediately preceding `fn`.
+        let mut cursor = fn_start;
+        let mut has_test_attr = false;
+        let mut has_ignore_attr = false;
+
+        loop {
+            let trimmed = cleaned[..cursor].trim_end();
+            if !trimmed.ends_with(']') {
+                break;
+            }
+            let Some(open_bracket) = trimmed.rfind('[') else {
+                break;
+            };
+            if !trimmed[..open_bracket].ends_with('#') {
+                break;
+            }
+            let hash_idx = open_bracket - 1;
+            let attr_inner: String = trimmed[open_bracket + 1..trimmed.len() - 1]
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            if attr_inner == "test" {
+                has_test_attr = true;
+            }
+            if attr_inner == "ignore" || attr_inner.starts_with("ignore=") {
+                has_ignore_attr = true;
+            }
+            cursor = hash_idx;
+        }
+
+        if has_test_attr && !has_ignore_attr {
+            return true;
+        }
+    }
+
+    false
 }
 
 #[test]
 fn lean_rust_1to1_theorem_coverage() {
-    let proofs_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let proofs_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
-        .join("proofs")
-        .join("SacredWaves");
+        .join("proofs");
+    let proofs_dir = proofs_root.join("SacredWaves");
+    let modules = discover_lean_modules(&proofs_root);
     let gate_src = include_str!("theorem_gate.rs");
 
     let mut total_theorems = 0usize;
@@ -185,7 +351,7 @@ fn lean_rust_1to1_theorem_coverage() {
     let mut forbidden_tokens = Vec::new();
     let mut empty_modules = Vec::new();
 
-    for module in LEAN_MODULES {
+    for module in &modules {
         let path = proofs_dir.join(module);
         let raw = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read Lean module {}: {e}", path.display()));
@@ -200,13 +366,13 @@ fn lean_rust_1to1_theorem_coverage() {
 
         let theorems = extract_lean_theorems(&stripped);
         if theorems.is_empty() {
-            empty_modules.push((*module).to_string());
+            empty_modules.push(module.clone());
         }
 
         for thm in theorems {
             total_theorems += 1;
             let snake = camel_to_snake(&thm);
-            if !has_prop_test_fn(gate_src, &snake) {
+            if !has_active_prop_test_fn(gate_src, &snake) {
                 missing_props.push(format!("{module}::{thm} -> prop_{snake}"));
             }
         }
@@ -223,12 +389,12 @@ fn lean_rust_1to1_theorem_coverage() {
         empty_modules
     );
     assert!(
-        total_theorems >= 26,
-        "Expected at least 26 Lean theorems across SacredWaves/*.lean, found {total_theorems}"
+        total_theorems >= 28,
+        "Expected at least 28 Lean theorems across SacredWaves/*.lean, found {total_theorems}"
     );
     assert!(
         missing_props.is_empty(),
-        "Lean theorems missing 1-to-1 proptest in theorem_gate.rs:\n{}",
+        "Lean theorems missing active 1-to-1 #[test] proptest in theorem_gate.rs:\n{}",
         missing_props.join("\n")
     );
 }
@@ -632,7 +798,7 @@ proptest! {
 }
 
 // ============================================================================
-// 1-to-1 Proptest Bindings: NonlinearBounds.lean (6 theorems)
+// 1-to-1 Proptest Bindings: NonlinearBounds.lean (8 theorems)
 // ============================================================================
 
 proptest! {
@@ -705,6 +871,39 @@ proptest! {
             "gain={gain}"
         );
         prop_assert!((gain * x).is_finite() && (gain * x).abs() <= x.abs() + 1e-12);
+    }
+
+    #[test]
+    fn prop_transient_duck_envelope_bounded(
+        d in 0.0_f64..=1.0_f64,
+        e in 0.0_f64..=1.0_f64,
+    ) {
+        let env = transient_duck_gain(d, e);
+        let expected = (1.0 - 0.85 * d * e).max(0.15);
+        prop_assert!(env.is_finite());
+        prop_assert!(
+            ((0.15 - 1e-12)..=(1.0 + 1e-12)).contains(&env),
+            "envelope {env} out of [0.15, 1.0]"
+        );
+        prop_assert!(
+            (env - expected).abs() < 1e-12,
+            "env={env}, expected={expected}"
+        );
+    }
+
+    #[test]
+    fn prop_nearest_fracture_error_bound(
+        step in 1e-4_f64..2.0_f64,
+        x in -10.0_f64..10.0_f64,
+    ) {
+        let q = nearest_fracture(step, x);
+        prop_assert!(q.is_finite());
+        let err = (q - x).abs();
+        let bound = step * 0.5 + 1e-12;
+        prop_assert!(
+            err <= bound,
+            "nearest_fracture({step}, {x}) = {q}: |q - x| = {err} > {bound}"
+        );
     }
 }
 
@@ -1137,6 +1336,7 @@ fn dsp_extreme_physics_all_finite() {
             fracture_steps: 1.0,
             transient_duck_tonal: 1.0,
             tonal_excite_dust: 1.0,
+            ..NonlinearParams::default()
         },
         psycho: PsychoParams {
             dissonance_gravity: 3.0,
@@ -1144,6 +1344,7 @@ fn dsp_extreme_physics_all_finite() {
             missing_fundamental: 1.0,
             ..PsychoParams::default()
         },
+        ..SculptParams::default()
     };
 
     let sculpted = UnifiedAnatomyOperator::new().apply(&anatomy, &params);

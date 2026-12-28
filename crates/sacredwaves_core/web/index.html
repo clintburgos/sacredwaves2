@@ -4,9 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>sacredwaves2 · Inner-Ear Acoustic Workbench</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0e14'/%3E%3Cpath d='M4 16c3-7 6-7 9 0s6 7 9 0 4-5 6-1' fill='none' stroke='%2338bdf8' stroke-width='2.6' stroke-linecap='round'/%3E%3Cpath d='M4 21c3-4 6-4 9 0s6 4 9 0 4-3 6-1' fill='none' stroke='%23f59e0b' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <a class="skip-link" href="#sculpt-controls">Skip to Sculpting Controls</a>
+
   <div class="shell">
     <header class="topbar">
       <div class="brand">
@@ -19,8 +22,8 @@
 
       <div class="topbar-controls">
         <div class="segmented" role="group" aria-label="Synthesis Mode">
-          <button type="button" id="mode-single" class="seg-btn active" data-mode="single">Single Sound</button>
-          <button type="button" id="mode-chimera" class="seg-btn" data-mode="chimera">Chimera Graft</button>
+          <button type="button" id="mode-single" class="seg-btn active" data-mode="single" aria-pressed="true">Single Sound</button>
+          <button type="button" id="mode-chimera" class="seg-btn" data-mode="chimera" aria-pressed="false">Chimera Graft</button>
         </div>
 
         <label class="extreme-toggle" title="Unlock super-physical DSP ranges with finite soft-ceiling safety">
@@ -28,24 +31,72 @@
           <span>Extreme Physics</span>
         </label>
 
-        <div class="status-pill" id="status-pill">
-          <span class="dot" id="status-dot"></span>
+        <button type="button" id="shortcuts-btn" class="btn btn-ghost btn-compact" aria-haspopup="dialog" aria-controls="shortcuts-modal" title="Keyboard Shortcuts (?)">? Shortcuts</button>
+
+        <div class="status-pill" id="status-pill" role="status" aria-live="polite">
+          <span class="dot" id="status-dot" aria-hidden="true"></span>
+          <span class="spinner" id="status-spinner" aria-hidden="true"></span>
           <span id="status-text">Ready</span>
         </div>
       </div>
     </header>
 
-    <section class="grid-top">
+    <!-- Dismissible Onboarding Banner -->
+    <section class="onboarding-banner" id="onboarding-banner" aria-label="Quickstart Guide">
+      <div class="onboarding-steps">
+        <span class="ob-badge">QUICKSTART</span>
+        <span><strong>Step 1:</strong> Load a built-in demo or drop audio into Slot A.</span>
+        <span aria-hidden="true">→</span>
+        <span><strong>Step 2:</strong> Pick a Sculpt Preset or tweak ERB sliders.</span>
+        <span aria-hidden="true">→</span>
+        <span><strong>Step 3:</strong> Audition Dry/Wet, solo stems, bounce, or download WAV.</span>
+      </div>
+      <div class="onboarding-actions">
+        <button type="button" id="load-demo-cta" class="btn btn-primary btn-compact">Load Built-in Demo</button>
+        <button type="button" id="dismiss-onboarding-btn" class="btn btn-ghost btn-compact" aria-label="Dismiss quickstart banner">Dismiss</button>
+      </div>
+    </section>
+
+    <!-- Dismissible Error Alert Banner -->
+    <div class="error-banner" id="error-banner" role="alert" hidden>
+      <span class="error-msg" id="error-msg"></span>
+      <div class="error-actions">
+        <button type="button" id="error-retry-btn" class="btn btn-secondary btn-compact" hidden>Retry</button>
+        <button type="button" id="error-dismiss-btn" class="btn btn-ghost btn-compact" aria-label="Dismiss error">Dismiss</button>
+      </div>
+    </div>
+
+    <!-- Signal Flow Breadcrumb -->
+    <nav class="signal-breadcrumb" aria-label="DSP Signal Flow">
+      <span class="bc-step">1. Source / Layer Blend</span>
+      <span class="bc-arrow" aria-hidden="true">→</span>
+      <span class="bc-step">2. Macro Lenses</span>
+      <span class="bc-arrow" aria-hidden="true">→</span>
+      <span class="bc-step">3. Inner-Ear Psychoacoustics</span>
+      <span class="bc-arrow" aria-hidden="true">→</span>
+      <span class="bc-step">4. Per-Layer Nonlinear Chamber</span>
+      <span class="bc-arrow" aria-hidden="true">→</span>
+      <span class="bc-step">5. Output Trim</span>
+    </nav>
+
+    <section class="grid-top" id="slots-section">
       <!-- Slot A: Host -->
-      <article class="panel slot-panel" id="panel-host">
+      <article class="panel slot-panel" id="panel-host" aria-labelledby="host-heading">
         <div class="panel-head">
-          <h2>Slot A · Host Sound</h2>
-          <span class="slot-badge" id="host-badge">Unloaded</span>
+          <div class="slot-title-wrap">
+            <h2 id="host-heading">Slot A · Host Sound</h2>
+            <span class="lineage-pill" id="host-lineage" hidden></span>
+          </div>
+          <div class="slot-head-actions">
+            <button type="button" id="play-host-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Host audio">Play Host</button>
+            <button type="button" id="swap-slots-btn" class="btn btn-secondary btn-compact" disabled title="Swap Host (A) and Donor (B) in memory">Swap A ↔ B</button>
+            <span class="slot-badge" id="host-badge">Unloaded</span>
+          </div>
         </div>
 
         <div class="loader-row">
           <label class="field-grow">
-            <span class="lbl">4-Corner Fixtures &amp; Exports</span>
+            <span class="lbl">Built-in Demos, Fixtures &amp; Exports</span>
             <select id="host-fixture"></select>
           </label>
           <label class="field-small">
@@ -56,229 +107,406 @@
         </div>
 
         <div class="upload-row">
-          <label class="file-drop">
-            <input type="file" id="host-file" accept=".wav,.m4a,.flac">
-            <span>Upload local audio (.wav, .m4a, .flac)</span>
+          <label class="file-drop" id="host-drop-zone">
+            <input type="file" id="host-file" accept=".wav,.m4a,.flac,.aif,.aiff,.mp3">
+            <span>Drop or upload audio (&lt;50 MB · .wav, .m4a, .flac, .aif, .mp3)</span>
           </label>
         </div>
 
         <div class="quick-corners" id="host-quick-corners"></div>
-        <div class="meta-line" id="host-meta">No host analyzed yet. Select a Corner fixture or upload a WAV/M4A/FLAC file.</div>
+        <div class="meta-line" id="host-meta">No host analyzed yet. Click "Load Built-in Demo", choose a demo corner, or drop a file.</div>
       </article>
 
       <!-- Slot B: Donor -->
-      <article class="panel slot-panel" id="panel-donor">
+      <article class="panel slot-panel" id="panel-donor" aria-labelledby="donor-heading">
         <div class="panel-head">
-          <h2>Slot B · Donor Sound <span class="muted">(Chimera)</span></h2>
-          <span class="slot-badge" id="donor-badge">Unloaded</span>
+          <div class="slot-title-wrap">
+            <h2 id="donor-heading">Slot B · Donor Sound <span class="muted">(Chimera)</span></h2>
+            <span class="lineage-pill" id="donor-lineage" hidden></span>
+          </div>
+          <div class="slot-head-actions">
+            <button type="button" id="enable-chimera-slot-btn" class="btn btn-accent btn-compact" hidden>Enable Layer Blend (Chimera)</button>
+            <button type="button" id="play-donor-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Donor audio">Play Donor</button>
+            <span class="slot-badge" id="donor-badge">Unloaded</span>
+          </div>
         </div>
 
-        <div class="loader-row">
-          <label class="field-grow">
-            <span class="lbl">4-Corner Fixtures &amp; Exports</span>
-            <select id="donor-fixture"></select>
-          </label>
-          <label class="field-small">
-            <span class="lbl">Max Sec</span>
-            <input type="number" id="donor-max-sec" value="12" min="0" max="600" step="1" title="0 = full clip">
-          </label>
-          <button type="button" id="donor-load-btn" class="btn btn-secondary">Analyze</button>
-        </div>
+        <div class="slot-body" id="donor-slot-body">
+          <div class="loader-row">
+            <label class="field-grow">
+              <span class="lbl">Built-in Demos, Fixtures &amp; Exports</span>
+              <select id="donor-fixture"></select>
+            </label>
+            <label class="field-small">
+              <span class="lbl">Max Sec</span>
+              <input type="number" id="donor-max-sec" value="12" min="0" max="600" step="1" title="0 = full clip">
+            </label>
+            <button type="button" id="donor-load-btn" class="btn btn-secondary">Analyze</button>
+          </div>
 
-        <div class="upload-row">
-          <label class="file-drop">
-            <input type="file" id="donor-file" accept=".wav,.m4a,.flac">
-            <span>Upload local audio (.wav, .m4a, .flac)</span>
-          </label>
-        </div>
+          <div class="upload-row">
+            <label class="file-drop" id="donor-drop-zone">
+              <input type="file" id="donor-file" accept=".wav,.m4a,.flac,.aif,.aiff,.mp3">
+              <span>Drop or upload donor audio (&lt;50 MB · .wav, .m4a, .flac, .aif, .mp3)</span>
+            </label>
+          </div>
 
-        <div class="quick-corners" id="donor-quick-corners"></div>
-        <div class="meta-line" id="donor-meta">Optional for Single Sound; required for Chimera Graft mode.</div>
+          <div class="quick-corners" id="donor-quick-corners"></div>
+          <div class="meta-line" id="donor-meta">Optional in Single mode; required for Chimera Layer Blend.</div>
+        </div>
       </article>
     </section>
 
     <!-- Perceptual Telemetry & 48-Band ERB Canvas -->
-    <section class="panel telemetry-panel">
+    <section class="panel telemetry-panel" aria-labelledby="telemetry-heading">
       <div class="panel-head">
-        <h2>Perceptual Telemetry &amp; 48-Band ERB Energy Spectrum</h2>
+        <div class="telemetry-title-wrap">
+          <h2 id="telemetry-heading">Perceptual Telemetry &amp; 48-Band ERB Spectrum</h2>
+          <div class="telemetry-controls">
+            <div class="segmented segmented-sm" role="group" aria-label="Canvas View">
+              <button type="button" id="view-spectrum-btn" class="seg-btn active" aria-pressed="true">Spectrum</button>
+              <button type="button" id="view-waveform-btn" class="seg-btn" aria-pressed="false">Waveform</button>
+            </div>
+            <div class="segmented segmented-sm" role="group" aria-label="Scale Mode">
+              <button type="button" id="scale-peak-btn" class="seg-btn active" aria-pressed="true">Peak-Norm</button>
+              <button type="button" id="scale-shared-btn" class="seg-btn" aria-pressed="false">Shared-Scale</button>
+            </div>
+          </div>
+        </div>
         <div class="telemetry-legend">
-          <span class="leg-item"><i class="swatch swatch-host"></i>Host ERB Energy</span>
-          <span class="leg-item"><i class="swatch swatch-donor"></i>Donor ERB Overlay</span>
-          <span class="leg-item"><i class="swatch swatch-sub"></i>&lt;100 Hz Sub-Lock Zone</span>
+          <span class="leg-item"><i class="swatch swatch-host"></i>Input Host</span>
+          <span class="leg-item"><i class="swatch swatch-sculpted"></i>Sculpted Output</span>
+          <span class="leg-item"><i class="swatch swatch-donor"></i>Donor Overlay</span>
+          <span class="leg-item"><i class="swatch swatch-sub"></i><span id="legend-sub-label">&lt;100 Hz Sub-Lock Zone</span></span>
         </div>
       </div>
 
       <div class="telemetry-grid">
-        <div class="canvas-wrap">
-          <canvas id="erb-canvas" width="840" height="190"></canvas>
+        <div class="canvas-col">
+          <div class="canvas-wrap">
+            <canvas id="erb-canvas" width="840" height="205"></canvas>
+          </div>
+          <div class="canvas-hover-readout" id="canvas-hover-readout">Hover over the spectrum or waveform to inspect exact band Hz, ERB, and Input vs Sculpted dB.</div>
         </div>
+
         <dl class="metrics-grid" id="metrics-grid">
-          <div class="metric"><dt>Tonal Ratio</dt><dd id="m-tonal">--</dd></div>
-          <div class="metric"><dt>Dust Ratio</dt><dd id="m-dust">--</dd></div>
-          <div class="metric"><dt>Transient Hz</dt><dd id="m-transient">--</dd></div>
-          <div class="metric"><dt>ERB Centroid</dt><dd id="m-centroid">--</dd></div>
-          <div class="metric"><dt>ERB Spread</dt><dd id="m-spread">--</dd></div>
-          <div class="metric"><dt>Drift Vol.</dt><dd id="m-drift">--</dd></div>
-          <div class="metric"><dt>Roughness</dt><dd id="m-roughness">--</dd></div>
-          <div class="metric"><dt>Sub Ratio</dt><dd id="m-sub">--</dd></div>
+          <div class="metric" title="Share of total energy carried by coherent pitched tonal partials">
+            <dt>Body (Tonal) %</dt>
+            <dd id="m-tonal">--</dd>
+          </div>
+          <div class="metric" title="Transient hit density (attacks/sec) and share of rendered energy">
+            <dt>Hits / sec · %</dt>
+            <dd id="m-transient">--</dd>
+          </div>
+          <div class="metric" title="Share of energy in stochastic air, vinyl hiss, and micro-texture dust">
+            <dt>Dust (Air) %</dt>
+            <dd id="m-dust">--</dd>
+          </div>
+          <div class="metric" title="Perceptual spectral center of gravity on the ERB critical-band scale">
+            <dt>Spectral Center</dt>
+            <dd id="m-centroid">--</dd>
+          </div>
+          <div class="metric" title="Bandwidth spread across ERB critical bands">
+            <dt>Spectral Width</dt>
+            <dd id="m-spread">--</dd>
+          </div>
+          <div class="metric" title="Average micro-pitch &amp; vibrato volatility of tonal partials in ERB">
+            <dt>Drift Volatility</dt>
+            <dd id="m-drift">--</dd>
+          </div>
+          <div class="metric" title="Plomp-Levelt critical-band beating &amp; sensory roughness index">
+            <dt>Roughness Index</dt>
+            <dd id="m-roughness">--</dd>
+          </div>
+          <div class="metric" title="Proportion of energy below 100 Hz">
+            <dt>Sub-Bass (&lt;100 Hz)</dt>
+            <dd id="m-sub">--</dd>
+          </div>
         </dl>
+      </div>
+
+      <!-- Output Gain-Staging Strip -->
+      <div class="gain-strip" id="gain-strip" aria-label="Output Gain-Staging Telemetry">
+        <div class="gs-item"><span class="gs-lbl">Input Peak / RMS:</span> <span class="gs-val" id="gs-in">-- / -- dBFS</span></div>
+        <div class="gs-item"><span class="gs-lbl">Output Peak / RMS:</span> <span class="gs-val" id="gs-out">-- / -- dBFS</span></div>
+        <div class="gs-item"><span class="gs-lbl">Rendered Duration:</span> <span class="gs-val" id="gs-dur">--</span></div>
+        <div class="gs-item"><span class="gs-lbl">Headroom / Ceiling:</span> <span class="gs-badge" id="gs-ceiling">Waiting</span></div>
       </div>
     </section>
 
-    <!-- Transport, Presets & Export -->
-    <section class="panel transport-panel">
+    <!-- Transport, Solo/Mute, Presets & Export -->
+    <section class="panel transport-panel" aria-label="Transport, Presets, Bounce and Export">
       <div class="transport-row">
         <div class="audition-group">
-          <button type="button" id="render-preview-btn" class="btn btn-primary">Render Preview</button>
-          <label class="auto-check">
+          <button type="button" id="render-preview-btn" class="btn btn-primary" disabled>Render Preview</button>
+          <button type="button" id="play-pause-btn" class="btn btn-accent" disabled>Play</button>
+          <button type="button" id="ab-toggle-btn" class="btn btn-secondary" aria-pressed="false" disabled title="Compare Dry Original vs Sculpted Wet (Keys: A / B)">Wet (Sculpted)</button>
+          <label class="auto-check" title="Match RMS playback loudness when toggling Dry vs Wet">
+            <input type="checkbox" id="rms-level-match">
+            <span>RMS Match</span>
+          </label>
+          <label class="auto-check" title="Loop playback continuously (Key: L)">
+            <input type="checkbox" id="loop-toggle">
+            <span>Loop</span>
+          </label>
+          <label class="auto-check" title="Automatically re-render and resume playback after parameter edits">
             <input type="checkbox" id="auto-preview" checked>
-            <span>Auto-Preview</span>
+            <span>Auto-Play</span>
           </label>
           <span class="render-time" id="render-ms">Render: -- ms</span>
         </div>
 
         <audio id="preview-audio" controls preload="auto"></audio>
+      </div>
+
+      <!-- 3-Layer Solo/Mute + Output Trim + Bounce + Direct WAV Export -->
+      <div class="studio-toolbar">
+        <div class="layer-bar" role="group" aria-label="3-Layer Non-Destructive Solo and Mute">
+          <span class="toolbar-lbl">Layers:</span>
+          <div class="layer-chip">
+            <span class="layer-name">Body (Tones)</span>
+            <button type="button" class="sm-btn solo-btn" data-layer="tonal" aria-pressed="false" title="Solo Body (Key: 1)">S</button>
+            <button type="button" class="sm-btn mute-btn" data-layer="tonal" aria-pressed="false" title="Mute Body">M</button>
+          </div>
+          <div class="layer-chip">
+            <span class="layer-name">Hits (Transients)</span>
+            <button type="button" class="sm-btn solo-btn" data-layer="transients" aria-pressed="false" title="Solo Hits (Key: 2)">S</button>
+            <button type="button" class="sm-btn mute-btn" data-layer="transients" aria-pressed="false" title="Mute Hits">M</button>
+          </div>
+          <div class="layer-chip">
+            <span class="layer-name">Dust (Air)</span>
+            <button type="button" class="sm-btn solo-btn" data-layer="dust" aria-pressed="false" title="Solo Dust (Key: 3)">S</button>
+            <button type="button" class="sm-btn mute-btn" data-layer="dust" aria-pressed="false" title="Mute Dust">M</button>
+          </div>
+          <button type="button" id="export-stems-btn" class="btn btn-secondary btn-compact" disabled>Export 3 Stems</button>
+        </div>
+
+        <div class="bounce-bar">
+          <button type="button" id="bounce-host-btn" class="btn btn-secondary btn-compact" disabled>Bounce → Host (A)</button>
+          <button type="button" id="bounce-donor-btn" class="btn btn-secondary btn-compact" disabled>Bounce → Donor (B)</button>
+          <label class="auto-check" title="Reset sliders to identity after bouncing so effects don't double up">
+            <input type="checkbox" id="reset-after-bounce" checked>
+            <span>Reset sliders after bounce</span>
+          </label>
+          <button type="button" id="undo-bounce-btn" class="btn btn-ghost btn-compact" disabled>Undo Bounce</button>
+        </div>
 
         <div class="export-group">
-          <input type="text" id="export-filename" placeholder="export_name (optional)">
-          <button type="button" id="export-24-btn" class="btn btn-secondary">Export 24-bit WAV</button>
-          <button type="button" id="export-32-btn" class="btn btn-secondary">Export 32-bit Float WAV</button>
+          <input type="text" id="export-filename" placeholder="export_name (optional)" aria-label="Export filename">
+          <button type="button" id="export-16-btn" class="btn btn-secondary btn-compact" disabled>Download 16-bit</button>
+          <button type="button" id="export-24-btn" class="btn btn-secondary btn-compact" disabled>Download 24-bit</button>
+          <button type="button" id="export-32-btn" class="btn btn-secondary btn-compact" disabled>Download 32-bit Float</button>
         </div>
       </div>
 
+      <!-- Creative & Scripting Tools -->
       <div class="preset-bar">
-        <span class="preset-lbl">Presets:</span>
+        <span class="preset-lbl">Sculpt Presets:</span>
         <div id="preset-buttons" class="preset-buttons"></div>
-        <button type="button" id="reset-identity-btn" class="btn btn-ghost">Reset Identity</button>
       </div>
-      <div class="export-status" id="export-status"></div>
+      <div class="preset-bar" id="recipe-bar">
+        <span class="preset-lbl">Chimera Recipes:</span>
+        <div id="recipe-buttons" class="preset-buttons"></div>
+      </div>
+      <div class="tools-bar">
+        <button type="button" id="mutate-btn" class="btn btn-secondary btn-compact" title="Nudge active parameters by ±10% (Key: M)">Mutate (±10%)</button>
+        <button type="button" id="undo-btn" class="btn btn-ghost btn-compact" disabled title="Undo parameter edit (Cmd/Ctrl+Z)">Undo</button>
+        <button type="button" id="redo-btn" class="btn btn-ghost btn-compact" disabled title="Redo parameter edit (Cmd/Ctrl+Shift+Z)">Redo</button>
+        <button type="button" id="snap-a-btn" class="btn btn-ghost btn-compact" title="Store or recall Snapshot A">Snap A</button>
+        <button type="button" id="snap-b-btn" class="btn btn-ghost btn-compact" title="Store or recall Snapshot B">Snap B</button>
+        <button type="button" id="copy-cli-btn" class="btn btn-ghost btn-compact" title="Copy equivalent sacredwaves CLI command">Copy CLI Command</button>
+        <button type="button" id="export-patch-btn" class="btn btn-ghost btn-compact">Export JSON Patch</button>
+        <button type="button" id="import-patch-btn" class="btn btn-ghost btn-compact">Import JSON Patch</button>
+        <input type="file" id="import-patch-file" accept=".json,application/json" hidden>
+        <button type="button" id="reset-identity-btn" class="btn btn-ghost btn-compact" title="Reset all sculpting parameters to exact identity (Shift+R)">Reset All</button>
+      </div>
+
+      <div class="export-status" id="export-status" role="status" aria-live="polite"></div>
     </section>
 
     <!-- Sculpting Chambers -->
-    <main class="chambers-grid">
+    <main class="chambers-grid" id="sculpt-controls" tabindex="-1">
       <!-- Phase 1: Macro Lenses -->
-      <section class="panel chamber-panel">
+      <section class="panel chamber-panel" id="chamber-macros" aria-labelledby="h-phase1">
         <div class="panel-head">
-          <h2>Phase 1 · Macro Lenses</h2>
-          <span class="phase-pill">10 Morphologic Levers</span>
+          <div>
+            <h2 id="h-phase1">Phase 1 · Macro Lenses</h2>
+            <p class="chamber-sub">Perceptual pitch, time, brightness, drift, and layer balance across the 3 morphologies.</p>
+          </div>
+          <div class="chamber-actions">
+            <button type="button" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="macros" aria-pressed="false">Bypass</button>
+            <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="macros">Reset</button>
+          </div>
         </div>
         <div class="sliders-list">
           <div class="slider-row" data-group="macros" data-param="pitch_shift_erb" data-default="0">
-            <div class="s-head"><label for="s-pitch_shift_erb">Pitch Shift (ERB)</label><span class="s-val" id="v-pitch_shift_erb">0.00</span></div>
+            <div class="s-head"><label for="s-pitch_shift_erb">Pitch Shift (ERB)</label><button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value">0.00 ERB</button></div>
             <input type="range" id="s-pitch_shift_erb" min="-12" max="12" step="0.1" value="0">
+            <p class="s-help">Shifts coherent tonal partials smoothly along the auditory ERB scale (1 ERB ≈ 3.85 semitones near 1 kHz).</p>
           </div>
           <div class="slider-row" data-group="macros" data-param="dispersion_stretch" data-default="1">
-            <div class="s-head"><label for="s-dispersion_stretch">Dispersion Stretch (Glass/Bell)</label><span class="s-val" id="v-dispersion_stretch">1.00</span></div>
+            <div class="s-head"><label for="s-dispersion_stretch">Bell / Glass Dispersion</label><button type="button" class="s-val" id="v-dispersion_stretch" title="Click to type exact value">1.00x</button></div>
             <input type="range" id="s-dispersion_stretch" min="0.25" max="3" step="0.01" value="1">
+            <p class="s-help">Stretches or compresses upper partial spacing around the lowest tracked fundamental into metallic or bell acoustics.</p>
           </div>
           <div class="slider-row" data-group="macros" data-param="time_stretch" data-default="1">
-            <div class="s-head"><label for="s-time_stretch">Time Stretch</label><span class="s-val" id="v-time_stretch">1.00</span></div>
-            <input type="range" id="s-time_stretch" min="0.25" max="4" step="0.01" value="1">
+            <div class="s-head"><label for="s-time_stretch">Time Stretch</label><button type="button" class="s-val" id="v-time_stretch" title="Click to type exact value">1.00x</button></div>
+            <input type="range" id="s-time_stretch" min="0.25" max="8" step="0.01" value="1">
+            <p class="s-help">Relocates transient hits cleanly without smearing them while stretching tonal body and stochastic dust.</p>
           </div>
           <div class="slider-row" data-group="macros" data-param="tone_body_tilt" data-default="0">
-            <div class="s-head"><label for="s-tone_body_tilt">Tone Body Tilt (ERB)</label><span class="s-val" id="v-tone_body_tilt">0.00</span></div>
+            <div class="s-head"><label for="s-tone_body_tilt">Tone Brightness Tilt</label><button type="button" class="s-val" id="v-tone_body_tilt" title="Click to type exact value">0.00</button></div>
             <input type="range" id="s-tone_body_tilt" min="-1" max="1" step="0.01" value="0">
+            <p class="s-help">Pivots spectral balance around 1 kHz (-1 warm/dark, +1 airy/bright) while honoring Sub-Bass Lock.</p>
           </div>
           <div class="slider-row" data-group="macros" data-param="micro_drift_scale" data-default="1">
-            <div class="s-head"><label for="s-micro_drift_scale">Micro-Drift Scale</label><span class="s-val" id="v-micro_drift_scale">1.00</span></div>
+            <div class="s-head"><label for="s-micro_drift_scale">Drift Volatility (Vibrato)</label><button type="button" class="s-val" id="v-micro_drift_scale" title="Click to type exact value">100%</button></div>
             <input type="range" id="s-micro_drift_scale" min="0" max="3" step="0.01" value="1">
+            <p class="s-help">Scales natural micro-pitch and amplitude wobble (0% locks partials razor-still; &gt;100% exaggerates shimmer).</p>
           </div>
           <div class="slider-row" data-group="macros" data-param="hit_punch" data-default="1">
-            <div class="s-head"><label for="s-hit_punch">Hit Punch (Transients)</label><span class="s-val" id="v-hit_punch">1.00</span></div>
+            <div class="s-head"><label for="s-hit_punch">Hits Punch (Transients)</label><button type="button" class="s-val" id="v-hit_punch" title="Click to type exact value">100%</button></div>
             <input type="range" id="s-hit_punch" min="0" max="3" step="0.01" value="1">
+            <p class="s-help">Scales isolated percussive attack impulses independently of sustained tonal body.</p>
           </div>
           <div class="slider-row" data-group="macros" data-param="tonal_mix" data-default="1">
-            <div class="s-head"><label for="s-tonal_mix">Tonal Mix (Body)</label><span class="s-val" id="v-tonal_mix">1.00</span></div>
+            <div class="s-head"><label for="s-tonal_mix">Body Mix (Tones)</label><button type="button" class="s-val" id="v-tonal_mix" title="Click to type exact value">100%</button></div>
             <input type="range" id="s-tonal_mix" min="0" max="2" step="0.01" value="1">
+            <p class="s-help">Sets overall level of coherent pitched harmonic threads (0% isolates hits and dust).</p>
           </div>
           <div class="slider-row" data-group="macros" data-param="dust_mix" data-default="1">
-            <div class="s-head"><label for="s-dust_mix">Dust Mix (Stochastic Grit)</label><span class="s-val" id="v-dust_mix">1.00</span></div>
+            <div class="s-head"><label for="s-dust_mix">Dust Mix (Vinyl / Air Texture)</label><button type="button" class="s-val" id="v-dust_mix" title="Click to type exact value">100%</button></div>
             <input type="range" id="s-dust_mix" min="0" max="2.5" step="0.01" value="1">
-          </div>
-          <div class="slider-row" data-group="macros" data-param="sub_lock" data-default="0">
-            <div class="s-head"><label for="s-sub_lock">Sub Lock (&lt;100 Hz)</label><span class="s-val" id="v-sub_lock">0.00</span></div>
-            <input type="range" id="s-sub_lock" min="0" max="1" step="0.01" value="0">
-          </div>
-          <div class="slider-row" data-group="macros" data-param="blend_clash" data-default="0">
-            <div class="s-head"><label for="s-blend_clash">Blend &harr; Clash</label><span class="s-val" id="v-blend_clash">0.00</span></div>
-            <input type="range" id="s-blend_clash" min="-1" max="1" step="0.01" value="0">
+            <p class="s-help">Controls stochastic room air, breath, vinyl crackle, and unpitched texture.</p>
           </div>
         </div>
       </section>
 
       <!-- Phase 2: Nonlinear Chamber -->
-      <section class="panel chamber-panel">
+      <section class="panel chamber-panel" id="chamber-nonlinear" aria-labelledby="h-phase2">
         <div class="panel-head">
-          <h2>Phase 2 · Nonlinear Chamber</h2>
-          <span class="phase-pill">Per-Layer Pre-Sum</span>
+          <div>
+            <h2 id="h-phase2">Phase 2 · Nonlinear Chamber</h2>
+            <p class="chamber-sub">Per-layer squeeze, tube/tape harmonic warmth, ERB quantization, and cross-layer coupling.</p>
+          </div>
+          <div class="chamber-actions">
+            <button type="button" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="nonlinear" aria-pressed="false">Bypass</button>
+            <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="nonlinear">Reset</button>
+          </div>
         </div>
         <div class="sliders-list">
           <div class="slider-row" data-group="nonlinear" data-param="squeeze_amount" data-default="0">
-            <div class="s-head"><label for="s-squeeze_amount">Per-Bucket Squeeze</label><span class="s-val" id="v-squeeze_amount">0.00</span></div>
+            <div class="s-head"><label for="s-squeeze_amount">Per-Band Squeeze</label><button type="button" class="s-val" id="v-squeeze_amount" title="Click to type exact value">0%</button></div>
             <input type="range" id="s-squeeze_amount" min="0" max="1" step="0.01" value="0">
+            <p class="s-help">Upward/downward dynamic leveling per critical band for dense acoustic glue.</p>
           </div>
           <div class="slider-row" data-group="nonlinear" data-param="squeeze_ratio" data-default="1">
-            <div class="s-head"><label for="s-squeeze_ratio">Squeeze Ratio</label><span class="s-val" id="v-squeeze_ratio">1.00</span></div>
+            <div class="s-head"><label for="s-squeeze_ratio">Squeeze Ratio</label><button type="button" class="s-val" id="v-squeeze_ratio" title="Click to type exact value">1.0:1</button></div>
             <input type="range" id="s-squeeze_ratio" min="1" max="16" step="0.1" value="1">
+            <p class="s-help">Compression slope inside each perceptual ERB band when Squeeze &gt; 0%.</p>
           </div>
           <div class="slider-row" data-group="nonlinear" data-param="warmth_drive" data-default="0">
-            <div class="s-head"><label for="s-warmth_drive">Warmth Drive</label><span class="s-val" id="v-warmth_drive">0.00</span></div>
+            <div class="s-head"><label for="s-warmth_drive">Harmonic Warmth Drive</label><button type="button" class="s-val" id="v-warmth_drive" title="Click to type exact value">0.00</button></div>
             <input type="range" id="s-warmth_drive" min="0" max="4" step="0.01" value="0">
+            <p class="s-help">Smooth unity-loudness saturation applied per partial before summation (avoids muddy intermodulation).</p>
           </div>
           <div class="slider-row" data-group="nonlinear" data-param="warmth_asymmetry" data-default="0">
-            <div class="s-head"><label for="s-warmth_asymmetry">Warmth Asymmetry (Even/Odd)</label><span class="s-val" id="v-warmth_asymmetry">0.00</span></div>
+            <div class="s-head"><label for="s-warmth_asymmetry">Warmth Bias (Tape Odd ↔ Tube Even)</label><button type="button" class="s-val" id="v-warmth_asymmetry" title="Click to type exact value">0.00</button></div>
             <input type="range" id="s-warmth_asymmetry" min="-1" max="1" step="0.01" value="0">
+            <p class="s-help">Negative biases toward odd tape harmonics; positive adds even-order triode tube warmth.</p>
           </div>
           <div class="slider-row" data-group="nonlinear" data-param="fracture_steps" data-default="0">
-            <div class="s-head"><label for="s-fracture_steps">Digital Fracture Steps</label><span class="s-val" id="v-fracture_steps">0.00</span></div>
+            <div class="s-head"><label for="s-fracture_steps">Digital Fracture Steps</label><button type="button" class="s-val" id="v-fracture_steps" title="Click to type exact value">0%</button></div>
             <input type="range" id="s-fracture_steps" min="0" max="1" step="0.01" value="0">
+            <p class="s-help">Quantizes partial frequencies and amplitudes onto a stepped perceptual ERB lattice.</p>
           </div>
           <div class="slider-row" data-group="nonlinear" data-param="transient_duck_tonal" data-default="0">
-            <div class="s-head"><label for="s-transient_duck_tonal">Transient &rarr; Tonal Duck</label><span class="s-val" id="v-transient_duck_tonal">0.00</span></div>
+            <div class="s-head"><label for="s-transient_duck_tonal">Hits → Body Ducking</label><button type="button" class="s-val" id="v-transient_duck_tonal" title="Click to type exact value">0%</button></div>
             <input type="range" id="s-transient_duck_tonal" min="0" max="1" step="0.01" value="0">
+            <p class="s-help">Ducks sustained tonal body cleanly around transient hits to carve punchy drum pocket.</p>
           </div>
           <div class="slider-row" data-group="nonlinear" data-param="tonal_excite_dust" data-default="0">
-            <div class="s-head"><label for="s-tonal_excite_dust">Tonal &rarr; Dust Shimmer</label><span class="s-val" id="v-tonal_excite_dust">0.00</span></div>
+            <div class="s-head"><label for="s-tonal_excite_dust">Body → Dust Shimmer</label><button type="button" class="s-val" id="v-tonal_excite_dust" title="Click to type exact value">0%</button></div>
             <input type="range" id="s-tonal_excite_dust" min="0" max="1" step="0.01" value="0">
+            <p class="s-help">Excites upper stochastic dust air proportional to active tonal energy (silent when Dust Mix = 0).</p>
+          </div>
+          <div class="slider-row" data-group="nonlinear" data-param="duck_dust" data-default="0">
+            <div class="s-head"><label for="s-duck_dust">Hits → Dust Ducking</label><button type="button" class="s-val" id="v-duck_dust" title="Click to type exact value">0%</button></div>
+            <input type="range" id="s-duck_dust" min="0" max="1" step="0.01" value="0">
+            <p class="s-help">Tightens transient punch by ducking stochastic air/dust around attack peaks.</p>
+          </div>
+          <div class="slider-row" data-group="nonlinear" data-param="tonal_nonlinear" data-default="1">
+            <div class="s-head"><label for="s-tonal_nonlinear">Body Nonlinear Amount</label><button type="button" class="s-val" id="v-tonal_nonlinear" title="Click to type exact value">100%</button></div>
+            <input type="range" id="s-tonal_nonlinear" min="0" max="1" step="0.01" value="1">
+            <p class="s-help">Scales Phase 2 squeeze, fracture, and warmth applied to the tonal body layer.</p>
+          </div>
+          <div class="slider-row" data-group="nonlinear" data-param="transient_nonlinear" data-default="1">
+            <div class="s-head"><label for="s-transient_nonlinear">Hits Nonlinear Amount</label><button type="button" class="s-val" id="v-transient_nonlinear" title="Click to type exact value">100%</button></div>
+            <input type="range" id="s-transient_nonlinear" min="0" max="1" step="0.01" value="1">
+            <p class="s-help">Set to 0% to keep raw transient crest punch untouched while saturating body and dust.</p>
+          </div>
+          <div class="slider-row" data-group="nonlinear" data-param="dust_nonlinear" data-default="1">
+            <div class="s-head"><label for="s-dust_nonlinear">Dust Nonlinear Amount</label><button type="button" class="s-val" id="v-dust_nonlinear" title="Click to type exact value">100%</button></div>
+            <input type="range" id="s-dust_nonlinear" min="0" max="1" step="0.01" value="1">
+            <p class="s-help">Scales Phase 2 squeeze and warmth applied to the stochastic dust bed.</p>
           </div>
         </div>
       </section>
 
-      <!-- Phase 3 & Phase 4 -->
+      <!-- Phase 3, Phase 4 & Output Trim -->
       <div class="right-stack">
-        <section class="panel chamber-panel">
+        <section class="panel chamber-panel" id="chamber-psycho" aria-labelledby="h-phase3">
           <div class="panel-head">
-            <h2>Phase 3 · Psychoacoustics</h2>
-            <span class="phase-pill">Cochlear Gravity</span>
+            <div>
+              <h2 id="h-phase3">Phase 3 · Inner-Ear Psychoacoustics</h2>
+              <p class="chamber-sub">Sub-bass protection, Plomp-Levelt harmonic blend/clash, and missing-fundamental harmonics.</p>
+            </div>
+            <div class="chamber-actions">
+              <button type="button" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="psycho" aria-pressed="false">Bypass</button>
+              <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="psycho">Reset</button>
+            </div>
           </div>
           <div class="sliders-list">
-            <div class="slider-row" data-group="psycho" data-param="dissonance_gravity" data-default="0">
-              <div class="s-head"><label for="s-dissonance_gravity">Dissonance Gravity</label><span class="s-val" id="v-dissonance_gravity">0.00</span></div>
-              <input type="range" id="s-dissonance_gravity" min="-1" max="1" step="0.01" value="0">
-            </div>
-            <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
-              <div class="s-head"><label for="s-roughness_boost">Critical-Band Roughness</label><span class="s-val" id="v-roughness_boost">0.00</span></div>
-              <input type="range" id="s-roughness_boost" min="0" max="2" step="0.01" value="0">
+            <div class="slider-row" data-group="psycho" data-param="sub_lock_unified" data-default="0">
+              <div class="s-head"><label for="s-sub_lock_unified">Sub-Bass Lock (Protect Sub)</label><button type="button" class="s-val" id="v-sub_lock_unified" title="Click to type exact value">0%</button></div>
+              <input type="range" id="s-sub_lock_unified" min="0" max="1" step="0.01" value="0">
+              <p class="s-help">Protects frequencies below Sub Cutoff from pitch shift, dispersion, brightness tilt, dissonance, and fracture.</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="sub_clean_cutoff_hz" data-default="100">
-              <div class="s-head"><label for="s-sub_clean_cutoff_hz">Sub-Clean Cutoff (Hz)</label><span class="s-val" id="v-sub_clean_cutoff_hz">100.0</span></div>
+              <div class="s-head"><label for="s-sub_clean_cutoff_hz">Sub Cutoff (Hz)</label><button type="button" class="s-val" id="v-sub_clean_cutoff_hz" title="Click to type exact value">100 Hz</button></div>
               <input type="range" id="s-sub_clean_cutoff_hz" min="40" max="160" step="1" value="100">
+              <p class="s-help">Upper frequency boundary of the green Sub-Lock protection zone.</p>
             </div>
-            <div class="slider-row" data-group="psycho" data-param="sub_clean_strength" data-default="0">
-              <div class="s-head"><label for="s-sub_clean_strength">Sub-Clean Strength</label><span class="s-val" id="v-sub_clean_strength">0.00</span></div>
-              <input type="range" id="s-sub_clean_strength" min="0" max="1" step="0.01" value="0">
+            <div class="slider-row" data-group="psycho" data-param="clash_unified" data-default="0">
+              <div class="s-head"><label for="s-clash_unified">Harmonic Blend ↔ Clash Gravity</label><button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value">0.00</button></div>
+              <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0">
+              <p class="s-help">Negative pulls beating partials toward sweet consonance; positive nudges them into gritty critical-band clash.</p>
+            </div>
+            <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
+              <div class="s-head"><label for="s-roughness_boost">Critical-Band Roughness</label><button type="button" class="s-val" id="v-roughness_boost" title="Click to type exact value">0.00</button></div>
+              <input type="range" id="s-roughness_boost" min="0" max="2" step="0.01" value="0">
+              <p class="s-help">Injects Plomp-Levelt amplitude roughness onto closely spaced partials.</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="missing_fundamental" data-default="0">
-              <div class="s-head"><label for="s-missing_fundamental">Missing Fundamental</label><span class="s-val" id="v-missing_fundamental">0.00</span></div>
+              <div class="s-head"><label for="s-missing_fundamental">Missing Fundamental (Small Speakers)</label><button type="button" class="s-val" id="v-missing_fundamental" title="Click to type exact value">0%</button></div>
               <input type="range" id="s-missing_fundamental" min="0" max="1" step="0.01" value="0">
+              <p class="s-help">Synthesizes 2f0–4f0 upper harmonics from 28–160 Hz bass so bass translates on laptop and phone speakers.</p>
             </div>
           </div>
         </section>
 
-        <section class="panel chamber-panel chimera-panel" id="chimera-panel">
+        <section class="panel chamber-panel chimera-panel" id="chimera-panel" aria-labelledby="h-phase4">
           <div class="panel-head">
-            <h2>Phase 4 · Chimera Graft</h2>
-            <span class="phase-pill" id="chimera-state-pill">Standby (Single Mode)</span>
+            <div>
+              <h2 id="h-phase4">Phase 4 · Chimera Graft (Layer Blend)</h2>
+              <p class="chamber-sub">Optimal-transport cross-sound fusion grafting Donor characteristics onto Host.</p>
+            </div>
+            <div class="chamber-actions">
+              <span class="phase-pill" id="chimera-state-pill">Standby (Single Mode)</span>
+              <button type="button" id="enable-chimera-panel-btn" class="btn btn-accent btn-compact">Enable Layer Blend (Chimera)</button>
+              <button type="button" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="chimera" aria-pressed="false">Bypass</button>
+              <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="chimera">Reset</button>
+            </div>
           </div>
 
           <div class="align-row">
@@ -292,26 +520,84 @@
 
           <div class="sliders-list">
             <div class="slider-row" data-group="chimera" data-param="body_from_donor" data-default="0">
-              <div class="s-head"><label for="s-body_from_donor">Body from Donor (CDF)</label><span class="s-val" id="v-body_from_donor">0.00</span></div>
+              <div class="s-head"><label for="s-body_from_donor">Body Envelope from Donor</label><button type="button" class="s-val" id="v-body_from_donor" title="Click to type exact value">0%</button></div>
               <input type="range" id="s-body_from_donor" min="0" max="1" step="0.01" value="0">
+              <p class="s-help">Warps Host harmonic timbre toward Donor ERB spectral distribution via quantile transport.</p>
             </div>
             <div class="slider-row" data-group="chimera" data-param="drift_from_donor" data-default="0">
-              <div class="s-head"><label for="s-drift_from_donor">Micro-Drift from Donor</label><span class="s-val" id="v-drift_from_donor">0.00</span></div>
+              <div class="s-head"><label for="s-drift_from_donor">Micro-Drift from Donor</label><button type="button" class="s-val" id="v-drift_from_donor" title="Click to type exact value">0%</button></div>
               <input type="range" id="s-drift_from_donor" min="0" max="1" step="0.01" value="0">
+              <p class="s-help">Transfers Donor vibrato and micro-fluctuation contour onto Host partials.</p>
             </div>
             <div class="slider-row" data-group="chimera" data-param="transients_from_donor" data-default="0">
-              <div class="s-head"><label for="s-transients_from_donor">Transients from Donor</label><span class="s-val" id="v-transients_from_donor">0.00</span></div>
+              <div class="s-head"><label for="s-transients_from_donor">Hits (Transients) from Donor</label><button type="button" class="s-val" id="v-transients_from_donor" title="Click to type exact value">0%</button></div>
               <input type="range" id="s-transients_from_donor" min="0" max="1" step="0.01" value="0">
+              <p class="s-help">Crossfades localized drum/percussive attack impulses from Donor into Host.</p>
             </div>
             <div class="slider-row" data-group="chimera" data-param="dust_from_donor" data-default="0">
-              <div class="s-head"><label for="s-dust_from_donor">Dust Grit from Donor</label><span class="s-val" id="v-dust_from_donor">0.00</span></div>
+              <div class="s-head"><label for="s-dust_from_donor">Dust Grit from Donor</label><button type="button" class="s-val" id="v-dust_from_donor" title="Click to type exact value">0%</button></div>
               <input type="range" id="s-dust_from_donor" min="0" max="1" step="0.01" value="0">
+              <p class="s-help">Blends Donor air, foley grit, and stochastic texture bed into Host.</p>
             </div>
+          </div>
+        </section>
+
+        <section class="panel chamber-panel" id="chamber-output" aria-labelledby="h-phase5">
+          <div class="panel-head">
+            <div>
+              <h2 id="h-phase5">Output Trim &amp; Ceiling</h2>
+              <p class="chamber-sub">Pre-ceiling master gain trim and 32-bit float headroom control.</p>
+            </div>
+            <button type="button" class="btn btn-ghost btn-compact chamber-reset" data-chamber="output">Reset</button>
+          </div>
+          <div class="sliders-list">
+            <div class="slider-row" data-group="output" data-param="output_gain_db" data-default="0">
+              <div class="s-head"><label for="s-output_gain_db">Master Output Gain (dB)</label><button type="button" class="s-val" id="v-output_gain_db" title="Click to type exact value">+0.0 dB</button></div>
+              <input type="range" id="s-output_gain_db" min="-24" max="12" step="0.1" value="0">
+              <p class="s-help">Clean output trim before the 0.9999 transparent soft-ceiling.</p>
+            </div>
+            <label class="ceiling-check">
+              <input type="checkbox" id="bypass-ceiling">
+              <span>Bypass Soft-Ceiling Limiter (32-bit Float Headroom)</span>
+            </label>
           </div>
         </section>
       </div>
     </main>
+
+    <footer class="shortcut-footer" aria-label="Keyboard Shortcuts Summary">
+      <span><kbd>Space</kbd> Play/Pause</span>
+      <span><kbd>A</kbd>/<kbd>B</kbd> Dry/Wet</span>
+      <span><kbd>L</kbd> Loop</span>
+      <span><kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> Solo Body/Hits/Dust</span>
+      <span><kbd>M</kbd> Mutate</span>
+      <span><kbd>R</kbd> Reset Slider</span>
+      <span><kbd>Shift+R</kbd> Reset All</span>
+      <span><kbd>Cmd/Ctrl+Z</kbd> Undo</span>
+      <span><kbd>?</kbd> Help</span>
+    </footer>
   </div>
+
+  <!-- Keyboard Shortcuts Modal -->
+  <dialog id="shortcuts-modal" class="shortcuts-modal" aria-labelledby="shortcuts-title">
+    <div class="modal-head">
+      <h2 id="shortcuts-title">Workbench Keyboard &amp; Mouse Shortcuts</h2>
+      <button type="button" id="close-shortcuts-btn" class="btn btn-ghost btn-compact" aria-label="Close shortcuts">Close</button>
+    </div>
+    <dl class="shortcuts-list">
+      <div><dt><kbd>Space</kbd></dt><dd>Play / Pause preview or raw audio</dd></div>
+      <div><dt><kbd>A</kbd> / <kbd>B</kbd></dt><dd>Switch Dry (Original) vs Wet (Sculpted) audition</dd></div>
+      <div><dt><kbd>L</kbd></dt><dd>Toggle playback loop</dd></div>
+      <div><dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Solo on Body / Hits / Dust layer</dd></div>
+      <div><dt><kbd>M</kbd></dt><dd>Mutate active sculpting sliders (±10%)</dd></div>
+      <div><dt><kbd>R</kbd> / Double-click</dt><dd>Reset focused slider to default</dd></div>
+      <div><dt><kbd>Shift+R</kbd></dt><dd>Reset all sculpting sliders to identity</dd></div>
+      <div><dt><kbd>Cmd/Ctrl+Z</kbd> / <kbd>Shift+Z</kbd></dt><dd>Undo / Redo parameter edit</dd></div>
+      <div><dt><kbd>Shift+Drag</kbd> / <kbd>Shift+Arrow</kbd></dt><dd>Fine slider drag / coarse 10× keyboard step</dd></div>
+      <div><dt>Click numeric readout</dt><dd>Type an exact numeric value inline</dd></div>
+      <div><dt><kbd>?</kbd></dt><dd>Open or close this shortcuts dialog</dd></div>
+    </dl>
+  </dialog>
 
   <script src="/app.js"></script>
 </body>

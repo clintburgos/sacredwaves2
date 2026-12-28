@@ -134,4 +134,40 @@ theorem coupled_layer_finite_bound (duck x : ℝ) (h0 : 0 ≤ duck) (h1 : duck �
   rw [abs_mul, abs_of_nonneg h1d_nonneg]
   nlinarith [abs_nonneg x]
 
+/-- Floor-clamped transient-to-layer ducking envelope `max 0.15 (1 - 0.85 * d * e)`. -/
+noncomputable def transientDuckEnvelope (d e : ℝ) : ℝ :=
+  max 0.15 (1 - 0.85 * d * e)
+
+/-- Floor-clamped ducking envelope stays bounded within `[0.15, 1]`. -/
+theorem transientDuckEnvelope_bounded (d e : ℝ)
+    (hd0 : 0 ≤ d) (hd1 : d ≤ 1) (he0 : 0 ≤ e) (he1 : e ≤ 1) :
+    (0.15 : ℝ) ≤ transientDuckEnvelope d e ∧ transientDuckEnvelope d e ≤ 1 := by
+  unfold transientDuckEnvelope
+  have hde_nonneg : 0 ≤ d * e := mul_nonneg hd0 he0
+  have hde_le_one : d * e ≤ 1 :=
+    calc
+      d * e ≤ 1 * e := mul_le_mul_of_nonneg_right hd1 he0
+      _ ≤ 1 := by linarith
+  constructor
+  · exact le_max_left 0.15 (1 - 0.85 * d * e)
+  · exact max_le (by norm_num) (by linarith)
+
+/-- Nearest-lattice digital quantization with step size `Δ`. -/
+noncomputable def nearestFracture (Δ x : ℝ) : ℝ :=
+  if Δ ≤ 0 then x else Δ * ↑(Int.floor (x / Δ + 1 / 2))
+
+/-- Nearest-lattice quantization incurs error at most `Δ / 2` for `0 < Δ`. -/
+theorem nearestFracture_error_bound (Δ x : ℝ) (hΔ : 0 < Δ) :
+    |nearestFracture Δ x - x| ≤ Δ / 2 := by
+  unfold nearestFracture
+  simp only [not_le.mpr hΔ, ↓reduceIte]
+  set n : ℤ := Int.floor (x / Δ + 1 / 2)
+  have hn_le : (n : ℝ) ≤ x / Δ + 1 / 2 := Int.floor_le (x / Δ + 1 / 2)
+  have hlt_n1 : x / Δ + 1 / 2 < (n : ℝ) + 1 := Int.lt_floor_add_one (x / Δ + 1 / 2)
+  have hdiff_abs : |(n : ℝ) - x / Δ| ≤ 1 / 2 := abs_sub_le_iff.mpr ⟨by linarith, by linarith⟩
+  have hrewrite : Δ * (n : ℝ) - x = Δ * ((n : ℝ) - x / Δ) := by
+    field_simp [hΔ.ne']
+  rw [hrewrite, abs_mul, abs_of_pos hΔ]
+  nlinarith
+
 end SacredWaves

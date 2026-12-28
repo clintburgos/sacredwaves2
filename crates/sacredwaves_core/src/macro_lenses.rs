@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ear_space::{erb_from_hz, hz_from_erb};
+use crate::ear_space::{erb_from_hz, hz_from_erb, loudness_map};
 use crate::psychoacoustics::plomp_levelt_roughness;
 use crate::types::{ExtractedMacroProfile, MacroControls, MacroExtractor, SoundAnatomy};
 
@@ -93,12 +93,19 @@ impl MacroExtractor for DefaultMacroExtractor {
             }
         }
 
-        let mut dust_energy = 0.0;
-        if !anatomy.dust.raw_residual.is_empty() {
-            for ch_res in &anatomy.dust.raw_residual {
-                dust_energy += ch_res.iter().map(|&s| s * s).sum::<f64>();
+        let mut orig_dust_env_energy = 0.0;
+        for ch_bands in &anatomy.dust.orig_band_envelopes {
+            for frames in ch_bands {
+                orig_dust_env_energy += frames
+                    .iter()
+                    .map(|&v| {
+                        let c = v.max(0.0);
+                        c * c * hop
+                    })
+                    .sum::<f64>();
             }
         }
+
         let mut dust_env_energy = 0.0;
         for ch_bands in &anatomy.dust.band_envelopes {
             for (b, frames) in ch_bands.iter().enumerate() {
@@ -109,9 +116,24 @@ impl MacroExtractor for DefaultMacroExtractor {
                 }
             }
         }
-        if anatomy.dust.raw_residual.is_empty() {
-            dust_energy = dust_env_energy;
-        }
+
+        let dust_energy = if !anatomy.dust.raw_residual.is_empty() {
+            let mut raw_dust_energy = 0.0;
+            for ch_res in &anatomy.dust.raw_residual {
+                raw_dust_energy += ch_res.iter().map(|&s| s * s).sum::<f64>();
+            }
+            if orig_dust_env_energy > 1e-18 {
+                if dust_env_energy <= 1e-12 {
+                    0.0
+                } else {
+                    raw_dust_energy * (dust_env_energy / orig_dust_env_energy)
+                }
+            } else {
+                raw_dust_energy
+            }
+        } else {
+            dust_env_energy
+        };
 
         let total_energy = tonal_energy + transient_energy + dust_energy;
         let tonal_energy_ratio = if total_energy > 1e-18 {
@@ -119,10 +141,24 @@ impl MacroExtractor for DefaultMacroExtractor {
         } else {
             0.0
         };
+        let transient_energy_ratio = if total_energy > 1e-18 {
+            (transient_energy / total_energy).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let dust_energy_ratio = if total_energy > 1e-18 {
             (dust_energy / total_energy).clamp(0.0, 1.0)
         } else {
             0.0
+        };
+
+        let hist_max = hist.iter().copied().fold(0.0_f64, f64::max);
+        let band_loudness_histogram: Vec<f64> = if hist_max > 1e-18 {
+            hist.iter()
+                .map(|&v| loudness_map(9.0, (v / hist_max).clamp(0.0, 1.0)).clamp(0.0, 1.0))
+                .collect()
+        } else {
+            vec![0.0; num_bands]
         };
 
         let hist_sum: f64 = hist.iter().sum();
@@ -207,6 +243,7 @@ impl MacroExtractor for DefaultMacroExtractor {
         ExtractedMacroProfile {
             tonal_energy_ratio,
             transient_density_hz,
+            transient_energy_ratio,
             dust_energy_ratio,
             mean_erb_centroid,
             drift_volatility,
@@ -214,6 +251,7 @@ impl MacroExtractor for DefaultMacroExtractor {
             sub_bass_ratio,
             spectral_spread_erb,
             band_energy_histogram: hist,
+            band_loudness_histogram,
         }
     }
 }
@@ -295,14 +333,26 @@ pub fn apply_phase1_macros(
 
     let mut out = anatomy.clone();
 
-    // Precompute lowest active partial ERB E_0 per (channel, frame) for dispersion_stretch.
+    // Precompute stabilized lowest-partial ERB anchor E_0 per (channel, frame) for dispersion_stretch.
+    // Ignores ultra-faint <= -60 dB tails relative to frame peak, then applies a 5-frame moving average
+    // strictly over active frames present in each channel.
     let do_dispersion = (dispersion - 1.0).abs() > 1e-12;
-    let mut min_erb_active: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut smoothed_e0: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     let mut min_erb_any: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     if do_dispersion {
+        let mut frame_peak_amp: BTreeMap<(usize, usize), f64> = BTreeMap::new();
         for track in &anatomy.tonal.tracks {
             for pt in &track.points {
                 let key = (track.channel, pt.frame);
+                let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+                frame_peak_amp
+                    .entry(key)
+                    .and_modify(|p| {
+                        if amp > *p {
+                            *p = amp;
+                        }
+                    })
+                    .or_insert(amp);
                 min_erb_any
                     .entry(key)
                     .and_modify(|e| {
@@ -311,9 +361,20 @@ pub fn apply_phase1_macros(
                         }
                     })
                     .or_insert(pt.erb_smooth);
-                if (pt.amp_smooth + pt.amp_drift) > 1e-9 {
-                    min_erb_active
-                        .entry(key)
+            }
+        }
+
+        let mut raw_e0: BTreeMap<usize, BTreeMap<usize, f64>> = BTreeMap::new();
+        for track in &anatomy.tonal.tracks {
+            for pt in &track.points {
+                let key = (track.channel, pt.frame);
+                let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+                let peak = frame_peak_amp.get(&key).copied().unwrap_or(0.0);
+                if amp > 1e-9 && amp > 1e-3 * peak {
+                    raw_e0
+                        .entry(track.channel)
+                        .or_default()
+                        .entry(pt.frame)
                         .and_modify(|e| {
                             if pt.erb_smooth < *e {
                                 *e = pt.erb_smooth;
@@ -321,6 +382,18 @@ pub fn apply_phase1_macros(
                         })
                         .or_insert(pt.erb_smooth);
                 }
+            }
+        }
+
+        for (ch, frame_map) in raw_e0 {
+            let active_frames: Vec<(usize, f64)> = frame_map.into_iter().collect();
+            let len = active_frames.len();
+            for (idx, &(frame, _)) in active_frames.iter().enumerate() {
+                let lo = idx.saturating_sub(2);
+                let hi = (idx + 2).min(len - 1);
+                let sum: f64 = active_frames[lo..=hi].iter().map(|&(_, e)| e).sum();
+                let avg = sum / ((hi - lo + 1) as f64);
+                smoothed_e0.insert((ch, frame), avg);
             }
         }
     }
@@ -341,7 +414,7 @@ pub fn apply_phase1_macros(
             let mut new_erb = pt.erb_smooth;
             if do_dispersion {
                 let key = (ch, pt.frame);
-                if let Some(&e0) = min_erb_active.get(&key).or_else(|| min_erb_any.get(&key)) {
+                if let Some(&e0) = smoothed_e0.get(&key).or_else(|| min_erb_any.get(&key)) {
                     let eff_disp = 1.0 + (dispersion - 1.0) * sub_factor;
                     new_erb = e0 + eff_disp * (new_erb - e0);
                 }
@@ -359,7 +432,8 @@ pub fn apply_phase1_macros(
 
             let tilt_gain = if do_tilt {
                 let norm_offset = (pt.erb_smooth - erb_pivot) / 15.0;
-                2.0_f64.powf((tilt * norm_offset).clamp(-4.0, 4.0))
+                let eff_tilt = tilt * sub_factor;
+                2.0_f64.powf((eff_tilt * norm_offset).clamp(-4.0, 4.0))
             } else {
                 1.0
             };
@@ -385,15 +459,28 @@ pub fn apply_phase1_macros(
     let num_bands = out.grid.num_bands;
     for ch_bands in &mut out.dust.band_envelopes {
         for (b, band_frames) in ch_bands.iter_mut().enumerate() {
-            let tilt_gain = if do_tilt && b < out.grid.band_center_erb.len() {
-                let erb = out.grid.band_center_erb[b];
-                let norm_offset = (erb - erb_pivot) / 15.0;
-                2.0_f64.powf((tilt * norm_offset).clamp(-4.0, 4.0))
-            } else if do_tilt && num_bands > 0 {
+            let band_erb = if b < out.grid.band_center_erb.len() {
+                out.grid.band_center_erb[b]
+            } else if num_bands > 0 {
                 let frac = (b as f64) / (num_bands.max(1) as f64);
-                let erb = frac * 38.0;
-                let norm_offset = (erb - erb_pivot) / 15.0;
-                2.0_f64.powf((tilt * norm_offset).clamp(-4.0, 4.0))
+                frac * 38.0
+            } else {
+                0.0
+            };
+            let band_hz = if b < out.grid.band_center_hz.len() {
+                out.grid.band_center_hz[b]
+            } else {
+                hz_from_erb(band_erb.max(0.0))
+            };
+            let band_sub_factor = if band_hz < cutoff_hz {
+                1.0 - sub_clean
+            } else {
+                1.0
+            };
+            let tilt_gain = if do_tilt && num_bands > 0 {
+                let norm_offset = (band_erb - erb_pivot) / 15.0;
+                let eff_tilt = tilt * band_sub_factor;
+                2.0_f64.powf((eff_tilt * norm_offset).clamp(-4.0, 4.0))
             } else {
                 1.0
             };
@@ -555,21 +642,87 @@ mod tests {
     }
 
     #[test]
+    fn sub_clean_protects_sub_partials_and_sub_dust_from_tilt() {
+        let a = sample_anatomy();
+        let macros = MacroControls {
+            tone_body_tilt: -1.0,
+            ..Default::default()
+        };
+        let b = apply_phase1_macros(&a, &macros, 100.0, 1.0, false);
+        // 55 Hz partial (< 100 Hz) amp preserved under sub_clean = 1.0
+        assert!((b.tonal.tracks[0].points[0].amp_smooth - 0.6).abs() < 1e-12);
+        // 55 Hz dust band (band 0) preserved under sub_clean = 1.0
+        assert!((b.dust.band_envelopes[0][0][0] - 0.1).abs() < 1e-12);
+        // 4000 Hz dust band (band 4) attenuated by negative tilt
+        assert!(b.dust.band_envelopes[0][4][0] < 0.1);
+    }
+
+    #[test]
+    fn dispersion_anchor_ignores_minus_60db_decay_tails() {
+        let mut a = sample_anatomy();
+        // Add a faint 20 Hz tail (< -60 dB below 0.6) at frame 1 only
+        a.tonal.tracks.push(PartialTrack {
+            id: 99,
+            channel: 0,
+            onset_frame: 1,
+            onset_phase: 0.0,
+            points: vec![PartialPoint {
+                frame: 1,
+                erb_smooth: erb_from_hz(20.0),
+                erb_drift: 0.0,
+                amp_smooth: 1e-4,
+                amp_drift: 0.0,
+                inst_phase: 0.0,
+            }],
+        });
+        let macros = MacroControls {
+            dispersion_stretch: 2.0,
+            ..Default::default()
+        };
+        let b = apply_phase1_macros(&a, &macros, 100.0, 0.0, false);
+        let e_f0 = b.tonal.tracks[1].points[0].erb_smooth;
+        let e_f1 = b.tonal.tracks[1].points[1].erb_smooth;
+        assert!(
+            (e_f0 - e_f1).abs() < 1e-12,
+            "faint <-60dB tail must not shift dispersion anchor: f0={e_f0}, f1={e_f1}"
+        );
+    }
+
+    #[test]
     fn macro_extractor_outputs_valid_normalized_profile() {
         let a = sample_anatomy();
         let ext = DefaultMacroExtractor::new();
         let prof = ext.extract_summary(&a);
 
         assert_eq!(prof.band_energy_histogram.len(), 5);
+        assert_eq!(prof.band_loudness_histogram.len(), 5);
         let hist_sum: f64 = prof.band_energy_histogram.iter().sum();
         assert!((hist_sum - 1.0).abs() < 1e-9);
+        assert!(prof
+            .band_loudness_histogram
+            .iter()
+            .all(|&v| (0.0..=1.0).contains(&v)));
         assert!(prof.tonal_energy_ratio > 0.0 && prof.tonal_energy_ratio <= 1.0);
+        assert!(prof.transient_energy_ratio > 0.0 && prof.transient_energy_ratio <= 1.0);
         assert!(prof.dust_energy_ratio >= 0.0 && prof.dust_energy_ratio <= 1.0);
+        let ratio_sum =
+            prof.tonal_energy_ratio + prof.transient_energy_ratio + prof.dust_energy_ratio;
+        assert!((ratio_sum - 1.0).abs() < 1e-9);
         assert!(prof.sub_bass_ratio > 0.0 && prof.sub_bass_ratio <= 1.0);
         assert!((prof.transient_density_hz - 1.0).abs() < 1e-9);
         assert!(prof.drift_volatility > 0.0);
         assert!(prof.roughness_index >= 0.0 && prof.roughness_index <= 1.0);
         assert!(prof.mean_erb_centroid > 0.0);
         assert!(prof.spectral_spread_erb >= 0.0);
+
+        // Zeroing dust band envelopes must report dust_energy_ratio == 0.0 even when raw_residual is non-empty
+        let mut muted_dust = a.clone();
+        for ch_b in &mut muted_dust.dust.band_envelopes {
+            for b in ch_b {
+                b.fill(0.0);
+            }
+        }
+        let muted_prof = ext.extract_summary(&muted_dust);
+        assert_eq!(muted_prof.dust_energy_ratio, 0.0);
     }
 }

@@ -6,15 +6,15 @@ As decided during the `sacredwaves2` design interview, these two sibling ambitio
 
 ## 1. Spinout Project A: `Oculta` / `Project Anomalous` (Outlier-Sound Harvester & Concatenative Collager)
 
-**Recommended workspace directory:** `~/Documents/Code/project-anomalous` (or `~/Documents/Code/oculta`)
+**Recommended workspace directory:** `./project-anomalous` (or `./oculta`)
 
 ```text
-I want to build Project Anomalous (evolving my earlier Oculta specs in ~/Documents/Code/oculta and feature-clustering prototype in ~/extract_features.ipynb).
+I want to build Project Anomalous (evolving an earlier Oculta architecture spec and spectral feature-clustering prototype).
 
-Core premise ("TLDR"): Existing generative AI music scrapes the web and regresses to statistical averages, which is terminally boring. This project discovers, indexes, and collages acoustic OUTLIERS—the weirdest, most texturally alive micro-moments hidden inside real Creative Commons / public-domain recordings (Internet Archive, Freesound, and my own local sample folders)—so I can assemble them into genuinely new musical creations and export stems straight into Ableton Simpler.
+Core premise ("TLDR"): Existing generative AI music scrapes the web and regresses to statistical averages, which is terminally boring. This project discovers, indexes, and collages acoustic OUTLIERS—the weirdest, most texturally alive micro-moments hidden inside real Creative Commons / public-domain recordings (Internet Archive, Freesound, and local sample libraries via `$SACREDWAVES_FIXTURES_DIR` or custom sample roots)—so I can assemble them into genuinely new musical creations and export stems straight into Ableton Simpler.
 
-Context already established from my prior repos & notes:
-- Inspect ~/Documents/Code/oculta (7 architecture docs + docs/mvp1/MVP1.md) and ~/extract_features.ipynb (spectral centroid, ZCR, spectral flatness clustering) first.
+Context already established from prior specs & notes:
+- Inspect any existing architecture notes and feature-clustering notebooks (spectral centroid, ZCR, spectral flatness clustering) in your local `$OCULTA_DOCS_DIR` first, if present.
 - Keep sacredwaves2 (deep single-sound inner-ear resynthesis) and live <20 ms voice transduction OUT of scope here—this system's one-sentence job is harvesting audio, scoring/indexing high-surprise acoustic micro-segments, and letting me audition and collage them by perceptual novelty and timbral trajectory.
 - Follow my engineering rules strictly: minimal tech layer ("the best technological solution is no technology at all"), tiny single-sentence isolated modules, zero-fluff documentation, and no black-box generative waveform slop.
 
@@ -28,7 +28,7 @@ Start with a concise /grill-me interview (one plain-English question at a time, 
 
 ## 2. Spinout Project B: Sub-20 ms Live Voice & Beatbox Transducer
 
-**Recommended workspace directory:** `~/Documents/Code/voice-transducer`
+**Recommended workspace directory:** `./voice-transducer`
 
 ```text
 I want to build a dedicated, ultra-low-latency (<10–20 ms round-trip) Live Voice & Beatbox Musical Transducer.

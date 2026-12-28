@@ -1,13 +1,34 @@
 //! Phase-coherent tonal integration, unstretched transient placement, and OLA-stretched dust resynthesis.
 
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use num_complex::Complex;
+use rustfft::FftPlanner;
 
 use crate::ear_space::{hz_from_erb, CosineEarFilterbank};
-use crate::nonlinear_chamber::asymmetric_warmth;
+use crate::nonlinear_chamber::apply_audio_warmth;
 use crate::types::{
-    AudioBuffer, CoherentSynthesizer, DustLayer, EarFilterbank, EarGrid, LayerWarmthState,
-    SoundAnatomy, TonalLayer, TransientLayer,
+    AudioBuffer, CoherentSynthesizer, DustLayer, EarFilterbank, EarGrid, LayerMask,
+    LayerWarmthState, SoundAnatomy, SynthesizeResult, TonalLayer, TransientLayer,
 };
+
+#[inline]
+fn is_cancelled(cancel: Option<(&AtomicU64, u64)>) -> bool {
+    match cancel {
+        Some((gen, expected)) => gen.load(Ordering::Relaxed) != expected,
+        None => false,
+    }
+}
+
+#[inline]
+fn splitmix64_u64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
 
 /// Advances instantaneous phase by one sample at `freq_hz` and `sample_rate`.
 pub fn integrate_phase(phase: f64, freq_hz: f64, sample_rate: f64) -> f64 {
@@ -23,16 +44,16 @@ fn soft_ceiling(x: f64) -> f64 {
         return 0.0;
     }
     let abs_x = x.abs();
-    if abs_x <= 0.99 {
+    if abs_x <= 0.9999 {
         return x;
     }
-    let headroom = 0.01;
-    let compressed = 0.99 + headroom * ((abs_x - 0.99) / headroom).tanh();
+    let headroom = 0.0001;
+    let compressed = 0.9999 + headroom * ((abs_x - 0.9999) / headroom).tanh();
     x.signum() * compressed
 }
 
 /// Synthesizes the tonal partial-track layer via sample-by-sample onset-locked phase integration.
-/// Applies `asymmetric_warmth` to each individual partial waveform before summing across partials.
+/// Applies `apply_audio_warmth` to each individual partial waveform before summing across partials.
 pub fn synthesize_tonal_layer(
     tonal: &TonalLayer,
     grid: &EarGrid,
@@ -41,25 +62,59 @@ pub fn synthesize_tonal_layer(
     time_stretch: f64,
     warmth: LayerWarmthState,
 ) -> Vec<Vec<f64>> {
+    synthesize_tonal_layer_cancellable(
+        tonal,
+        grid,
+        total_samples,
+        num_channels,
+        time_stretch,
+        warmth,
+        None,
+    )
+    .unwrap_or_default()
+}
+
+fn synthesize_tonal_layer_cancellable(
+    tonal: &TonalLayer,
+    grid: &EarGrid,
+    total_samples: usize,
+    num_channels: usize,
+    time_stretch: f64,
+    warmth: LayerWarmthState,
+    cancel: Option<(&AtomicU64, u64)>,
+) -> Option<Vec<Vec<f64>>> {
     let mut out = vec![vec![0.0; total_samples]; num_channels];
     if total_samples == 0 || num_channels == 0 {
-        return out;
+        return Some(out);
     }
 
     let sr = (grid.sample_rate.max(1)) as f64;
     let hop = (grid.hop_size.max(1)) as f64;
     let stretch = if time_stretch.is_finite() {
-        time_stretch.max(0.05)
+        time_stretch.clamp(0.05, 12.0)
     } else {
         1.0
     };
     let nyquist = 0.5 * sr;
     let aa_start = 0.45 * sr;
+    let has_warmth = warmth.drive.is_finite() && warmth.drive > 0.0;
 
     for track in &tonal.tracks {
+        if is_cancelled(cancel) {
+            return None;
+        }
         if track.channel >= num_channels || track.points.is_empty() {
             continue;
         }
+        let max_amp = track
+            .points
+            .iter()
+            .map(|pt| (pt.amp_smooth + pt.amp_drift).max(0.0))
+            .fold(0.0_f64, f64::max);
+        if max_amp <= 1e-12 {
+            continue;
+        }
+
         let pts = &track.points;
         let first_frame = pts[0].frame as f64;
         let last_frame = pts[pts.len() - 1].frame as f64;
@@ -83,36 +138,53 @@ pub fn synthesize_tonal_layer(
         };
         let mut seg = 0usize;
 
-        for n in start_sample..end_sample {
-            let t_n = n as f64;
-            while seg + 1 < pts.len() && (pts[seg + 1].frame as f64) * hop * stretch <= t_n {
-                seg += 1;
-            }
-
-            let (erb_total, amp_total) = if seg + 1 < pts.len() {
-                let p0 = &pts[seg];
-                let p1 = &pts[seg + 1];
+        let load_seg = |s: usize| -> (f64, f64, f64, f64, f64, f64) {
+            if s + 1 < pts.len() {
+                let p0 = &pts[s];
+                let p1 = &pts[s + 1];
                 let t0 = (p0.frame as f64) * hop * stretch;
                 let t1 = (p1.frame as f64) * hop * stretch;
+                let f0 = hz_from_erb((p0.erb_smooth + p0.erb_drift).max(0.0));
+                let f1 = hz_from_erb((p1.erb_smooth + p1.erb_drift).max(0.0));
+                let a0 = (p0.amp_smooth + p0.amp_drift).max(0.0);
+                let a1 = (p1.amp_smooth + p1.amp_drift).max(0.0);
+                (t0, t1, f0, f1, a0, a1)
+            } else {
+                let p = &pts[pts.len() - 1];
+                let t0 = (p.frame as f64) * hop * stretch;
+                let f0 = hz_from_erb((p.erb_smooth + p.erb_drift).max(0.0));
+                let a0 = (p.amp_smooth + p.amp_drift).max(0.0);
+                (t0, t0, f0, f0, a0, a0)
+            }
+        };
+
+        let (mut t0, mut t1, mut f0, mut f1, mut a0, mut a1) = load_seg(seg);
+
+        for n in start_sample..end_sample {
+            if ((n - start_sample) & 2047) == 0 && is_cancelled(cancel) {
+                return None;
+            }
+            let t_n = n as f64;
+            let mut seg_changed = false;
+            while seg + 1 < pts.len() && (pts[seg + 1].frame as f64) * hop * stretch <= t_n {
+                seg += 1;
+                seg_changed = true;
+            }
+            if seg_changed {
+                (t0, t1, f0, f1, a0, a1) = load_seg(seg);
+            }
+
+            let (freq_hz, amp_total) = if seg + 1 < pts.len() {
                 let alpha = if t_n <= t0 || t1 <= t0 + 1e-12 {
                     0.0
                 } else {
                     ((t_n - t0) / (t1 - t0)).clamp(0.0, 1.0)
                 };
-                let e0 = p0.erb_smooth + p0.erb_drift;
-                let e1 = p1.erb_smooth + p1.erb_drift;
-                let a0 = (p0.amp_smooth + p0.amp_drift).max(0.0);
-                let a1 = (p1.amp_smooth + p1.amp_drift).max(0.0);
-                (e0 + alpha * (e1 - e0), a0 + alpha * (a1 - a0))
+                (f0 + alpha * (f1 - f0), a0 + alpha * (a1 - a0))
             } else {
-                let p = &pts[pts.len() - 1];
-                (
-                    p.erb_smooth + p.erb_drift,
-                    (p.amp_smooth + p.amp_drift).max(0.0),
-                )
+                (f0, a0)
             };
 
-            let freq_hz = hz_from_erb(erb_total.max(0.0));
             let aa_gain = if !freq_hz.is_finite() || freq_hz >= nyquist {
                 0.0
             } else if freq_hz > aa_start {
@@ -141,7 +213,11 @@ pub fn synthesize_tonal_layer(
             }
 
             let raw_sample = amp_total * aa_gain * fade * phase.cos();
-            let warped = asymmetric_warmth(warmth.drive, warmth.asymmetry, raw_sample);
+            let warped = if has_warmth {
+                apply_audio_warmth(warmth.drive, warmth.asymmetry, raw_sample)
+            } else {
+                raw_sample
+            };
             if warped.is_finite() {
                 out[track.channel][n] += warped;
             }
@@ -149,11 +225,11 @@ pub fn synthesize_tonal_layer(
         }
     }
 
-    out
+    Some(out)
 }
 
 /// Synthesizes localized transient events anchored at stretched `peak_sample` timestamps
-/// with unstretched local attack waveforms. Applies `asymmetric_warmth` per event before summing.
+/// with unstretched local attack waveforms. Applies `apply_audio_warmth` per event before summing.
 pub fn synthesize_transient_layer(
     transients: &TransientLayer,
     total_samples: usize,
@@ -161,18 +237,49 @@ pub fn synthesize_transient_layer(
     time_stretch: f64,
     warmth: LayerWarmthState,
 ) -> Vec<Vec<f64>> {
+    synthesize_transient_layer_cancellable(
+        transients,
+        total_samples,
+        num_channels,
+        time_stretch,
+        warmth,
+        None,
+    )
+    .unwrap_or_default()
+}
+
+fn synthesize_transient_layer_cancellable(
+    transients: &TransientLayer,
+    total_samples: usize,
+    num_channels: usize,
+    time_stretch: f64,
+    warmth: LayerWarmthState,
+    cancel: Option<(&AtomicU64, u64)>,
+) -> Option<Vec<Vec<f64>>> {
     let mut out = vec![vec![0.0; total_samples]; num_channels];
-    if total_samples == 0 || num_channels == 0 {
-        return out;
+    if total_samples == 0 || num_channels == 0 || transients.events.is_empty() {
+        return Some(out);
+    }
+
+    let any_active = transients
+        .events
+        .iter()
+        .any(|ev| ev.local_waveform.iter().any(|s| s.abs() > 1e-12));
+    if !any_active {
+        return Some(out);
     }
 
     let stretch = if time_stretch.is_finite() {
-        time_stretch.max(0.05)
+        time_stretch.clamp(0.05, 12.0)
     } else {
         1.0
     };
+    let has_warmth = warmth.drive.is_finite() && warmth.drive > 0.0;
 
     for event in &transients.events {
+        if is_cancelled(cancel) {
+            return None;
+        }
         if event.channel >= num_channels || event.local_waveform.is_empty() {
             continue;
         }
@@ -182,7 +289,11 @@ pub fn synthesize_transient_layer(
         for (i, &sample) in event.local_waveform.iter().enumerate() {
             let pos = peak_sample_out + (i as isize - half);
             if pos >= 0 && (pos as usize) < total_samples {
-                let warped = asymmetric_warmth(warmth.drive, warmth.asymmetry, sample);
+                let warped = if has_warmth {
+                    apply_audio_warmth(warmth.drive, warmth.asymmetry, sample)
+                } else {
+                    sample
+                };
                 if warped.is_finite() {
                     out[event.channel][pos as usize] += warped;
                 }
@@ -190,7 +301,7 @@ pub fn synthesize_transient_layer(
         }
     }
 
-    out
+    Some(out)
 }
 
 #[inline]
@@ -210,13 +321,25 @@ fn reflect_index(idx: usize, len: usize) -> usize {
     }
 }
 
-/// Deterministic Hann-windowed OLA grain time-stretcher (zero random phase, exact COLA normalization).
-fn stretch_residual_ola(raw: &[f64], total_samples: usize, stretch: f64) -> Vec<f64> {
+/// Deterministic Hann-windowed OLA grain time-stretcher with grain-start jitter and AC-only polarity
+/// decorrelation when `stretch != 1.0`, preserving DC/constant signals and exact COLA normalization.
+fn stretch_residual_ola_cancellable(
+    raw: &[f64],
+    total_samples: usize,
+    stretch: f64,
+    cancel: Option<(&AtomicU64, u64)>,
+) -> Option<Vec<f64>> {
     if total_samples == 0 {
-        return Vec::new();
+        return Some(Vec::new());
     }
     if raw.is_empty() {
-        return vec![0.0; total_samples];
+        return Some(vec![0.0; total_samples]);
+    }
+    if (stretch - 1.0).abs() <= 1e-6 {
+        let mut buf = vec![0.0; total_samples];
+        let copy_len = raw.len().min(total_samples);
+        buf[..copy_len].copy_from_slice(&raw[..copy_len]);
+        return Some(buf);
     }
 
     let grain_len = 2048usize;
@@ -230,13 +353,27 @@ fn stretch_residual_ola(raw: &[f64], total_samples: usize, stretch: f64) -> Vec<
 
     let mut out = vec![0.0; total_samples];
     let mut norm = vec![0.0; total_samples];
+    let mut grain_samples = vec![0.0; grain_len];
 
     let num_grains = total_samples.div_ceil(syn_hop);
     for m in 0..num_grains {
+        if is_cancelled(cancel) {
+            return None;
+        }
         let out_start = m * syn_hop;
-        let ana_start = ((out_start as f64) / stretch).round() as usize;
+        let ana_center = ((out_start as f64) / stretch).round() as isize;
+        let z1 = splitmix64_u64(m as u64);
+        let jitter_span = (2 * syn_hop + 1) as u64;
+        let jitter = ((z1 % jitter_span) as isize) - (syn_hop as isize);
+        let ana_start = (ana_center + jitter).max(0) as usize;
 
-        for (i, &w) in hann.iter().enumerate() {
+        let z2 = splitmix64_u64((m as u64) ^ 0xA5A5_5A5A_1234_5678);
+        let pol = if (z2 & 1) == 0 { 1.0 } else { -1.0 };
+
+        let mut valid_len = 0usize;
+        let mut grain_sum = 0.0_f64;
+        let mut finite_count = 0usize;
+        for (i, slot) in grain_samples.iter_mut().enumerate() {
             let out_idx = out_start + i;
             if out_idx >= total_samples {
                 break;
@@ -244,7 +381,27 @@ fn stretch_residual_ola(raw: &[f64], total_samples: usize, stretch: f64) -> Vec<
             let ana_idx = reflect_index(ana_start + i, raw.len());
             let s = raw[ana_idx];
             if s.is_finite() {
-                out[out_idx] += w * s;
+                *slot = s;
+                grain_sum += s;
+                finite_count += 1;
+            } else {
+                *slot = f64::NAN;
+            }
+            valid_len = i + 1;
+        }
+
+        let grain_mean = if finite_count > 0 {
+            grain_sum / (finite_count as f64)
+        } else {
+            0.0
+        };
+
+        for (i, &s) in grain_samples[..valid_len].iter().enumerate() {
+            if s.is_finite() {
+                let w = hann[i];
+                let s_decorr = grain_mean + pol * (s - grain_mean);
+                let out_idx = out_start + i;
+                out[out_idx] += w * s_decorr;
                 norm[out_idx] += w;
             }
         }
@@ -258,7 +415,128 @@ fn stretch_residual_ola(raw: &[f64], total_samples: usize, stretch: f64) -> Vec<
         }
     }
 
-    out
+    Some(out)
+}
+
+#[cfg(test)]
+fn stretch_residual_ola(raw: &[f64], total_samples: usize, stretch: f64) -> Vec<f64> {
+    stretch_residual_ola_cancellable(raw, total_samples, stretch, None).unwrap_or_default()
+}
+
+fn shape_bands_time_cancellable(
+    grid: &EarGrid,
+    pcm: &[f64],
+    gains_per_band_frame: &[Vec<f64>],
+    cancel: Option<(&AtomicU64, u64)>,
+) -> Option<Vec<f64>> {
+    let len = pcm.len();
+    if len == 0 {
+        return Some(Vec::new());
+    }
+
+    let fft_size = grid.fft_size.max(4);
+    let hop_size = grid.hop_size.clamp(1, fft_size - 1);
+    let num_bands = grid.num_bands.max(1);
+    let num_bins = fft_size / 2 + 1;
+    let inv_n = 1.0 / (fft_size as f64);
+
+    let pad = fft_size - hop_size;
+    let num_frames = (pad + len - 1) / hop_size + 1;
+    let buf_len = (num_frames - 1) * hop_size + fft_size;
+
+    let mut x_pad = vec![0.0_f64; buf_len];
+    x_pad[pad..pad + len].copy_from_slice(pcm);
+
+    let window: Vec<f64> = (0..fft_size)
+        .map(|n| 0.5 * (1.0 - (2.0 * PI * (n as f64) / (fft_size as f64)).cos()))
+        .collect();
+
+    let mut planner = FftPlanner::<f64>::new();
+    let fft_forward = planner.plan_fft_forward(fft_size);
+    let fft_inverse = planner.plan_fft_inverse(fft_size);
+
+    let mut out_pad = vec![0.0_f64; buf_len];
+    let mut norm = vec![0.0_f64; buf_len];
+    let mut fft_buf = vec![Complex::new(0.0_f64, 0.0_f64); fft_size];
+    let mut bin_gains = vec![0.0_f64; num_bins];
+
+    let half_bins = fft_size / 2;
+    let has_nyquist = fft_size % 2 == 0;
+    let gains_empty = gains_per_band_frame.is_empty();
+
+    for frame_idx in 0..num_frames {
+        if is_cancelled(cancel) {
+            return None;
+        }
+        let start = frame_idx * hop_size;
+        for n in 0..fft_size {
+            let w = window[n];
+            fft_buf[n] = Complex::new(x_pad[start + n] * w, 0.0);
+            norm[start + n] += w * w;
+        }
+
+        fft_forward.process(&mut fft_buf);
+
+        if gains_empty {
+            bin_gains.fill(1.0);
+        } else {
+            let center_sample = start as isize + half_bins as isize - pad as isize;
+            let clamped_sample = center_sample.clamp(0, (len - 1) as isize) as usize;
+            let target_frame = clamped_sample / hop_size;
+
+            bin_gains.fill(0.0);
+            for b in 0..num_bands {
+                let g = if b < gains_per_band_frame.len() {
+                    let band_gains = &gains_per_band_frame[b];
+                    if band_gains.is_empty() {
+                        1.0
+                    } else {
+                        band_gains[target_frame.min(band_gains.len() - 1)]
+                    }
+                } else {
+                    0.0
+                };
+                if g != 0.0 {
+                    if let Some(weights) = grid.band_weights.get(b) {
+                        for (bg, &w) in bin_gains.iter_mut().zip(weights.iter()) {
+                            *bg += g * w;
+                        }
+                    }
+                }
+            }
+        }
+
+        fft_buf[0] *= bin_gains[0];
+        let mirror_end = if has_nyquist {
+            half_bins
+        } else {
+            half_bins + 1
+        };
+        for k in 1..mirror_end {
+            let g = bin_gains[k];
+            fft_buf[k] *= g;
+            fft_buf[fft_size - k] *= g;
+        }
+        if has_nyquist {
+            fft_buf[half_bins] *= bin_gains[half_bins];
+        }
+
+        fft_inverse.process(&mut fft_buf);
+
+        let dst = &mut out_pad[start..start + fft_size];
+        for n in 0..fft_size {
+            dst[n] += fft_buf[n].re * inv_n * window[n];
+        }
+    }
+
+    let mut out = vec![0.0_f64; len];
+    for i in 0..len {
+        let denom = norm[pad + i];
+        if denom > 1e-15 {
+            out[i] = out_pad[pad + i] / denom;
+        }
+    }
+    Some(out)
 }
 
 #[inline]
@@ -302,7 +580,7 @@ fn deterministic_shimmer_seed(ch: usize, len: usize) -> Vec<f64> {
 }
 
 /// Synthesizes the stochastic dust layer via deterministic OLA residual stretching and
-/// per-band frame-domain envelope ratio shaping, applying `asymmetric_warmth` per sample.
+/// per-band frame-domain envelope ratio shaping, applying `apply_audio_warmth` per sample.
 pub fn synthesize_dust_layer(
     dust: &DustLayer,
     filterbank: &CosineEarFilterbank,
@@ -310,25 +588,38 @@ pub fn synthesize_dust_layer(
     time_stretch: f64,
     warmth: LayerWarmthState,
 ) -> Vec<Vec<f64>> {
+    synthesize_dust_layer_cancellable(dust, filterbank, total_samples, time_stretch, warmth, None)
+        .unwrap_or_default()
+}
+
+fn synthesize_dust_layer_cancellable(
+    dust: &DustLayer,
+    filterbank: &CosineEarFilterbank,
+    total_samples: usize,
+    time_stretch: f64,
+    warmth: LayerWarmthState,
+    cancel: Option<(&AtomicU64, u64)>,
+) -> Option<Vec<Vec<f64>>> {
     let num_channels = dust.raw_residual.len().max(dust.band_envelopes.len());
     let mut out = vec![vec![0.0; total_samples]; num_channels];
     if total_samples == 0 || num_channels == 0 {
-        return out;
+        return Some(out);
     }
 
     let grid = filterbank.grid();
     let num_bands = grid.num_bands;
     let hop = grid.hop_size.max(1);
     if num_bands == 0 {
-        return out;
+        return Some(out);
     }
 
     let stretch = if time_stretch.is_finite() {
-        time_stretch.max(0.05)
+        time_stretch.clamp(0.05, 12.0)
     } else {
         1.0
     };
     let is_unity_stretch = (stretch - 1.0).abs() < 1e-9;
+    let has_warmth = warmth.drive.is_finite() && warmth.drive > 0.0;
 
     let stretched_frames = ((dust.num_frames as f64) * stretch).round().max(1.0) as usize;
     let min_frames_for_len = total_samples.div_ceil(hop) + 2;
@@ -339,6 +630,18 @@ pub fn synthesize_dust_layer(
     };
 
     for (ch, ch_out) in out.iter_mut().enumerate() {
+        if is_cancelled(cancel) {
+            return None;
+        }
+
+        let target_ch = dust.band_envelopes.get(ch);
+        let has_target_energy = target_ch
+            .map(|bands| bands.iter().flatten().any(|&v| v > 1e-12))
+            .unwrap_or(false);
+        if !has_target_energy {
+            continue;
+        }
+
         let raw = dust
             .raw_residual
             .get(ch)
@@ -351,11 +654,10 @@ pub fn synthesize_dust_layer(
             buf[..copy_len].copy_from_slice(&raw[..copy_len]);
             buf
         } else {
-            stretch_residual_ola(raw, total_samples, stretch)
+            stretch_residual_ola_cancellable(raw, total_samples, stretch, cancel)?
         };
 
         let orig_ch = dust.orig_band_envelopes.get(ch);
-        let target_ch = dust.band_envelopes.get(ch);
 
         let mut ratio_gains = vec![vec![0.0; out_frames]; num_bands];
         let mut excite_gains = vec![vec![0.0; out_frames]; num_bands];
@@ -393,12 +695,20 @@ pub fn synthesize_dust_layer(
             }
         }
 
-        let mut shaped = filterbank.shape_bands_time(&stretched_residual, &ratio_gains);
+        let mut shaped = if cancel.is_some() {
+            shape_bands_time_cancellable(grid, &stretched_residual, &ratio_gains, cancel)?
+        } else {
+            filterbank.shape_bands_time(&stretched_residual, &ratio_gains)
+        };
         shaped.resize(total_samples, 0.0);
 
         if has_unseeded_excite {
             let seed = deterministic_shimmer_seed(ch, total_samples);
-            let excited = filterbank.shape_bands_time(&seed, &excite_gains);
+            let excited = if cancel.is_some() {
+                shape_bands_time_cancellable(grid, &seed, &excite_gains, cancel)?
+            } else {
+                filterbank.shape_bands_time(&seed, &excite_gains)
+            };
             let n_copy = excited.len().min(total_samples);
             for n in 0..n_copy {
                 if excited[n].is_finite() {
@@ -408,14 +718,19 @@ pub fn synthesize_dust_layer(
         }
 
         for (slot, &s_sh) in ch_out.iter_mut().zip(shaped.iter()) {
-            let s = asymmetric_warmth(warmth.drive, warmth.asymmetry, s_sh);
+            let s = if has_warmth {
+                apply_audio_warmth(warmth.drive, warmth.asymmetry, s_sh)
+            } else {
+                s_sh
+            };
             *slot = if s.is_finite() { s } else { 0.0 };
         }
     }
 
-    out
+    Some(out)
 }
 
+/// Phase-coherent synthesizer uniting tonal partial integration, transient placement, and OLA dust shaping.
 #[derive(Clone, Debug, Default)]
 pub struct PhaseCoherentSynthesizer;
 
@@ -423,15 +738,29 @@ impl PhaseCoherentSynthesizer {
     pub fn new() -> Self {
         Self
     }
-}
 
-impl CoherentSynthesizer for PhaseCoherentSynthesizer {
-    fn synthesize(&self, anatomy: &SoundAnatomy, time_stretch: f64) -> AudioBuffer {
+    /// Synthesizes `anatomy` with optional layer masking, output gain trim, ceiling bypass, and cancellation token.
+    pub fn synthesize_with_stats(
+        &self,
+        anatomy: &SoundAnatomy,
+        time_stretch: f64,
+        output_gain_db: f64,
+        bypass_ceiling: bool,
+        mask: LayerMask,
+        cancel: Option<(&AtomicU64, u64)>,
+    ) -> Option<SynthesizeResult> {
         let stretch = if time_stretch.is_finite() {
-            time_stretch.max(0.05)
+            time_stretch.clamp(0.05, 12.0)
         } else {
             1.0
         };
+        let gain_db = if output_gain_db.is_finite() {
+            output_gain_db.clamp(-36.0, 24.0)
+        } else {
+            0.0
+        };
+        let out_gain = 10.0_f64.powf(gain_db / 20.0);
+
         let out_samples = ((anatomy.total_samples as f64) * stretch).round().max(0.0) as usize;
         let num_channels = anatomy.num_channels.max(1);
 
@@ -453,47 +782,114 @@ impl CoherentSynthesizer for PhaseCoherentSynthesizer {
         let filterbank =
             CosineEarFilterbank::new(anatomy.sample_rate, fft_size, hop_size, num_bands);
 
-        let y_tonal = synthesize_tonal_layer(
-            &anatomy.tonal,
-            &anatomy.grid,
-            out_samples,
-            num_channels,
-            stretch,
-            anatomy.tonal_warmth,
-        );
-        let y_transient = synthesize_transient_layer(
-            &anatomy.transients,
-            out_samples,
-            num_channels,
-            stretch,
-            anatomy.transient_warmth,
-        );
-        let y_dust = synthesize_dust_layer(
-            &anatomy.dust,
-            &filterbank,
-            out_samples,
-            stretch,
-            anatomy.dust_warmth,
-        );
+        let y_tonal = if mask.tonal {
+            synthesize_tonal_layer_cancellable(
+                &anatomy.tonal,
+                &anatomy.grid,
+                out_samples,
+                num_channels,
+                stretch,
+                anatomy.tonal_warmth,
+                cancel,
+            )?
+        } else {
+            vec![vec![0.0; out_samples]; num_channels]
+        };
 
+        let y_transient = if mask.transients {
+            synthesize_transient_layer_cancellable(
+                &anatomy.transients,
+                out_samples,
+                num_channels,
+                stretch,
+                anatomy.transient_warmth,
+                cancel,
+            )?
+        } else {
+            vec![vec![0.0; out_samples]; num_channels]
+        };
+
+        let y_dust = if mask.dust {
+            synthesize_dust_layer_cancellable(
+                &anatomy.dust,
+                &filterbank,
+                out_samples,
+                stretch,
+                anatomy.dust_warmth,
+                cancel,
+            )?
+        } else {
+            vec![vec![0.0; out_samples]; num_channels]
+        };
+
+        let mut ceiling_samples = 0usize;
+        let mut layer_energies = [0.0_f64; 3];
         let mut channels = vec![vec![0.0; out_samples]; num_channels];
+
         for (ch, ch_out) in channels.iter_mut().enumerate() {
+            if is_cancelled(cancel) {
+                return None;
+            }
             let t_ch = y_tonal.get(ch);
             let tr_ch = y_transient.get(ch);
             let d_ch = y_dust.get(ch);
             for (n, slot) in ch_out.iter_mut().enumerate() {
-                let s_t = t_ch.and_then(|v| v.get(n)).copied().unwrap_or(0.0);
-                let s_tr = tr_ch.and_then(|v| v.get(n)).copied().unwrap_or(0.0);
-                let s_d = d_ch.and_then(|v| v.get(n)).copied().unwrap_or(0.0);
+                let s_t = t_ch.and_then(|v| v.get(n)).copied().unwrap_or(0.0) * out_gain;
+                let s_tr = tr_ch.and_then(|v| v.get(n)).copied().unwrap_or(0.0) * out_gain;
+                let s_d = d_ch.and_then(|v| v.get(n)).copied().unwrap_or(0.0) * out_gain;
+                layer_energies[0] += s_t * s_t;
+                layer_energies[1] += s_tr * s_tr;
+                layer_energies[2] += s_d * s_d;
                 let sum = s_t + s_tr + s_d;
-                *slot = soft_ceiling(sum);
+                if sum.is_finite() && sum.abs() > 0.9999 {
+                    ceiling_samples += 1;
+                }
+                *slot = if bypass_ceiling {
+                    if sum.is_finite() {
+                        sum
+                    } else {
+                        0.0
+                    }
+                } else {
+                    soft_ceiling(sum)
+                };
             }
         }
 
-        AudioBuffer {
-            sample_rate: anatomy.sample_rate,
-            channels,
-        }
+        Some(SynthesizeResult {
+            audio: AudioBuffer {
+                sample_rate: anatomy.sample_rate,
+                channels,
+            },
+            ceiling_samples,
+            layer_energies,
+        })
+    }
+
+    /// Synthesizes `anatomy` with output gain trim and optional ceiling bypass.
+    pub fn synthesize_with_options(
+        &self,
+        anatomy: &SoundAnatomy,
+        time_stretch: f64,
+        output_gain_db: f64,
+        bypass_ceiling: bool,
+    ) -> AudioBuffer {
+        self.synthesize_with_stats(
+            anatomy,
+            time_stretch,
+            output_gain_db,
+            bypass_ceiling,
+            LayerMask::default(),
+            None,
+        )
+        .expect("uncancelled synthesis cannot return None")
+        .audio
+    }
+}
+
+impl CoherentSynthesizer for PhaseCoherentSynthesizer {
+    fn synthesize(&self, anatomy: &SoundAnatomy, time_stretch: f64) -> AudioBuffer {
+        self.synthesize_with_options(anatomy, time_stretch, 0.0, false)
     }
 }
 
@@ -622,7 +1018,7 @@ mod tests {
             onset_phase: PI, // exact opposite phase
             points: track1.points.clone(),
         };
-        // With positive asymmetry, asymmetric_warmth(x) + asymmetric_warmth(-x) != 0
+        // With positive asymmetry, apply_audio_warmth(x) + apply_audio_warmth(-x) != 0
         // because saturation is applied per partial before summing.
         let warmth = LayerWarmthState {
             drive: 2.0,
@@ -646,9 +1042,9 @@ mod tests {
     }
 
     #[test]
-    fn ola_stretch_preserves_constant_signal_and_soft_ceiling_bounds() {
+    fn ola_stretch_preserves_constant_signal_decorrelates_noise_and_soft_ceiling_bounds() {
         let raw = vec![0.42; 8192];
-        for &stretch in &[0.75, 1.618] {
+        for &stretch in &[0.75, 1.618, 4.0] {
             let out_len = (raw.len() as f64 * stretch).round() as usize;
             let stretched = stretch_residual_ola(&raw, out_len, stretch);
             assert_eq!(stretched.len(), out_len);
@@ -657,10 +1053,33 @@ mod tests {
             }
         }
 
-        assert_eq!(soft_ceiling(0.99), 0.99);
+        // Verify 4.0x stretched white noise has low lag-384 autocorrelation (< 0.25)
+        let mut seed = 0x1234_5678_9ABC_DEF0_u64;
+        let noise: Vec<f64> = (0..16_384)
+            .map(|_| {
+                seed = splitmix64_u64(seed);
+                let u = ((seed >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+                2.0 * u - 1.0
+            })
+            .collect();
+        let stretched_noise = stretch_residual_ola(&noise, 65_536, 4.0);
+        let lag = 384usize;
+        let mut num = 0.0_f64;
+        let mut den = 0.0_f64;
+        for i in 0..(stretched_noise.len() - lag) {
+            num += stretched_noise[i] * stretched_noise[i + lag];
+            den += stretched_noise[i] * stretched_noise[i];
+        }
+        let acf = (num / den.max(1e-18)).abs();
+        assert!(
+            acf < 0.25,
+            "4.0x OLA stretched noise lag-384 autocorrelation too high: {acf}"
+        );
+
+        assert_eq!(soft_ceiling(0.9999), 0.9999);
         assert_eq!(soft_ceiling(-0.5), -0.5);
-        assert!(soft_ceiling(50.0) <= 1.0 && soft_ceiling(50.0) > 0.99);
-        assert!(soft_ceiling(-50.0) >= -1.0 && soft_ceiling(-50.0) < -0.99);
+        assert!(soft_ceiling(50.0) <= 1.0 && soft_ceiling(50.0) > 0.9999);
+        assert!(soft_ceiling(-50.0) >= -1.0 && soft_ceiling(-50.0) < -0.9999);
         assert_eq!(soft_ceiling(f64::NAN), 0.0);
         assert_eq!(soft_ceiling(f64::INFINITY), 0.0);
     }
@@ -683,5 +1102,90 @@ mod tests {
             energy > 1e-6,
             "expected shimmer excitation energy > 1e-6, got {energy}"
         );
+    }
+
+    #[test]
+    fn synthesize_with_stats_supports_mask_bypass_and_cancel() {
+        let fb = CosineEarFilterbank::new(44_100, 2048, 512, 48);
+        let grid = fb.grid().clone();
+        let anatomy = SoundAnatomy {
+            sample_rate: 44_100,
+            num_channels: 1,
+            total_samples: 4096,
+            grid,
+            tonal: TonalLayer {
+                tracks: vec![PartialTrack {
+                    id: 1,
+                    channel: 0,
+                    onset_frame: 0,
+                    onset_phase: 0.0,
+                    points: (0..8)
+                        .map(|f| PartialPoint {
+                            frame: f,
+                            erb_smooth: erb_from_hz(440.0),
+                            erb_drift: 0.0,
+                            amp_smooth: 0.8,
+                            amp_drift: 0.0,
+                            inst_phase: 0.0,
+                        })
+                        .collect(),
+                }],
+            },
+            transients: TransientLayer {
+                events: vec![TransientEvent {
+                    id: 1,
+                    channel: 0,
+                    peak_sample: 1000,
+                    frame_index: 1,
+                    duration_samples: 4,
+                    band_energies: vec![0.5; 48],
+                    local_waveform: vec![0.0, 0.9, 0.0, 0.0],
+                }],
+            },
+            dust: DustLayer {
+                num_frames: 8,
+                orig_band_envelopes: vec![vec![vec![0.1; 8]; 48]],
+                band_envelopes: vec![vec![vec![0.1; 8]; 48]],
+                raw_residual: vec![vec![0.05; 4096]],
+            },
+            tonal_warmth: LayerWarmthState::default(),
+            transient_warmth: LayerWarmthState::default(),
+            dust_warmth: LayerWarmthState::default(),
+        };
+
+        let syn = PhaseCoherentSynthesizer::new();
+        let res = syn
+            .synthesize_with_stats(
+                &anatomy,
+                1.0,
+                6.0,
+                true,
+                LayerMask::from_solo_mute(false, true, false, false, false, false),
+                None,
+            )
+            .unwrap();
+        assert_eq!(res.layer_energies[0], 0.0);
+        assert!(res.layer_energies[1] > 1.0);
+        assert_eq!(res.layer_energies[2], 0.0);
+        assert!(res.ceiling_samples > 0);
+        let peak = res.audio.channels[0]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            peak > 1.2,
+            "bypass_ceiling should preserve >1.0 peak, got {peak}"
+        );
+
+        let gen = AtomicU64::new(2);
+        let cancelled = syn.synthesize_with_stats(
+            &anatomy,
+            1.0,
+            0.0,
+            false,
+            LayerMask::default(),
+            Some((&gen, 1)),
+        );
+        assert!(cancelled.is_none());
     }
 }

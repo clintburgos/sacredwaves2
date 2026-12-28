@@ -249,7 +249,7 @@ fn apply_dissonance_gravity(
     }
 }
 
-/// Step 2: Missing-fundamental harmonic illusion (`45 Hz .. 160 Hz` lowest strong tonal f0).
+/// Step 2: Missing-fundamental harmonic illusion (`28 Hz .. 160 Hz` lowest strong tonal f0).
 /// Synthesizes or reinforces phase-locked harmonics `2*f0, 3*f0, 4*f0` with weights
 /// `[0.5, 0.35, 0.2] * strength` without attenuating physical `<100 Hz` energy.
 fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_physics: bool) {
@@ -265,7 +265,7 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
     let nyquist_hz = (anatomy.sample_rate.max(2) as f64) * 0.49;
     let weights: [(usize, f64); 3] = [(2, 0.5 * mf), (3, 0.35 * mf), (4, 0.2 * mf)];
 
-    // Collect frame max amplitude and candidate points in `[45.0 Hz .. 160.0 Hz]` per `(channel, frame)`.
+    // Collect frame max amplitude and candidate points in `[28.0 Hz .. 160.0 Hz]` per `(channel, frame)`.
     let mut frame_max_amp: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     let mut frame_points: FramePhasePartialMap = BTreeMap::new();
 
@@ -303,7 +303,7 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
                 continue;
             }
             let hz = hz_from_erb(erb);
-            if (45.0..=160.0).contains(&hz) {
+            if (28.0..=160.0).contains(&hz) {
                 match best {
                     None => best = Some((hz, amp, phase)),
                     Some((best_hz, _, _)) if hz < best_hz => best = Some((hz, amp, phase)),
@@ -493,7 +493,7 @@ fn apply_roughness_trajectories(
 
 /// Applies all Phase 3 psychoacoustic & cochlear illusion transforms in canonical §5.3 order:
 /// 1) Continuous sensory-dissonance gravity (`>= sub_clean_cutoff_hz`)
-/// 2) Missing-fundamental harmonic illusion (`2*f0, 3*f0, 4*f0` for `f0 in [45..160] Hz`)
+/// 2) Missing-fundamental harmonic illusion (`2*f0, 3*f0, 4*f0` for `f0 in [28..160] Hz`)
 /// 3) Clean-sub lock (`< sub_clean_cutoff_hz`)
 /// 4) Critical-band roughness trajectories (`>= sub_clean_cutoff_hz`)
 pub fn apply_psychoacoustics(
@@ -800,6 +800,34 @@ mod tests {
             assert!((hz_from_erb(pt.erb_smooth) - hz).abs() < 1e-6);
             assert!((pt.amp_smooth - amp * 0.5).abs() < 1e-12);
         }
+
+        // Also supports deep 28..44 Hz sub-bass fundamentals (e.g., 35 Hz).
+        let deep_sub = PartialTrack {
+            id: 1,
+            channel: 0,
+            onset_frame: 0,
+            onset_phase: 0.0,
+            points: vec![PartialPoint {
+                frame: 0,
+                erb_smooth: erb_from_hz(35.0),
+                erb_drift: 0.0,
+                amp_smooth: 0.8,
+                amp_drift: 0.0,
+                inst_phase: 0.0,
+            }],
+        };
+        let deep_out = apply_psychoacoustics(
+            &make_test_anatomy(vec![deep_sub], 1),
+            &PsychoParams {
+                missing_fundamental: 1.0,
+                ..Default::default()
+            },
+            0.0,
+            0.0,
+            false,
+        );
+        assert_eq!(deep_out.tonal.tracks.len(), 4);
+        assert!((hz_from_erb(deep_out.tonal.tracks[1].points[0].erb_smooth) - 70.0).abs() < 1e-6);
     }
 
     #[test]

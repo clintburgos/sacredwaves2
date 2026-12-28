@@ -57,6 +57,11 @@ impl Drop for TempFileGuard {
 
 pub fn load_audio<P: AsRef<Path>>(path: P) -> Result<AudioBuffer, SculptError> {
     let path = path.as_ref();
+    if let Some(s) = path.to_str() {
+        if crate::demo_fixtures::is_demo_uri(s) {
+            return crate::demo_fixtures::load_demo_corner(s);
+        }
+    }
     let hint_ext = path.extension().and_then(|e| e.to_str());
 
     if is_wav_hint(hint_ext) {
@@ -362,7 +367,14 @@ fn decode_wav_reader<R: Read>(reader: R) -> Result<AudioBuffer, SculptError> {
                 channels[idx % num_channels].push((s as f64) * scale);
             }
         }
-        (SampleFormat::Int, 17..=32) => {
+        (SampleFormat::Int, 24) => {
+            let inv = 1.0 / 8_388_607.0;
+            for (idx, sample) in wav.into_samples::<i32>().enumerate() {
+                let s = sample.map_err(|e| SculptError::Decode(e.to_string()))?;
+                channels[idx % num_channels].push(((s as f64) * inv).clamp(-1.0, 1.0));
+            }
+        }
+        (SampleFormat::Int, 17..=23 | 25..=32) => {
             let scale = 1.0 / ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f64);
             for (idx, sample) in wav.into_samples::<i32>().enumerate() {
                 let s = sample.map_err(|e| SculptError::Decode(e.to_string()))?;
@@ -668,17 +680,24 @@ mod tests {
     }
 
     #[test]
+    fn load_audio_supports_demo_uris() {
+        let buf = load_audio("demo:corner1_percussive").expect("demo URI loads via load_audio");
+        assert_eq!(buf.sample_rate, 44_100);
+        assert_eq!(buf.channels.len(), 2);
+        assert!((buf.duration_sec() - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn decode_real_multichannel_m4a_if_present() {
-        let home = match std::env::var("HOME") {
-            Ok(h) => PathBuf::from(h),
-            Err(_) => return,
+        let m4a_path = match std::env::var("SACREDWAVES_TEST_M4A") {
+            Ok(p) if !p.trim().is_empty() => PathBuf::from(p),
+            _ => return,
         };
-        let m4a_path = home.join("Music/inspo-clips/chosen/light.m4a");
         if !m4a_path.exists() {
             return;
         }
 
-        let buf_from_path = load_audio(&m4a_path).expect("load_audio should decode 7.1 m4a");
+        let buf_from_path = load_audio(&m4a_path).expect("load_audio should decode m4a");
         assert_eq!(buf_from_path.channels.len(), 2);
         assert!(buf_from_path.sample_rate > 0);
         assert!(!buf_from_path.channels[0].is_empty());
