@@ -509,9 +509,15 @@ fn route_request(
         ("POST", "/api/undo-bounce") => handle_post_undo_bounce(stream, state, &req.body),
         ("POST", "/api/preview") => handle_post_preview(stream, state, &req.query, &req.body),
         ("POST", "/api/export") => handle_post_export(stream, state, &req.body),
-        ("POST", "/api/export-stems") => handle_post_export_stems(stream, state, &req.body),
-        ("GET", "/api/export-stems-zip") => handle_get_export_stems_zip(stream, state, &req.query),
-        ("POST", "/api/export-stems-zip") => handle_post_export_stems_zip(stream, state, &req.body),
+        ("POST", "/api/export-stems") | ("POST", "/api/export_stems") => {
+            handle_post_export_stems(stream, state, &req.body)
+        }
+        ("GET", "/api/export-stems-zip") | ("GET", "/api/export_stems_zip") => {
+            handle_get_export_stems_zip(stream, state, &req.query)
+        }
+        ("POST", "/api/export-stems-zip") | ("POST", "/api/export_stems_zip") => {
+            handle_post_export_stems_zip(stream, state, &req.body)
+        }
         _ => send_json_error(
             stream,
             404,
@@ -1001,6 +1007,10 @@ fn handle_post_patch(
     if let Err(msg) = validate_bit_depth_value(parsed_val.get("bit_depth"), ExportBitDepth::Pcm24) {
         return send_json_error(stream, 400, "Bad Request", &msg);
     }
+    let mode_opt = match validate_mode_value(parsed_val.get("mode")) {
+        Ok(m) => m,
+        Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
+    };
 
     let mut has_solo_mute_bool = false;
     let mut has_solo_mute_key = false;
@@ -1042,10 +1052,7 @@ fn handle_post_patch(
         body_str.to_string()
     };
 
-    let explicit_single = parsed_val
-        .get("mode")
-        .and_then(JsonValue::as_str)
-        .is_some_and(|m| m.eq_ignore_ascii_case("single"));
+    let explicit_single = mode_opt == Some("single");
     let req_recipe = parsed_val
         .get("recipe")
         .and_then(JsonValue::as_str)
@@ -2096,6 +2103,7 @@ fn validate_http_request_json(
     }
     validate_bit_depth_value(json.get("bit_depth"), ExportBitDepth::Pcm16)
         .map_err(|msg| (400, "Bad Request", msg))?;
+    validate_mode_value(json.get("mode")).map_err(|msg| (400, "Bad Request", msg))?;
 
     Ok(json)
 }
@@ -2150,10 +2158,10 @@ fn handle_post_bounce(
         .and_then(JsonValue::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let mode_tag = json
-        .get("mode")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("single");
+    let mode_tag = match validate_mode_value(json.get("mode")) {
+        Ok(m) => m.unwrap_or("single"),
+        Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
+    };
     let bounce_label = raw_label
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| format!("Bounce ({mode_tag})"));
@@ -2329,6 +2337,24 @@ fn handle_post_undo_bounce(
             );
             send_json_ok(stream, &json_payload)
         }
+    }
+}
+
+fn validate_mode_value(val: Option<&JsonValue>) -> Result<Option<&'static str>, String> {
+    match val {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(s)) => {
+            if s.eq_ignore_ascii_case("single") {
+                Ok(Some("single"))
+            } else if s.eq_ignore_ascii_case("chimera") {
+                Ok(Some("chimera"))
+            } else {
+                Err(format!(
+                    "invalid mode '{s}': expected 'single' or 'chimera'"
+                ))
+            }
+        }
+        Some(_) => Err("invalid mode: expected string 'single' or 'chimera' (or null)".to_string()),
     }
 }
 
@@ -2858,10 +2884,10 @@ fn handle_post_export(
         Ok(m) => m,
         Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
     };
-    let mode = json
-        .get("mode")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("single");
+    let mode = match validate_mode_value(json.get("mode")) {
+        Ok(m) => m.unwrap_or("single"),
+        Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
+    };
     let preset_tag = resolve_export_preset_tag(&json, mode);
     let requested_name = json
         .get("filename")
@@ -3015,10 +3041,10 @@ fn handle_post_export_stems(
         Ok(d) => d,
         Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
     };
-    let mode = json
-        .get("mode")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("single");
+    let mode = match validate_mode_value(json.get("mode")) {
+        Ok(m) => m.unwrap_or("single"),
+        Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
+    };
     let preset_tag = resolve_export_preset_tag(&json, mode);
     let prepared = match compose_and_sculpt(state, &json) {
         Ok(p) => p,
@@ -3346,10 +3372,10 @@ fn export_stems_zip_from_json(
         Ok(d) => d,
         Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
     };
-    let mode = json
-        .get("mode")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("single");
+    let mode = match validate_mode_value(json.get("mode")) {
+        Ok(m) => m.unwrap_or("single"),
+        Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
+    };
     let preset_tag = resolve_export_preset_tag(json, mode);
     let prepared = match compose_and_sculpt(state, json) {
         Ok(p) => p,
@@ -3686,9 +3712,10 @@ fn compose_and_sculpt(
     state: &WorkbenchState,
     json: &JsonValue,
 ) -> Result<PreparedSculpt, (u16, &'static str, String)> {
-    let mode_str = json.get("mode").and_then(JsonValue::as_str);
-    let explicit_single = mode_str.is_some_and(|m| m.eq_ignore_ascii_case("single"));
-    let explicit_chimera = mode_str.is_some_and(|m| m.eq_ignore_ascii_case("chimera"));
+    let mode_opt =
+        validate_mode_value(json.get("mode")).map_err(|msg| (400, "Bad Request", msg))?;
+    let explicit_single = mode_opt == Some("single");
+    let explicit_chimera = mode_opt == Some("chimera");
     let host_id = json
         .get("host_id")
         .or_else(|| json.get("slot"))
@@ -4175,6 +4202,52 @@ fn abbreviate_branch(branch: &str, max_len: usize) -> String {
     balance_lineage_parens(&format!("{prefix}…"))
 }
 
+fn abbreviate_branch_tail(branch: &str, max_len: usize) -> String {
+    let clean = strip_matched_outer_parens(branch);
+    let clean = if clean.is_empty() {
+        branch.trim()
+    } else {
+        clean
+    };
+    if clean.chars().count() <= max_len {
+        return balance_lineage_parens(clean);
+    }
+    if max_len == 0 {
+        return String::new();
+    }
+    if max_len == 1 {
+        return "…".to_string();
+    }
+    let hops = split_depth0_arrows(clean);
+    if hops.len() <= 1 {
+        return abbreviate_branch(clean, max_len);
+    }
+    for start in 1..hops.len() {
+        let suffix = hops[start..]
+            .iter()
+            .map(|h| h.trim())
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        let candidate = format!("…-> {suffix}");
+        if candidate.chars().count() <= max_len {
+            return balance_lineage_parens(&candidate);
+        }
+    }
+    let last_hop = hops.last().map(|h| h.trim()).unwrap_or(clean);
+    let tight_candidate = format!("…{last_hop}");
+    if tight_candidate.chars().count() <= max_len {
+        return balance_lineage_parens(&tight_candidate);
+    }
+    let prefix_raw: String = last_hop.chars().take(max_len - 1).collect();
+    let trimmed = prefix_raw.trim_end_matches([' ', '(']);
+    let prefix = if trimmed.is_empty() {
+        prefix_raw.as_str()
+    } else {
+        trimmed
+    };
+    balance_lineage_parens(&format!("…{prefix}"))
+}
+
 fn bound_lineage(raw: &str, max_chars: usize) -> String {
     if raw.chars().count() <= max_chars {
         return raw.to_string();
@@ -4188,14 +4261,10 @@ fn bound_lineage(raw: &str, max_chars: usize) -> String {
         let merge_inner = strip_matched_outer_parens(merge_expr);
         if let Some((left_branch, sep, right_branch)) = find_depth0_dual_join(merge_inner) {
             let sep_chars = sep.chars().count();
-            let left_clean_len = strip_matched_outer_parens(left_branch)
-                .chars()
-                .count()
-                .max(1);
-            let right_clean_len = strip_matched_outer_parens(right_branch)
-                .chars()
-                .count()
-                .max(1);
+            let left_clean = strip_matched_outer_parens(left_branch);
+            let right_clean = strip_matched_outer_parens(right_branch);
+            let left_clean_len = left_clean.chars().count().max(1);
+            let right_clean_len = right_clean.chars().count().max(1);
             let min_parents_total = left_clean_len.min(5) + right_clean_len.min(5);
 
             let format_dual = |remaining: usize, tail_str: Option<&str>| -> String {
@@ -4207,8 +4276,26 @@ fn bound_lineage(raw: &str, max_chars: usize) -> String {
                 } else {
                     (remaining - half, half)
                 };
-                let left_short = abbreviate_branch(left_branch, left_budget);
-                let right_short = abbreviate_branch(right_branch, right_budget);
+                let left_hops = split_depth0_arrows(left_clean);
+                let right_hops = split_depth0_arrows(right_clean);
+                let prefix_len = left_budget.min(right_budget).saturating_sub(1).clamp(4, 12);
+                let left_chars: Vec<char> = left_clean.chars().collect();
+                let right_chars: Vec<char> = right_clean.chars().collect();
+                let colliding_prefix = left_chars.len() >= prefix_len
+                    && right_chars.len() >= prefix_len
+                    && left_chars[..prefix_len] == right_chars[..prefix_len];
+                let shares_root = left_hops[0].trim() == right_hops[0].trim() || colliding_prefix;
+
+                let left_short = if shares_root && left_hops.len() > 1 {
+                    abbreviate_branch_tail(left_branch, left_budget)
+                } else {
+                    abbreviate_branch(left_branch, left_budget)
+                };
+                let right_short = if shares_root && right_hops.len() > 1 {
+                    abbreviate_branch_tail(right_branch, right_budget)
+                } else {
+                    abbreviate_branch(right_branch, right_budget)
+                };
                 let raw_out = match tail_str {
                     Some(tail) => format!("({left_short}{sep}{right_short}) -> {tail}"),
                     None => format!("({left_short}{sep}{right_short})"),
@@ -7625,6 +7712,175 @@ mod tests {
         assert_eq!(
             resolve_export_preset_tag(&explicit_recipe, "chimera"),
             "body_x_drum_hits"
+        );
+    }
+
+    #[test]
+    fn validate_mode_value_and_routes_enforce_strict_bad_request() {
+        assert_eq!(validate_mode_value(None).unwrap(), None);
+        assert_eq!(validate_mode_value(Some(&JsonValue::Null)).unwrap(), None);
+        assert_eq!(
+            validate_mode_value(Some(&JsonValue::String("single".into()))).unwrap(),
+            Some("single")
+        );
+        assert_eq!(
+            validate_mode_value(Some(&JsonValue::String("CHIMERA".into()))).unwrap(),
+            Some("chimera")
+        );
+        for bad in [
+            JsonValue::String("invalid_mode".into()),
+            JsonValue::String(String::new()),
+            JsonValue::String(" single".into()),
+            JsonValue::Number(1.0),
+            JsonValue::Bool(true),
+            JsonValue::Array(Vec::new()),
+            JsonValue::Object(Vec::new()),
+        ] {
+            assert!(
+                validate_mode_value(Some(&bad)).is_err(),
+                "expected invalid mode for {bad:?}"
+            );
+        }
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sacredwaves_wb_r18_mode_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let (addr, state) = start_test_server(&tmp_dir);
+
+        post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner1","slot":"host","max_seconds":0.25}"#,
+        );
+        post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner2","slot":"donor","max_seconds":0.25}"#,
+        );
+
+        for ep in [
+            "/api/preview",
+            "/api/export",
+            "/api/export-stems",
+            "/api/export_stems",
+            "/api/export-stems-zip",
+            "/api/export_stems_zip",
+            "/api/patch",
+            "/api/bounce",
+        ] {
+            let (h_bad_str, b_bad_str) =
+                post_json(addr, ep, br#"{"mode":"invalid_mode","host_id":"host"}"#);
+            assert!(
+                h_bad_str.starts_with("HTTP/1.1 400"),
+                "expected 400 on {ep}: {h_bad_str}"
+            );
+            let err_str = parse_json(std::str::from_utf8(&b_bad_str).unwrap())
+                .unwrap()
+                .get("error")
+                .and_then(JsonValue::as_str)
+                .unwrap()
+                .to_string();
+            assert!(err_str.contains("invalid mode"), "got {err_str}");
+
+            let (h_bad_num, _) = post_json(addr, ep, br#"{"mode":42,"host_id":"host"}"#);
+            assert!(
+                h_bad_num.starts_with("HTTP/1.1 400"),
+                "expected 400 on {ep} for numeric mode: {h_bad_num}"
+            );
+        }
+
+        let (h_get_bad, _) = http_exchange(
+            addr,
+            b"GET /api/export_stems_zip?slot=host&mode=bogus HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(h_get_bad.starts_with("HTTP/1.1 400"), "got {h_get_bad}");
+
+        // Valid modes, null, and omitted mode with chimera continue returning 200 OK
+        assert_eq!(state.active_patch_version.load(Ordering::SeqCst), 0);
+        for (ep, body) in [
+            (
+                "/api/preview?telemetry=json",
+                br#"{"mode":"single","host_id":"host"}"#.as_slice(),
+            ),
+            (
+                "/api/preview?telemetry=json",
+                br#"{"mode":"chimera","host_id":"host","donor_id":"donor"}"#.as_slice(),
+            ),
+            (
+                "/api/preview?telemetry=json",
+                br#"{"mode":null,"host_id":"host"}"#.as_slice(),
+            ),
+            (
+                "/api/preview?telemetry=json",
+                br#"{"host_id":"host","chimera":{"body_from_donor":0.5}}"#.as_slice(),
+            ),
+            (
+                "/api/export_stems",
+                br#"{"mode":"single","host_id":"host","base_name":"alias_stems"}"#.as_slice(),
+            ),
+            (
+                "/api/export_stems_zip",
+                br#"{"mode":"single","host_id":"host","base_name":"alias_zip"}"#.as_slice(),
+            ),
+        ] {
+            let (h_ok, _) = post_json(addr, ep, body);
+            assert!(
+                h_ok.starts_with("HTTP/1.1 200 OK"),
+                "expected 200 on {ep}: {h_ok}"
+            );
+        }
+        let (h_get_ok, _) = http_exchange(
+            addr,
+            b"GET /api/export_stems_zip?slot=host&mode=single&base_name=alias_get HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(h_get_ok.starts_with("HTTP/1.1 200 OK"), "got {h_get_ok}");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn bound_lineage_disambiguates_shared_ancestor_parent_branches_by_tail_hop() {
+        let shared = "(02_inharmonic_glass_bell x 02_inharmonic_glass_bell -> LoFi Body (#2)) -> Chimera Fusion (#3)";
+        let out = bound_lineage(shared, MAX_LINEAGE_CHARS);
+        assert!(
+            out.chars().count() <= MAX_LINEAGE_CHARS && has_balanced_parens(&out),
+            "out={out}"
+        );
+        assert!(out.contains("02_inharmonic"), "missing root in '{out}'");
+        assert!(
+            out.contains("LoFi Body (#2)"),
+            "expected diverging tail hop preserved in '{out}'"
+        );
+        assert!(
+            out.contains("Chimera Fusion (#3)"),
+            "missing merge hop in '{out}'"
+        );
+
+        let both_multi = "(02_inharmonic_glass_bell -> Warmth (#2) x 02_inharmonic_glass_bell -> LoFi Body (#2)) -> Chimera (#3)";
+        let out_both = bound_lineage(both_multi, MAX_LINEAGE_CHARS);
+        assert!(
+            out_both.chars().count() <= MAX_LINEAGE_CHARS && has_balanced_parens(&out_both),
+            "out_both={out_both}"
+        );
+        assert!(
+            out_both.contains("Warmth (#2)") && out_both.contains("LoFi Body (#2)"),
+            "expected both diverging tail hops preserved in '{out_both}'"
+        );
+
+        let tight = bound_lineage(shared, 54);
+        assert!(
+            tight.chars().count() <= 54 && has_balanced_parens(&tight),
+            "tight={tight}"
+        );
+        assert!(
+            tight.contains("…LoFi Body") || tight.contains("…-> LoFi Body"),
+            "expected tail-preserving truncation in '{tight}'"
         );
     }
 }

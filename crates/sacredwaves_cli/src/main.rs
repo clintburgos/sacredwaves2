@@ -891,7 +891,7 @@ USAGE:
     sacredwaves analyze <input_path|demo:corner*|-> [OPTIONS]
 
 OPTIONS:
-    --fft-size 2048|4096  STFT window size (default: 2048)
+    --fft-size 2048|4096  Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --max-seconds <sec>   Trim input clip before analysis (0 = full untrimmed clip)
     --fast                Skip audio rebuild for ~3x faster scanning (estimates loudness directly from the 3-layer analysis)
     --export-ir <file.swir>  Save binary 3-layer analysis cache (.swir — Body tones, Hits transients, Dust texture, not a reverb impulse response)
@@ -924,7 +924,7 @@ OPTIONS:
     --only-dust                Non-destructively isolate Dust layer (alias for --solo dust)
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
-    --fft-size 2048|4096       STFT window size (default: 2048)
+    --fft-size 2048|4096       Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single input only)
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
@@ -932,7 +932,7 @@ OPTIONS:
     --mutate <0..1>            Apply deterministic random parameter perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
     --seed <seed>              Deterministic RNG seed for --mutate (default: fresh random seed per run, printed for replay)
-    --extreme                  Enable super-physical parameter bounds
+    --extreme                  Unlock extra-wide sound-design slider ranges
     -q, --quiet                Suppress warnings and progress lines
     --json                     Emit schema_version 1 JSON summary
     -h, --help                 Print help for sculpt
@@ -1035,7 +1035,7 @@ STAGE 1: CHIMERA SOURCE BLEND OPTIONS (Host x Donor):
     --only-dust                Non-destructively isolate Dust layer (alias for --solo dust)
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
-    --fft-size 2048|4096       STFT window size for host & donor (default: 2048)
+    --fft-size 2048|4096       Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single host only)
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache (0 positionals = composed, 1 donor = host)
     --align loop|stretch|trim  Clip length alignment (default: loop)
@@ -1048,7 +1048,7 @@ STAGE 1: CHIMERA SOURCE BLEND OPTIONS (Host x Donor):
     --mutate <0..1>            Apply deterministic random perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
     --seed <seed>              Deterministic RNG seed for --mutate (default: fresh random seed per run, printed for replay)
-    --extreme                  Enable super-physical parameter bounds
+    --extreme                  Unlock extra-wide sound-design slider ranges
     -q, --quiet                Suppress warnings and progress lines
     --json                     Emit schema_version 1 JSON summary
     -h, --help                 Print help for chimera
@@ -1134,7 +1134,7 @@ OPTIONS:
     --only-dust                Export only Dust stem (alias for --solo dust)
     --solo body|hits|dust      Export only soloed stem layer(s) (repeatable)
     --mute body|hits|dust      Omit muted stem layer(s) (repeatable)
-    --fft-size 2048|4096       STFT window size (default: 2048)
+    --fft-size 2048|4096       Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single input only)
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
@@ -1142,7 +1142,7 @@ OPTIONS:
     --mutate <0..1>            Apply deterministic random perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
     --seed <seed>              Deterministic RNG seed for --mutate (default: fresh random seed per run, printed for replay)
-    --extreme                  Enable super-physical parameter bounds
+    --extreme                  Unlock extra-wide sound-design slider ranges
     --json                     Emit schema_version 1 JSON summary
     -q, --quiet                Suppress progress lines
     -h, --help                 Print help for stems
@@ -1188,7 +1188,7 @@ and renders 8 presets + 3 Phase 4/extreme renders + manifest.json.
 OPTIONS:
     --out <dir>                       Output directory (default: exports/torture_suite)
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24)
-    --fft-size 2048|4096              STFT window size (default: 2048)
+    --fft-size 2048|4096              Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --max-seconds <sec>               Max clip duration per fixture (default: 12.0; 0 = untrimmed)
     --synthetic                       Force built-in deterministic demo:corner1..4 fixtures
     --fixtures-dir <dir>              Directory of local audio fixtures (.wav/.m4a/.mp4/.flac/.aif/.aiff/.mp3/.caf/.ogg/.opus/.aac; errors if missing/empty)

@@ -394,9 +394,11 @@ fn web_ui_and_readme_round11_contracts() {
     assert!(bounce_lbl_fn.contains("state.bypassed.chimera"));
     assert!(bounce_lbl_fn.contains("state.bypassed.nonlinear"));
 
-    // Item 16: Canonical CLI flag emission in app.js
-    assert!(app_js.contains(r#"parts.push("--dissonance""#));
-    assert!(!app_js.contains(r#"parts.push("--blend-clash""#));
+    // Item 16: Musician-friendly primary CLI flag emission in app.js
+    assert!(app_js.contains(r#"parts.push("--blend-clash""#));
+    assert!(app_js.contains(r#"parts.push("--grit""#));
+    assert!(!app_js.contains(r#"parts.push("--dissonance""#));
+    assert!(!app_js.contains(r#"parts.push("--roughness""#));
 
     // Item 18: Layer-isolation patch import/sync & toggleSolo multi-solo audibility
     assert!(app_js.contains("preSoloMix: { tonal_mix: 1, hit_punch: 1, dust_mix: 1 }"));

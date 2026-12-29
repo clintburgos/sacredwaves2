@@ -614,16 +614,34 @@ fn web_ui_and_core_round10_contracts() {
         "expected wetSource.buffer !== state.wetAudioBuffer sync via getPlayheadSec() in setAbMode()"
     );
 
-    // P01 staggered exportThreeStems downloads, P04 32-bit Float label, P02 CLI flags/readouts, P05 gating, P15/P16/P17/P19/P22/P24/P26
+    // P01 throttle-free stem export, P04 32-bit Float label, P02 CLI flags/readouts, P05 gating, P15/P16/P17/P19/P22/P24/P26
+    assert!(
+        !app_js.contains("setTimeout(() => triggerBrowserDownload("),
+        "exportThreeStems must not stagger multi-file triggerBrowserDownload calls"
+    );
+    let stems_zip_pos = index_html
+        .find(r#"id="export-stems-zip-btn""#)
+        .expect("#export-stems-zip-btn in index.html");
+    let stems_disk_pos = index_html
+        .find(r#"id="export-stems-btn""#)
+        .expect("#export-stems-btn in index.html");
+    assert!(
+        stems_zip_pos < stems_disk_pos,
+        "#export-stems-zip-btn must appear before #export-stems-btn in index.html"
+    );
+    assert!(
+        index_html.contains("Save 3 Stems to Disk"),
+        "#export-stems-btn must be labeled Save 3 Stems to Disk in index.html"
+    );
     for needle in [
-        "setTimeout(() => triggerBrowserDownload(stem.download_url, stem.filename), idx * 180)",
         r#"json.bit_depth === "32f" || json.bit_depth === 32"#,
         r#""32-bit Float""#,
         "`~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)}`",
         "const spreadTitleBase = `(${p.spectral_spread_erb.toFixed(2)} ERB)`;",
         "return `${stSign}${st.toFixed(decimals)} st`;",
         "readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;",
-        r#"parts.push("--dissonance""#,
+        r#"parts.push("--blend-clash""#,
+        r#"parts.push("--grit""#,
         r#"parts.push("--body-fx""#,
         r#"parts.push("--hits-fx""#,
         r#"parts.push("--dust-fx""#,

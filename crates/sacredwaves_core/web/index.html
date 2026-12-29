@@ -396,13 +396,13 @@
             </div>
             <button type="button" id="clear-sm-btn" class="btn btn-ghost btn-compact" title="Clear all layer Solo and Mute states">All Layers</button>
             <span id="solo-preset-buttons" class="solo-preset-buttons"></span>
-            <select id="stem-bit-depth" class="stem-depth-select" aria-label="Stem export bit depth" title="WAV bit depth for Export 3 Stems">
+            <select id="stem-bit-depth" class="stem-depth-select" aria-label="Stem export bit depth" title="WAV bit depth for Download 3 Stems (.zip) and Save 3 Stems to Disk">
               <option value="16">16-bit</option>
               <option value="24" selected>24-bit</option>
               <option value="32">32-bit Float</option>
             </select>
-            <button type="button" id="export-stems-btn" class="btn btn-secondary btn-compact" disabled title="Export individual Body, Hits, and Dust WAV files">Export 3 Stems</button>
             <button type="button" id="export-stems-zip-btn" class="btn btn-secondary btn-compact" disabled title="Download all 3 stems bundled in one .zip archive">Download 3 Stems (.zip)</button>
+            <button type="button" id="export-stems-btn" class="btn btn-secondary btn-compact" disabled title="Save individual unzipped body, hits, and dust WAV files to exports/ and render 1-click download links + Copy Disk Path below">Save 3 Stems to Disk</button>
           </div>
 
           <div class="bounce-bar">
@@ -1108,7 +1108,7 @@
   </dialog>
 
   <!-- 16/24-bit Clipping Guard Dialog -->
-  <dialog id="clip-warn-dialog" class="shortcuts-modal user-preset-dialog" aria-labelledby="clip-warn-title">
+  <dialog id="clip-warn-dialog" class="shortcuts-modal user-preset-dialog" aria-labelledby="clip-warn-title" aria-describedby="clip-warn-msg">
     <div class="modal-head">
       <h2 id="clip-warn-title">Headroom Warning: Peaks Exceed 0 dBFS</h2>
       <button type="button" id="clip-warn-cancel-btn" class="btn btn-ghost btn-compact">Cancel</button>

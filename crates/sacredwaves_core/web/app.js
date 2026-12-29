@@ -3530,8 +3530,12 @@
       if (state.host?.lineage) {
         els.stickyBounceBadge.hidden = false;
         els.stickyBounceBadge.textContent = `Host: ${state.host.lineage}`;
+        els.stickyBounceBadge.title = state.host.bounced_from
+          ? `${state.host.lineage} · From: ${state.host.bounced_from}`
+          : state.host.lineage;
       } else {
         els.stickyBounceBadge.hidden = true;
+        els.stickyBounceBadge.title = state.host?.bounced_from || "Active Slot A bounce pass";
       }
     }
 
@@ -3597,6 +3601,8 @@
       badge.textContent = "Unloaded";
       badge.classList.remove("loaded");
       lineage.hidden = true;
+      lineage.textContent = "";
+      lineage.title = "";
       meta.classList.remove("is-trimmed");
       meta.textContent = slot === "host"
         ? 'No host analyzed yet. Click "Load & Play Built-in Demo", choose a demo corner, or drop a file.'
@@ -3648,11 +3654,18 @@
     badge.textContent = `${data.duration_sec.toFixed(2)}s · ${data.sample_rate}Hz · ${data.channels}ch`;
     badge.classList.add("loaded");
 
+    const fullTitle =
+      data.lineage && data.bounced_from
+        ? `${data.lineage} · From: ${data.bounced_from}`
+        : data.lineage || data.bounced_from || "";
     if (data.lineage) {
       lineage.textContent = data.lineage;
       lineage.hidden = false;
+      lineage.title = fullTitle;
     } else {
       lineage.hidden = true;
+      lineage.textContent = "";
+      lineage.title = data.bounced_from || "";
     }
 
     if (data.was_trimmed) {
@@ -5105,14 +5118,9 @@
       }
 
       const stems = json.stems || [];
-      stems.forEach((stem, idx) => {
-        if (stem.download_url) {
-          setTimeout(() => triggerBrowserDownload(stem.download_url, stem.filename), idx * 180);
-        }
-      });
       els.exportStatus.innerHTML = "";
       const lbl = document.createElement("span");
-      lbl.textContent = `Exported 3 stems (${depth === 32 ? "32-bit Float" : `${depth}-bit`}) — click to download:`;
+      lbl.textContent = `Saved 3 stems to disk (${depth === 32 ? "32-bit Float" : `${depth}-bit`}) — click to download:`;
       els.exportStatus.appendChild(lbl);
       for (const stem of stems) {
         const link = document.createElement("a");
@@ -5127,7 +5135,7 @@
         const dirPath = sepIdx > 0 ? stems[0].exported_path.slice(0, sepIdx) : stems[0].exported_path;
         appendCopyDiskPathButton(els.exportStatus, dirPath);
       }
-      setStatus("ok", "Exported 3 stems (links ready below)");
+      setStatus("ok", "Saved 3 stems to disk (links ready below)");
       loadFixtures().catch(() => {});
     } catch (err) {
       showError(`Stem export failed: ${err.message}`, () => exportThreeStems(true, depth));
@@ -5749,7 +5757,7 @@
       parts.push("--sub-clean-cutoff", String(Number(y.sub_clean_cutoff_hz.toFixed(3))));
     }
     if (y.sub_mono_fold) parts.push("--sub-mono");
-    if (Math.abs(y.dissonance_gravity) > 1e-4) parts.push("--dissonance", String(Number(y.dissonance_gravity.toFixed(6))));
+    if (Math.abs(y.dissonance_gravity) > 1e-4) parts.push("--blend-clash", String(Number(y.dissonance_gravity.toFixed(6))));
 
     const anyLayerSq =
       (typeof n.body_squeeze === "number" && n.body_squeeze > 1e-4) ||
@@ -5786,7 +5794,7 @@
     if (Math.abs((n.duck_release_ms ?? 120) - 120) > 0.1) parts.push("--duck-release-ms", String(Number(n.duck_release_ms.toFixed(2))));
     if (n.preserve_transient_crest) parts.push("--bypass-hits-squeeze");
 
-    if (y.roughness_boost > 1e-4) parts.push("--roughness", String(Number(y.roughness_boost.toFixed(6))));
+    if (y.roughness_boost > 1e-4) parts.push("--grit", String(Number(y.roughness_boost.toFixed(6))));
     if (y.missing_fundamental > 1e-4) parts.push("--missing-fund", String(Number(y.missing_fundamental.toFixed(6))));
     if (Math.abs(p.output_gain_db) > 1e-4) parts.push("--output-gain-db", String(Number(p.output_gain_db.toFixed(4))));
     if (p.bypass_ceiling) parts.push("--bypass-ceiling");
@@ -6621,7 +6629,7 @@
     }
     if (els.lockAllBtn) {
       els.lockAllBtn.textContent = allLocked ? "Unlock All" : "Lock All";
-      els.lockAllBtn.setAttribute("aria-pressed", String(allLocked));
+      els.lockAllBtn.classList.toggle("is-all-locked", allLocked);
     }
   }
 
@@ -7272,8 +7280,12 @@
       if (!file) return;
       if (file.name.toLowerCase().endsWith(".json")) {
         importJsonPatchFile(file);
+      } else if (state.mode !== "chimera" || !state.host) {
+        uploadSlotFile("host", file);
+      } else if (state.mode === "chimera" && state.host && !state.donor) {
+        uploadSlotFile("donor", file);
       } else {
-        setStatus("ok", `Drop '${file.name}' onto Slot A (Host) or Slot B (Donor) to analyze`);
+        setStatus("ok", "Both Host & Donor are loaded — drop directly onto Slot A (Host) or Slot B (Donor) to replace one");
       }
     });
 
