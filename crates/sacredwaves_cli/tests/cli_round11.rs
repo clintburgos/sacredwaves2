@@ -339,7 +339,7 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
     let bin = sacredwaves_bin();
     let tmp = TempDirGuard::new("sacredwaves_r11_cli");
 
-    // 1. Item 3: help analyze plain-English explanation alongside existing substrings
+    // 1. Item 3: help analyze plain-English explanation without raw parseval_ir_fast
     let ha = Command::new(&bin)
         .args(["help", "analyze"])
         .output()
@@ -347,9 +347,7 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
     assert!(ha.status.success());
     let ha_str = String::from_utf8_lossy(&ha.stdout);
     for needle in [
-        "Faster analysis: skips the lossless rebuild self-check and stem WAV synthesis",
-        "parseval_ir_fast",
-        "energy-conservation check",
+        "Skip audio rebuild for ~3x faster scanning (estimates loudness directly from the 3-layer analysis)",
         "Body tones, Hits transients, Dust texture",
     ] {
         assert!(
@@ -357,8 +355,12 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
             "expected '{needle}' in help analyze:\n{ha_str}"
         );
     }
+    assert!(
+        !ha_str.contains("parseval_ir_fast"),
+        "help analyze must not expose raw parseval_ir_fast:\n{ha_str}"
+    );
 
-    // 2. Item 5: help sculpt accurate --warmth-bias harmonic description
+    // 2. Item 5: help sculpt plain-English --warmth-bias description
     let hs = Command::new(&bin)
         .args(["help", "sculpt"])
         .output()
@@ -366,11 +368,13 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
     assert!(hs.status.success());
     let hs_str = String::from_utf8_lossy(&hs.stdout);
     assert!(
-        hs_str.contains("--warmth-bias, --asymmetry <f64>")
+        hs_str.contains("--warmth-bias <f64>")
             && hs_str.contains(
-                "0.0 = symmetric odd-harmonic tape saturation; <0 or >0 = asymmetric even-order tube/transformer harmonics with opposite waveform polarity"
-            ),
-        "expected accurate --warmth-bias help in help sculpt:\n{hs_str}"
+                "0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]"
+            )
+            && !hs_str.contains("odd-harmonic")
+            && !hs_str.contains("even-order"),
+        "expected plain-English --warmth-bias help in help sculpt:\n{hs_str}"
     );
 
     // 3. Item 6: JSON "warnings" has NO "warning: " prefix while stderr retains "warning: "

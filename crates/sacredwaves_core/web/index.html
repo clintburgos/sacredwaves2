@@ -250,7 +250,7 @@
             <span class="leg-item"><i class="swatch swatch-host"></i>Input Host</span>
             <span class="leg-item"><i class="swatch swatch-sculpted"></i>Sculpted Output</span>
             <span class="leg-item"><i class="swatch swatch-donor"></i>Donor Overlay</span>
-            <span class="leg-item leg-layers" hidden><i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust</span>
+            <span class="leg-item leg-layers" hidden><i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust (solid = Sculpted, dashed = Input)</span>
             <span class="leg-item leg-delta" hidden><i class="swatch swatch-delta-boost"></i>+dB Boost · <i class="swatch swatch-delta-cut"></i>−dB Cut</span>
             <span class="leg-item"><i class="swatch swatch-sub"></i><span id="legend-sub-label">&lt;100 Hz Sub-Lock Zone</span></span>
           </div>
@@ -770,7 +770,7 @@
                 <button type="button" class="s-val" id="v-squeeze_amount" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Per-Band Squeeze: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-squeeze_amount" min="0" max="1" step="0.01" value="0" aria-describedby="help-squeeze_amount">
-              <p class="s-help" id="help-squeeze_amount">Stereo-linked dynamic leveling per ERB band with automatic 1.0x–2.5x makeup gain for thick acoustic glue (CLI: --squeeze).</p>
+              <p class="s-help" id="help-squeeze_amount">Stereo-linked dynamic leveling across each ear-tuned frequency band with automatic 1.0x–2.5x makeup gain for thick acoustic glue (CLI: --squeeze).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="squeeze_ratio" data-default="2.5">
               <div class="s-head">
@@ -781,7 +781,7 @@
                 <button type="button" class="s-val" id="v-squeeze_ratio" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Squeeze Ratio: </span><span class="s-val-text">2.5:1</span></button>
               </div>
               <input type="range" id="s-squeeze_ratio" min="1" max="16" step="0.1" value="2.5" aria-describedby="help-squeeze_ratio">
-              <p class="s-help" id="help-squeeze_ratio">Compression slope inside each ERB band when Per-Band Squeeze is above 0% (default 2.5:1; 1.0:1 disables squeeze; CLI: --squeeze-ratio).</p>
+              <p class="s-help" id="help-squeeze_ratio">Compression slope inside each ear-tuned frequency band when Per-Band Squeeze is above 0% (default 2.5:1; 1.0:1 disables squeeze; CLI: --squeeze-ratio).</p>
               <p class="s-warn" id="squeeze-ratio-warn" hidden role="status">Squeeze Ratio is 1.0:1 — raise above 1.0:1 for compression (default 2.5:1).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="warmth_drive" data-default="0">
@@ -798,13 +798,13 @@
             <div class="slider-row" data-group="nonlinear" data-param="warmth_asymmetry" data-default="0">
               <div class="s-head">
                 <div class="s-label-wrap">
-                  <label for="s-warmth_asymmetry">Warmth Bias (Tape ↔ Tube)</label>
+                  <label for="s-warmth_asymmetry">Warmth Bias (Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite)</label>
                   <button type="button" class="lock-pin" data-lock-param="warmth_asymmetry" aria-pressed="false" aria-label="Lock Warmth Bias during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-warmth_asymmetry" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Warmth Bias: </span><span class="s-val-text">0.00 Balanced</span></button>
+                <button type="button" class="s-val" id="v-warmth_asymmetry" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Warmth Bias: </span><span class="s-val-text">0.00 Pure Tape</span></button>
               </div>
               <input type="range" id="s-warmth_asymmetry" min="-1" max="1" step="0.01" value="0" aria-describedby="help-warmth_asymmetry">
-              <p class="s-help" id="help-warmth_asymmetry">Center (0) gives symmetric odd-harmonic tape saturation; left (-1) and right (+1) introduce asymmetric even-order tube/transformer harmonics with opposite waveform polarity (CLI: --warmth-bias / --asymmetry).</p>
+              <p class="s-help" id="help-warmth_asymmetry">Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way; CLI: --warmth-bias).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="fracture_steps" data-default="0">
               <div class="s-head">
@@ -848,7 +848,7 @@
                 <button type="button" class="s-val" id="v-duck_release_ms" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Duck Release: </span><span class="s-val-text">120 ms</span></button>
               </div>
               <input type="range" id="s-duck_release_ms" min="20" max="500" step="1" value="120" aria-describedby="help-duck_release_ms">
-              <p class="s-help" id="help-duck_release_ms">Release recovery time constant (20–500 ms) for Hits → Body and Hits → Dust ducking (CLI: --duck-release-ms).</p>
+              <p class="s-help" id="help-duck_release_ms">How fast Tones and Dust bounce back to full volume after each drum hit (20–500 ms) for Hits → Body and Hits → Dust ducking (CLI: --duck-release-ms).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="tonal_excite_dust" data-default="0">
               <div class="s-head">
@@ -998,7 +998,7 @@
               <input type="range" id="s-output_gain_db" min="-24" max="12" step="0.1" value="0" aria-describedby="help-output_gain_db">
               <p class="s-help" id="help-output_gain_db">Clean volume trim before the safety peak limiter (CLI: --output-gain-db).</p>
             </div>
-            <label class="ceiling-check" title="Bypasses safety peak limiter; WebAudio auditions at attenuated safe DAC level while 32-bit Float export retains >0 dBFS headroom (CLI: --bypass-ceiling)">
+            <label class="ceiling-check" title="Bypasses safety peak limiter; WebAudio auditions at safe speaker and headphone volume while 32-bit Float export retains >0 dBFS headroom (CLI: --bypass-ceiling)">
               <input type="checkbox" id="bypass-ceiling">
               <span>Bypass Soft-Ceiling Limiter (32-bit Float Headroom)</span>
             </label>

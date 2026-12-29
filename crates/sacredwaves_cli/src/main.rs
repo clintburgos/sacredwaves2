@@ -660,7 +660,7 @@ USAGE:
 OPTIONS:
     --fft-size 2048|4096  STFT window size (default: 2048)
     --max-seconds <f64>   Trim input clip before analysis (0 = full untrimmed clip)
-    --fast                Faster analysis: skips the lossless rebuild self-check and stem WAV synthesis (uses fast energy-conservation check estimates; energy_estimator = 'parseval_ir_fast')
+    --fast                Skip audio rebuild for ~3x faster scanning (estimates loudness directly from the 3-layer analysis)
     --export-ir <file>    Save binary 3-morphology SoundAnatomy IR cache (Body tones, Hits transients, Dust texture) to file
     --include-ir          Include serialized IR summary inside --json output
     --json                Emit schema_version 1 JSON telemetry
@@ -712,46 +712,54 @@ STAGE 2: PITCH, TIME & 3-LAYER MIX [Design Phase 1]:
     --dispersion <f64>         Harmonic stretch: >1 bell/metallic sheen, <1 tighter harmonics (default: 1.0)
     --time-stretch <f64>       Onset-locked duration scale: >1 slower wash, <1 tighter (default: 1.0)
     --tone-tilt <f64>          Brightness tilt around 1 kHz: <0 darker/warmer, >0 brighter (default: 0.0)
-    --micro-drift, --drift <f64>  Tape vibrato/pitch-flutter volatility multiplier (default: 1.0)
+    --micro-drift <f64>        Tape vibrato/pitch-flutter volatility multiplier (default: 1.0)
     --punch <f64>              Drum/attack transient Hits gain multiplier (default: 1.0)
     --tonal-mix <f64>          Sustained tonal Body gain multiplier (default: 1.0)
     --dust-mix <f64>           Air/breath/vinyl Dust texture gain multiplier (default: 1.0)
 
 STAGE 3: CHORD CLARITY & SUB-BASS [Design Phase 3]:
-    --dissonance <f64>         Sweet chord blend (<0) vs gritty interval clash (>0) (alias: --blend-clash)
+    --dissonance <f64>         Sweet chord blend (<0) vs gritty interval clash (>0)
     --roughness <f64>          Harmonic buzz & growl boost (default: 0.0)
     --sub-clean-cutoff <hz>    Sub-bass protection frequency cutoff in Hz (default: 100.0)
-    --sub-clean <f64>          Lock <cutoff Hz sub bass clean from pitch/fx shifts [0..1] (alias: --sub-lock)
+    --sub-lock <f64>           Lock <cutoff Hz sub bass clean from pitch/fx shifts [0..1]
     --sub-mono                 Fold stereo <cutoff Hz sub bass to mono phase alignment
     --missing-fund <f64>       Synthesize upper harmonics so low bass reads on small speakers
 
 STAGE 4: SQUEEZE, WARMTH & LO-FI GRIT [Design Phase 2]:
-    --squeeze <f64>                  Per-band dynamic compression punch [0..1] (default: 0.0)
-    --squeeze-ratio <f64>            Squeeze compression ratio >=1.0 (default: 2.5; 1.0 disables squeeze)
-    --warmth <f64>                   Analog tape/tube harmonic saturation drive (default: 0.0)
-    --warmth-bias, --asymmetry <f64> 0.0 = symmetric odd-harmonic tape saturation; <0 or >0 = asymmetric even-order tube/transformer harmonics with opposite waveform polarity [-1..1]
-    --fracture <f64>                 Digital grid stepping on pitch/level [0..1] (default: 0.0)
-    --duck <f64>                     Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
-    --duck-release-ms <ms>           Sidechain ducking release time in ms (default: 120.0)
-    --shimmer <f64>                  Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
-    --body-fx, --tonal-nl <f64>      Body FX mix scale (scales Squeeze, Warmth, and Fracture on Body) [0..1] (default: 1.0)
-    --hits-fx, --transient-nl <f64>  Hits FX mix scale (scales Squeeze, Warmth, and Fracture on Hits) [0..1] (default: 1.0)
-    --bypass-hits-fx                 Bypass all Hits nonlinear FX (alias: --preserve-transients)
-    --no-bypass-hits-fx              Re-enable Hits nonlinear FX on presets that bypass it (alias: --no-preserve-transients)
-    --bypass-hits-squeeze            Skip Hits dynamic squeeze while keeping warmth (alias: --preserve-transient-crest)
-    --no-bypass-hits-squeeze         Re-enable Hits dynamic squeeze on presets that bypass it (alias: --no-preserve-transient-crest)
-    --dust-fx, --dust-nl <f64>       Dust FX mix scale (scales Squeeze, Warmth, and Fracture on Dust) [0..1] (default: 1.0)
-    --duck-dust <f64>                Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
-    --body-squeeze <0..1>            Override Body-only dynamic squeeze [0..1]
-    --hits-squeeze <0..1>            Override Hits-only dynamic squeeze [0..1]
-    --dust-squeeze <0..1>            Override Dust-only dynamic squeeze [0..1]
-    --body-warmth <f64>              Override Body-only saturation drive
-    --hits-warmth <f64>              Override Hits-only saturation drive
-    --dust-warmth <f64>              Override Dust-only saturation drive
+    --squeeze <f64>            Per-band dynamic compression punch [0..1] (default: 0.0)
+    --squeeze-ratio <f64>      Squeeze compression ratio >=1.0 (default: 2.5; 1.0 disables squeeze)
+    --warmth <f64>             Analog tape/tube harmonic saturation drive (default: 0.0)
+    --warmth-bias <f64>        0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]
+    --fracture <f64>           Digital grid stepping on pitch/level [0..1] (default: 0.0)
+    --duck <f64>               Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
+    --duck-release-ms <ms>     Sidechain ducking release time in ms (default: 120.0)
+    --shimmer <f64>            Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
+    --body-fx <f64>            Body FX mix scale (scales Squeeze, Warmth, and Fracture on Body) [0..1] (default: 1.0)
+    --hits-fx <f64>            Hits FX mix scale (scales Squeeze, Warmth, and Fracture on Hits) [0..1] (default: 1.0)
+    --bypass-hits-fx           Bypass all Hits nonlinear FX
+    --no-bypass-hits-fx        Re-enable Hits nonlinear FX on presets that bypass it
+    --bypass-hits-squeeze      Skip Hits dynamic squeeze while keeping warmth
+    --no-bypass-hits-squeeze   Re-enable Hits dynamic squeeze on presets that bypass it
+    --dust-fx <f64>            Dust FX mix scale (scales Squeeze, Warmth, and Fracture on Dust) [0..1] (default: 1.0)
+    --duck-dust <f64>          Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
+    --body-squeeze <0..1>      Override Body-only dynamic squeeze [0..1]
+    --hits-squeeze <0..1>      Override Hits-only dynamic squeeze [0..1]
+    --dust-squeeze <0..1>      Override Dust-only dynamic squeeze [0..1]
+    --body-warmth <f64>        Override Body-only saturation drive
+    --hits-warmth <f64>        Override Hits-only saturation drive
+    --dust-warmth <f64>        Override Dust-only saturation drive
 
 STAGE 5: OUTPUT GAIN & SAFETY LIMITER:
     --output-gain-db <db>      Master trim dB before soft ceiling (default: 0.0)
     --bypass-ceiling           Bypass 0.9999 soft-ceiling limiter (auto-uses 32f unless --bit-depth given)
+
+SCRIPT ALIASES:
+    --drift (--micro-drift), --sub-clean (--sub-lock), --blend-clash (--dissonance),
+    --asymmetry (--warmth-bias), --tonal-nl (--body-fx), --transient-nl (--hits-fx),
+    --dust-nl (--dust-fx), --preserve-transients (--bypass-hits-fx),
+    --no-preserve-transients (--no-bypass-hits-fx),
+    --preserve-transient-crest (--bypass-hits-squeeze),
+    --no-preserve-transient-crest (--no-bypass-hits-squeeze)
 
 PRECEDENCE:
     default -> --preset -> --params-json (merged) -> CLI flags -> --mutate
@@ -814,20 +822,24 @@ HOW CHIMERA BLENDING WORKS:
     0.0 keeps 100% Host, 0.5 blends 50/50, and 1.0 replaces Host Hits/Dust completely with Donor (not additive layering).
 
 STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
-    --pitch-erb <f64>, --pitch-semitones <st>, --dispersion <f64>, --time-stretch <f64>,
+    --pitch-semitones <st>, --pitch-erb <f64>, --dispersion <f64>, --time-stretch <f64>,
     --tone-tilt <f64>, --micro-drift <f64>, --punch <f64>, --tonal-mix <f64>, --dust-mix <f64>,
-    --sub-lock <f64> (alias for --sub-clean), --blend-clash <f64> (alias for --dissonance),
-    --squeeze <f64>, --squeeze-ratio <f64>, --warmth <f64>, --asymmetry <f64>, --warmth-bias <f64>,
-    --fracture <f64>, --duck <f64>, --duck-release-ms <ms>, --shimmer <f64>, --body-fx / --tonal-nl <f64>,
-    --hits-fx / --transient-nl <f64>, --bypass-hits-fx (--preserve-transients),
-    --no-bypass-hits-fx (--no-preserve-transients),
-    --bypass-hits-squeeze (--preserve-transient-crest),
-    --no-bypass-hits-squeeze (--no-preserve-transient-crest),
-    --dust-fx / --dust-nl <f64>, --duck-dust <f64>, --body-squeeze <0..1>, --hits-squeeze <0..1>,
-    --dust-squeeze <0..1>, --body-warmth <f64>, --hits-warmth <f64>, --dust-warmth <f64>,
-    --dissonance <f64> (alias for --blend-clash), --roughness <f64>, --sub-clean-cutoff <hz>,
-    --sub-clean <f64> (alias for --sub-lock), --sub-mono, --missing-fund <f64>,
+    --dissonance <f64>, --roughness <f64>, --sub-lock <f64>, --sub-clean-cutoff <hz>, --sub-mono,
+    --missing-fund <f64>, --squeeze <f64>, --squeeze-ratio <f64>, --warmth <f64>,
+    --warmth-bias <f64> (0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]),
+    --fracture <f64>, --duck <f64>, --duck-dust <f64>, --duck-release-ms <ms>, --shimmer <f64>,
+    --body-fx <f64>, --hits-fx <f64>, --dust-fx <f64>,
+    --bypass-hits-fx, --no-bypass-hits-fx, --bypass-hits-squeeze, --no-bypass-hits-squeeze,
+    --body-squeeze <0..1>, --hits-squeeze <0..1>, --dust-squeeze <0..1>,
+    --body-warmth <f64>, --hits-warmth <f64>, --dust-warmth <f64>,
     --output-gain-db <db>, --bypass-ceiling
+
+SCRIPT ALIASES:
+    --sub-clean (--sub-lock), --blend-clash (--dissonance), --asymmetry (--warmth-bias),
+    --tonal-nl (--body-fx), --transient-nl (--hits-fx), --dust-nl (--dust-fx),
+    --preserve-transients (--bypass-hits-fx), --no-preserve-transients (--no-bypass-hits-fx),
+    --preserve-transient-crest (--bypass-hits-squeeze),
+    --no-preserve-transient-crest (--no-bypass-hits-squeeze)
 
 PRECEDENCE:
     default -> --recipe -> --preset -> --params-json (merged) -> CLI flags -> --mutate
@@ -3359,7 +3371,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             anatomy.grid.hop_size
         );
         out_println!(
-            "Levels:               RMS {:.2} dBFS, Peak {:.2} dBFS, Crest {:.2} dB (Peak−RMS punch)",
+            "Levels:               RMS {:.2} dBFS, Peak {:.2} dBFS, Punch (Crest): {:.2} dB (peak-to-average snap)",
             metrics.rms_dbfs,
             metrics.peak_dbfs,
             metrics.crest_factor_db

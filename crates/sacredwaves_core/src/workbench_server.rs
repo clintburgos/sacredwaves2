@@ -100,7 +100,9 @@ struct CachedSlot {
     bounce_count: usize,
     anatomy: SoundAnatomy,
     profile: ExtractedMacroProfile,
+    ir_profile: ExtractedMacroProfile,
     ir_band_energy_histogram: Vec<f64>,
+    ir_layer_histograms: LayerHistograms,
     band_lr_correlation: Vec<f64>,
     band_lr_energy_weights: Vec<f64>,
     layer_histograms: LayerHistograms,
@@ -130,6 +132,16 @@ struct WorkbenchState {
 
 impl WorkbenchState {
     fn new(exports_dir: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&exports_dir);
+        let exports_dir = fs::canonicalize(&exports_dir).unwrap_or_else(|_| {
+            if exports_dir.is_relative() {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&exports_dir))
+                    .unwrap_or(exports_dir)
+            } else {
+                exports_dir
+            }
+        });
         Self {
             slots: Mutex::new(HashMap::new()),
             undo_stacks: Mutex::new(HashMap::new()),
@@ -1813,13 +1825,11 @@ fn analyze_and_cache(
     meta: SlotCacheMeta<'_>,
 ) -> Result<String, SculptError> {
     let anatomy = DefaultMorphologyDecomposer::with_fft_size(meta.fft_size).decompose(&audio)?;
-    let mut profile = DefaultMacroExtractor::new().extract_summary(&anatomy);
-    let ir_band_energy_histogram = profile.band_energy_histogram.clone();
-    profile.band_energy_histogram =
-        compute_pcm_band_energy_histogram(&audio, &audio, &anatomy.grid);
+    let ir_profile = DefaultMacroExtractor::new().extract_summary(&anatomy);
+    let ir_band_energy_histogram = ir_profile.band_energy_histogram.clone();
+    let ir_layer_histograms = compute_layer_histograms(&anatomy, LayerMask::default());
     let (band_lr_correlation, band_lr_energy_weights) =
         compute_band_lr_correlation_and_weights(&anatomy, &ir_band_energy_histogram);
-    let layer_histograms = compute_layer_histograms(&anatomy, LayerMask::default());
     let (rms_dbfs, peak_dbfs) = compute_audio_dbfs(&audio);
 
     let syn = PhaseCoherentSynthesizer::new();
@@ -1827,6 +1837,56 @@ fn analyze_and_cache(
         .synthesize_with_stats(&anatomy, 1.0, 0.0, true, LayerMask::default(), None)
         .expect("uncancelled synthesis");
     let identity_null_db = compute_null_db(&audio, &recon_full.audio);
+    let recon_limited;
+    let tel_recon = if recon_full.pre_ceiling_peak <= 0.9999 {
+        &recon_full
+    } else {
+        recon_limited = syn
+            .synthesize_with_stats(&anatomy, 1.0, 0.0, false, LayerMask::default(), None)
+            .expect("uncancelled synthesis");
+        &recon_limited
+    };
+    let (pcm_hist, ratios_vals, profile_vals, layer_histograms) = compute_sculpted_telemetry(
+        &audio,
+        &tel_recon.audio,
+        &anatomy,
+        &SculptParams::default(),
+        LayerMask::default(),
+        &tel_recon.layer_energies,
+    );
+    let hist_max = pcm_hist.iter().copied().fold(0.0_f64, f64::max);
+    let hist_sum: f64 = pcm_hist.iter().sum();
+    let band_loudness_histogram = if hist_max > 1e-18 {
+        pcm_hist
+            .iter()
+            .map(|&v| {
+                crate::ear_space::loudness_map(9.0, (v / hist_max).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+            })
+            .collect()
+    } else {
+        vec![0.0; pcm_hist.len()]
+    };
+    let mean_centroid_hz = if hist_sum > 1e-18 {
+        crate::ear_space::hz_from_erb(profile_vals[0])
+    } else {
+        0.0
+    };
+    let profile = ExtractedMacroProfile {
+        tonal_energy_ratio: ratios_vals[0],
+        transient_density_hz: profile_vals[4],
+        transient_energy_ratio: ratios_vals[1],
+        dust_energy_ratio: ratios_vals[2],
+        mean_erb_centroid: profile_vals[0],
+        mean_centroid_hz,
+        drift_volatility: profile_vals[2],
+        roughness_index: ratios_vals[3],
+        sub_bass_ratio: profile_vals[3],
+        spectral_spread_erb: profile_vals[1],
+        band_energy_histogram: pcm_hist,
+        band_loudness_histogram,
+        significant_partial_count: ir_profile.significant_partial_count,
+        sub_lr_correlation: profile_vals[5],
+    };
     let recon_tt = syn
         .synthesize_with_stats(
             &anatomy,
@@ -1873,7 +1933,9 @@ fn analyze_and_cache(
         bounce_count: meta.bounce_count,
         anatomy,
         profile,
+        ir_profile,
         ir_band_energy_histogram,
+        ir_layer_histograms,
         band_lr_correlation,
         band_lr_energy_weights,
         layer_histograms,
@@ -2415,7 +2477,7 @@ fn handle_post_preview(
         Ok(s) => s,
         Err(_) => return send_json_error(stream, 400, "Bad Request", "Body is not valid UTF-8"),
     };
-    let json = match validate_http_request_json(body_str, &[]) {
+    let json = match validate_http_request_json(body_str, &["sync_patch"]) {
         Ok(v) => v,
         Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
     };
@@ -2434,6 +2496,19 @@ fn handle_post_preview(
         );
     }
 
+    let sync_patch = match json.get("sync_patch") {
+        None | Some(JsonValue::Null) => false,
+        Some(JsonValue::Bool(b)) => *b,
+        Some(_) => {
+            return send_json_error(
+                stream,
+                400,
+                "Bad Request",
+                "JSON field 'sync_patch' must be a boolean or null",
+            );
+        }
+    };
+
     let depth = match validate_bit_depth_value(json.get("bit_depth"), ExportBitDepth::Pcm16) {
         Ok(d) => d,
         Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
@@ -2443,6 +2518,7 @@ fn handle_post_preview(
         Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
     };
     let (gen_counter, my_gen) = state.next_preview_gen(host_id)?;
+    let pre_render_ver = state.active_patch_version.load(Ordering::SeqCst);
 
     let rendered =
         match render_from_request(state, &json, mask, Some((gen_counter.as_ref(), my_gen))) {
@@ -2450,6 +2526,34 @@ fn handle_post_preview(
             Err((499, _, msg)) => return send_json_error(stream, 499, "Request Cancelled", &msg),
             Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
         };
+
+    if sync_patch {
+        let mut guard = state
+            .active_patch
+            .lock()
+            .map_err(|_| SculptError::Io("Patch lock poisoned".to_string()))?;
+        let mut mask_guard = state
+            .active_layer_mask
+            .lock()
+            .map_err(|_| SculptError::Io("Layer mask lock poisoned".to_string()))?;
+        if state
+            .active_patch_version
+            .compare_exchange(
+                pre_render_ver,
+                pre_render_ver + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+        {
+            *mask_guard = mask;
+            *guard = Some(format_active_patch_json(
+                &rendered.params,
+                rendered.chimera.as_ref(),
+                mask,
+            ));
+        }
+    }
 
     let telemetry_only = query.get("telemetry").map(String::as_str) == Some("json");
     let wav_bytes = if telemetry_only {
@@ -4357,10 +4461,15 @@ fn serialize_slot_response(slot: &CachedSlot, undo_depth: usize) -> String {
     out.push_str(&serialize_num_array(&slot.band_lr_correlation));
     out.push_str(",\"band_lr_energy_weights\":");
     out.push_str(&serialize_num_array(&slot.band_lr_energy_weights));
+    out.push_str(",\"energy_estimator\":\"time_domain_pcm\"");
     out.push_str(",\"layer_histograms\":");
     out.push_str(&serialize_layer_histograms(&slot.layer_histograms));
     out.push_str(",\"ir_band_energy_histogram\":");
     out.push_str(&serialize_num_array(&slot.ir_band_energy_histogram));
+    out.push_str(",\"ir_layer_histograms\":");
+    out.push_str(&serialize_layer_histograms(&slot.ir_layer_histograms));
+    out.push_str(",\"ir_profile\":");
+    out.push_str(&serialize_profile(&slot.ir_profile));
     out.push_str(",\"profile\":");
     out.push_str(&serialize_profile(&slot.profile));
     out.push('}');
@@ -7133,6 +7242,183 @@ mod tests {
                 .unwrap()
                 .len(),
             2
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn round12_pcm_telemetry_parity_sync_patch_and_absolute_exports() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sacredwaves_wb_r12_m1_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let (addr, state) = start_test_server(&tmp_dir);
+
+        // 1. Absolute exports_dir resolution on relative path
+        let rel_name = format!("target/sacredwaves_rel_exports_test_{}", std::process::id());
+        let rel_state = WorkbenchState::new(PathBuf::from(&rel_name));
+        assert!(
+            rel_state.exports_dir.is_absolute(),
+            "expected absolute exports_dir, got {:?}",
+            rel_state.exports_dir
+        );
+        let _ = fs::remove_dir_all(&rel_state.exports_dir);
+
+        // 2. Analyze vs identity preview parity on >0 dBFS peak buffer
+        let sr = 44_100u32;
+        let len = 8_192usize;
+        let mut samples = Vec::with_capacity(len);
+        for n in 0..len {
+            let t = n as f64 / sr as f64;
+            samples.push(
+                1.25 * (2.0 * std::f64::consts::PI * 65.0 * t).sin()
+                    + 0.35 * (2.0 * std::f64::consts::PI * 660.0 * t).sin(),
+            );
+        }
+        let hot_wav =
+            audio_io::encode_wav_bytes(&AudioBuffer::mono(sr, samples), ExportBitDepth::Float32)
+                .unwrap();
+        let req_up = format!(
+            "POST /api/upload?slot=hot_host&name=hot.wav HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            hot_wav.len()
+        );
+        let mut raw_up = req_up.into_bytes();
+        raw_up.extend_from_slice(&hot_wav);
+        let (h_up, b_up) = http_exchange(addr, &raw_up);
+        assert!(h_up.starts_with("HTTP/1.1 200 OK"));
+        let slot_j = parse_json(std::str::from_utf8(&b_up).unwrap()).unwrap();
+        assert_eq!(
+            slot_j.get("energy_estimator").and_then(JsonValue::as_str),
+            Some("time_domain_pcm")
+        );
+        assert!(slot_j.get("ir_profile").is_some());
+        assert!(slot_j.get("ir_layer_histograms").is_some());
+        assert!(slot_j.get("ir_band_energy_histogram").is_some());
+
+        let (h_prev, b_prev) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"host_id":"hot_host","mode":"single","params":{}}"#,
+        );
+        assert!(h_prev.starts_with("HTTP/1.1 200 OK"));
+        let prev_j = parse_json(std::str::from_utf8(&b_prev).unwrap()).unwrap();
+
+        let slot_prof = slot_j.get("profile").unwrap();
+        let prev_prof = prev_j.get("sculpted_profile").unwrap();
+        let prev_ratios = prev_j
+            .get("sculpted_ratios")
+            .and_then(JsonValue::as_array)
+            .unwrap();
+        for (idx, field) in [
+            "tonal_energy_ratio",
+            "transient_energy_ratio",
+            "dust_energy_ratio",
+            "roughness_index",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let a = slot_prof.get(field).and_then(JsonValue::as_f64).unwrap();
+            let b = prev_ratios[idx].as_f64().unwrap();
+            assert!((a - b).abs() < 1e-5, "{field}: analyze={a} vs preview={b}");
+        }
+        for (s_field, p_field) in [
+            ("mean_erb_centroid", "centroid_erb"),
+            ("spectral_spread_erb", "spread_erb"),
+            ("drift_volatility", "drift_volatility"),
+            ("sub_bass_ratio", "sub_bass_ratio"),
+            ("transient_density_hz", "transient_density_hz"),
+            ("sub_lr_correlation", "sub_lr_correlation"),
+        ] {
+            let a = slot_prof.get(s_field).and_then(JsonValue::as_f64).unwrap();
+            let b = prev_prof.get(p_field).and_then(JsonValue::as_f64).unwrap();
+            assert!(
+                (a - b).abs() < 1e-3,
+                "{s_field}: analyze={a} vs preview={b}"
+            );
+        }
+        let s_hist = slot_prof
+            .get("band_energy_histogram")
+            .and_then(JsonValue::as_array)
+            .unwrap();
+        let p_hist = prev_j
+            .get("sculpted_histogram")
+            .and_then(JsonValue::as_array)
+            .unwrap();
+        for (i, (sa, pb)) in s_hist.iter().zip(p_hist.iter()).enumerate() {
+            let a = sa.as_f64().unwrap();
+            let b = pb.as_f64().unwrap();
+            assert!(
+                (a - b).abs() < 1e-5,
+                "hist[{i}]: analyze={a} vs preview={b}"
+            );
+        }
+        for layer in ["tonal", "transients", "dust"] {
+            let sa = slot_j
+                .get("layer_histograms")
+                .and_then(|lh| lh.get(layer))
+                .and_then(JsonValue::as_array)
+                .unwrap();
+            let pb = prev_j
+                .get("layer_histograms")
+                .and_then(|lh| lh.get(layer))
+                .and_then(JsonValue::as_array)
+                .unwrap();
+            for (i, (a, b)) in sa.iter().zip(pb.iter()).enumerate() {
+                let va = a.as_f64().unwrap();
+                let vb = b.as_f64().unwrap();
+                assert!((va - vb).abs() < 1e-5, "layer {layer}[{i}]: {va} vs {vb}");
+            }
+        }
+
+        // 3. sync_patch validation & bidirectional commit without clobbering on omitted/false
+        let (h_bad_sp, _) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"host_id":"hot_host","sync_patch":"yes"}"#,
+        );
+        assert!(h_bad_sp.starts_with("HTTP/1.1 400"));
+
+        assert_eq!(state.active_patch_version.load(Ordering::SeqCst), 0);
+        let (h_no_sync, _) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"host_id":"hot_host","sync_patch":false,"params":{"output_gain_db":-2.0}}"#,
+        );
+        assert!(h_no_sync.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(
+            header_value(&h_no_sync, "X-Active-Patch-Version"),
+            Some("0")
+        );
+        assert_eq!(state.active_patch_version.load(Ordering::SeqCst), 0);
+
+        let (h_sync, _) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"host_id":"hot_host","sync_patch":true,"solo_tonal":true,"params":{"output_gain_db":-3.5}}"#,
+        );
+        assert!(h_sync.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(header_value(&h_sync, "X-Active-Patch-Version"), Some("1"));
+        let (h_gp, b_gp) =
+            http_exchange(addr, b"GET /api/patch HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(h_gp.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(header_value(&h_gp, "X-Active-Patch-Version"), Some("1"));
+        let jp = parse_json(std::str::from_utf8(&b_gp).unwrap()).unwrap();
+        assert_eq!(
+            jp.get("output_gain_db").and_then(JsonValue::as_f64),
+            Some(-3.5)
+        );
+        assert_eq!(
+            jp.get("layer_mask")
+                .and_then(|m| m.get("transients"))
+                .and_then(JsonValue::as_bool),
+            Some(false)
         );
 
         let _ = fs::remove_dir_all(&tmp_dir);

@@ -126,20 +126,23 @@ fn dsp_squeeze_params_continuous_and_monotonic_rms_for_body_and_hits() {
 
 #[test]
 fn presets_13_15_16_warmth_asymmetry_descriptions_are_accurate() {
-    for slug in [
-        "13_vhs_wobble_pad",
-        "15_mpc12_crunch",
-        "16_industrial_techno_punch",
-    ] {
+    let expected = [
+        ("13_vhs_wobble_pad", "warm worn-cassette saturation"),
+        ("15_mpc12_crunch", "thick dusty drum-sampler grit"),
+        ("16_industrial_techno_punch", "heavy distorted drum slam"),
+    ];
+    for (slug, phrase) in expected {
         let p = find_preset(slug).expect("preset must exist");
         assert!(
             p.params.nonlinear.warmth_asymmetry < 0.0,
             "{slug} should have non-zero warmth_asymmetry"
         );
+        let desc_lc = p.description.to_ascii_lowercase();
         assert!(
-            p.description.contains("even + odd harmonics")
-                && !p.description.contains("(odd harmonics)"),
-            "{slug} description must accurately describe even + odd harmonics: {}",
+            desc_lc.contains(phrase)
+                && !desc_lc.contains("even + odd harmonics")
+                && !desc_lc.contains("(odd harmonics)"),
+            "{slug} description must use plain-English warmth wording '{phrase}': {}",
             p.description
         );
     }
@@ -217,10 +220,12 @@ fn web_ui_and_readme_round11_contracts() {
         r#"id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed (CLI: --dust-fx / --dust-nl).</p>"#
     ));
 
-    // Item 5: warmth_asymmetry accurate harmonic description in index.html
+    // Item 5: warmth_asymmetry plain-English description in index.html
+    assert!(index_html.contains("Warmth Bias (Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite)"));
     assert!(index_html.contains(
-        "Center (0) gives symmetric odd-harmonic tape saturation; left (-1) and right (+1) introduce asymmetric even-order tube/transformer harmonics with opposite waveform polarity (CLI: --warmth-bias / --asymmetry)."
+        "Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way; CLI: --warmth-bias)."
     ));
+    assert!(!index_html.contains("odd-harmonic") && !index_html.contains("even-order"));
 
     // Item 9: Subtitle deduplicates "Zero AI" while keeping Natural-Phase phrase
     let sub_start = index_html

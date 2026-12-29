@@ -262,9 +262,9 @@ fn core_cargo_types_docs_symmetric_resolution_and_presets_round9_contracts() {
     // Preset 13 gloss & preset numerical ordering note
     let p13 = find_preset("13_vhs_wobble_pad").expect("13_vhs_wobble_pad preset");
     assert!(
-        p13.description
-            .contains("warm asymmetric tape crunch (even + odd harmonics)"),
-        "expected accurate asymmetric harmonic gloss in 13_vhs_wobble_pad, got: {}",
+        p13.description.contains("warm worn-cassette saturation")
+            && !p13.description.contains("even + odd harmonics"),
+        "expected plain-English saturation gloss in 13_vhs_wobble_pad, got: {}",
         p13.description
     );
 
@@ -316,11 +316,12 @@ fn web_ui_round9_contracts() {
         .contains(r#"<label for="s-clash_unified">Chord Smooth ↔ Grit (Blend / Clash)</label>"#));
     assert!(index_html.contains("(Blend-Clash · CLI: --dissonance / --blend-clash)"));
     assert!(
-        index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias (Tape ↔ Tube)</label>"#)
+        index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias (Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite)</label>"#)
     );
     assert!(index_html.contains(
-        "Center (0) gives symmetric odd-harmonic tape saturation; left (-1) and right (+1) introduce asymmetric even-order tube/transformer harmonics with opposite waveform polarity (CLI: --warmth-bias / --asymmetry)."
+        "Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way; CLI: --warmth-bias)."
     ));
+    assert!(!index_html.contains("odd-harmonic") && !index_html.contains("even-order"));
     assert!(index_html.contains("note and overtone pitches"));
     assert!(!index_html.contains("partial pitches"));
 
@@ -478,9 +479,9 @@ fn web_ui_and_core_round10_contracts() {
     // 1. Preset 15 gloss (P02)
     let p15 = find_preset("15_mpc12_crunch").expect("15_mpc12_crunch preset");
     assert!(
-        p15.description
-            .contains("warm asymmetric tape crunch (even + odd harmonics)"),
-        "expected accurate asymmetric harmonic gloss in 15_mpc12_crunch, got: {}",
+        p15.description.contains("thick dusty drum-sampler grit")
+            && !p15.description.contains("even + odd harmonics"),
+        "expected plain-English grit gloss in 15_mpc12_crunch, got: {}",
         p15.description
     );
 

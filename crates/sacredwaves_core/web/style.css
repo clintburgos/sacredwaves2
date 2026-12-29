@@ -1028,6 +1028,10 @@ textarea::placeholder {
   gap: 8px;
 }
 
+#m-post-null.is-stale {
+  color: var(--amber-text);
+}
+
 .gain-strip {
   display: flex;
   flex-wrap: wrap;
@@ -1675,6 +1679,14 @@ textarea::placeholder {
 
 .slider-row.is-modified .s-val {
   color: var(--amber-text);
+}
+
+.s-val:disabled,
+.slider-row.is-modified .s-val:disabled,
+.chimera-panel.is-inactive .slider-row.is-modified .s-val,
+.chimera-panel.is-inactive .chimera-controls-body .s-val {
+  color: var(--muted-dim);
+  opacity: 0.75;
 }
 
 .s-val-edit-wrap {

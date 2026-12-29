@@ -676,7 +676,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         },
         PresetSpec {
             slug: "02_inharmonic_glass_bell",
-            name: "Inharmonic Glass Bell (Stretched Overtones)",
+            name: "Shimmering Glass Bell",
             description: "Stretches harmonic spacing and sustain into shimmering glass and bell tones.",
             params: SculptParams {
                 macros: MacroControls {
@@ -745,7 +745,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "06_dust_only",
             name: "Dust Only",
-            description: "Solos the air, breath, and vinyl Dust layer at unity gain while muting Body and Hits.",
+            description: "Solos the air, breath, and vinyl Dust layer at full natural level while muting Body and Hits.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 0.0,
@@ -759,7 +759,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "06b_hits_only",
             name: "Hits Only",
-            description: "Solos sharp transient Hits at unity gain while muting Body and Dust.",
+            description: "Solos sharp transient Hits at full natural level while muting Body and Dust.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 0.0,
@@ -904,7 +904,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "13_vhs_wobble_pad",
             name: "VHS Wobble Pad",
-            description: "Dreamy analog tape flutter with softened highs, extra room hiss, and warm asymmetric tape crunch (even + odd harmonics).",
+            description: "Dreamy analog tape flutter with softened highs, extra room hiss, and warm worn-cassette saturation.",
             params: SculptParams {
                 macros: MacroControls {
                     tone_body_tilt: -0.25,
@@ -943,7 +943,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "15_mpc12_crunch",
             name: "MPC-12 Crunch",
-            description: "Classic 12-bit sampler punch with warm asymmetric tape crunch (even + odd harmonics), stepped grit, and boosted vinyl air.",
+            description: "Classic 12-bit sampler punch with thick dusty drum-sampler grit, stepped digital crunch, and boosted vinyl air.",
             params: SculptParams {
                 macros: MacroControls {
                     tone_body_tilt: -0.20,
@@ -966,7 +966,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "16_industrial_techno_punch",
             name: "Industrial Techno Punch",
-            description: "Heavy asymmetric tape/transformer drive (even + odd harmonics), tight kick ducking, mono-folded <90 Hz sub, and crisp drum snap.",
+            description: "Heavy distorted drum slam, tight kick ducking, mono-folded <90 Hz sub, and crisp drum snap.",
             params: SculptParams {
                 macros: MacroControls {
                     sub_lock: 1.0,
@@ -1022,6 +1022,13 @@ pub fn find_preset(slug_or_name: &str) -> Option<PresetSpec> {
         return presets
             .into_iter()
             .find(|p| p.slug == "07_psycho_dissonance_sublock");
+    }
+    if query.eq_ignore_ascii_case("Inharmonic Glass Bell")
+        || query.eq_ignore_ascii_case("Inharmonic Glass Bell (Stretched Overtones)")
+    {
+        return presets
+            .into_iter()
+            .find(|p| p.slug == "02_inharmonic_glass_bell");
     }
     let normalized = query.to_ascii_lowercase().replace('-', "_");
     let alias_slug = match normalized.as_str() {
@@ -2700,6 +2707,14 @@ mod tests {
         assert_eq!(
             find_preset("transients_only").unwrap().slug,
             "06b_hits_only"
+        );
+        assert_eq!(
+            find_preset("Shimmering Glass Bell").unwrap().slug,
+            "02_inharmonic_glass_bell"
+        );
+        assert_eq!(
+            find_preset("02_inharmonic_glass_bell").unwrap().name,
+            "Shimmering Glass Bell"
         );
         assert_eq!(
             find_preset("Inharmonic Glass Bell").unwrap().slug,

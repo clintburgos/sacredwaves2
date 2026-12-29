@@ -898,9 +898,9 @@ fn cli_round8_fx_aliases_preset_order_mirror_notes_and_telemetry_labels() {
     let ah_str = String::from_utf8_lossy(&ana_help.stdout);
     assert!(
         ah_str.contains(
-            "Faster analysis: skips the lossless rebuild self-check and stem WAV synthesis"
-        ) && ah_str.contains("parseval_ir_fast"),
-        "expected expanded --fast description in analyze --help, got:\n{ah_str}"
+            "Skip audio rebuild for ~3x faster scanning (estimates loudness directly from the 3-layer analysis)"
+        ) && !ah_str.contains("parseval_ir_fast"),
+        "expected plain-English --fast description in analyze --help, got:\n{ah_str}"
     );
 
     let ana_out = Command::new(bin())

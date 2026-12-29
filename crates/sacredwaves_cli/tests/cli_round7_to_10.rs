@@ -562,18 +562,123 @@ fn cli_analyze_json_and_http_analyze_parity_pcm_and_fast() {
     let fast_trans = extract_48_hist(fast_lh.get("transients").and_then(JsonVal::as_arr).unwrap());
     let fast_dust = extract_48_hist(fast_lh.get("dust").and_then(JsonVal::as_arr).unwrap());
 
+    let http_ir_lh = j_http.get("ir_layer_histograms").unwrap();
+    let http_ir_tonal = extract_48_hist(http_ir_lh.get("tonal").and_then(JsonVal::as_arr).unwrap());
+    let http_ir_trans = extract_48_hist(
+        http_ir_lh
+            .get("transients")
+            .and_then(JsonVal::as_arr)
+            .unwrap(),
+    );
+    let http_ir_dust = extract_48_hist(http_ir_lh.get("dust").and_then(JsonVal::as_arr).unwrap());
+
     for (layer, cli_vec, http_vec) in [
-        ("tonal", &fast_tonal, &http_tonal),
-        ("transients", &fast_trans, &http_trans),
-        ("dust", &fast_dust, &http_dust),
+        ("tonal", &fast_tonal, &http_ir_tonal),
+        ("transients", &fast_trans, &http_ir_trans),
+        ("dust", &fast_dust, &http_ir_dust),
     ] {
         for (band, (a, b)) in cli_vec.iter().zip(http_vec).enumerate() {
             assert!(
                 (a - b).abs() < 1e-5,
-                "CLI --fast vs HTTP /api/analyze {layer}[{band}] mismatch: {a} vs {b}"
+                "CLI --fast vs HTTP /api/analyze ir_layer_histograms {layer}[{band}] mismatch: {a} vs {b}"
             );
         }
     }
+
+    // 3. HTTP /api/analyze PCM layer_histograms & profile match identity POST /api/preview?telemetry=json
+    let (h_prev, b_prev) = post_json(
+        addr,
+        "/api/preview?telemetry=json",
+        r#"{"mode":"single","host_id":"host"}"#,
+    );
+    assert!(h_prev.starts_with("HTTP/1.1 200 OK"));
+    let j_prev = MiniJson::parse(std::str::from_utf8(&b_prev).unwrap()).unwrap();
+    let prev_lh = j_prev.get("layer_histograms").unwrap();
+    let prev_tonal = extract_48_hist(prev_lh.get("tonal").and_then(JsonVal::as_arr).unwrap());
+    let prev_trans = extract_48_hist(prev_lh.get("transients").and_then(JsonVal::as_arr).unwrap());
+    let prev_dust = extract_48_hist(prev_lh.get("dust").and_then(JsonVal::as_arr).unwrap());
+    for (layer, a_vec, p_vec) in [
+        ("tonal", &http_tonal, &prev_tonal),
+        ("transients", &http_trans, &prev_trans),
+        ("dust", &http_dust, &prev_dust),
+    ] {
+        for (band, (a, p)) in a_vec.iter().zip(p_vec).enumerate() {
+            assert!(
+                (a - p).abs() < 1e-9,
+                "HTTP /api/analyze vs identity /api/preview {layer}[{band}] mismatch: {a} vs {p}"
+            );
+        }
+    }
+
+    let ana_prof = j_http.get("profile").unwrap();
+    let prev_prof = j_prev.get("sculpted_profile").unwrap();
+    let prev_ratios = j_prev
+        .get("sculpted_ratios")
+        .and_then(JsonVal::as_arr)
+        .unwrap();
+    assert!(
+        (ana_prof
+            .get("tonal_energy_ratio")
+            .and_then(JsonVal::as_f64)
+            .unwrap()
+            - prev_ratios[0].as_f64().unwrap())
+        .abs()
+            < 1e-9
+    );
+    assert!(
+        (ana_prof
+            .get("transient_energy_ratio")
+            .and_then(JsonVal::as_f64)
+            .unwrap()
+            - prev_ratios[1].as_f64().unwrap())
+        .abs()
+            < 1e-9
+    );
+    assert!(
+        (ana_prof
+            .get("dust_energy_ratio")
+            .and_then(JsonVal::as_f64)
+            .unwrap()
+            - prev_ratios[2].as_f64().unwrap())
+        .abs()
+            < 1e-9
+    );
+    assert!(
+        (ana_prof
+            .get("sub_bass_ratio")
+            .and_then(JsonVal::as_f64)
+            .unwrap()
+            - prev_prof
+                .get("sub_bass_ratio")
+                .and_then(JsonVal::as_f64)
+                .unwrap())
+        .abs()
+            < 1e-9
+    );
+    assert!(
+        (ana_prof
+            .get("mean_erb_centroid")
+            .and_then(JsonVal::as_f64)
+            .unwrap()
+            - prev_prof
+                .get("centroid_erb")
+                .and_then(JsonVal::as_f64)
+                .unwrap())
+        .abs()
+            < 1e-9
+    );
+    assert!(
+        (ana_prof
+            .get("spectral_spread_erb")
+            .and_then(JsonVal::as_f64)
+            .unwrap()
+            - prev_prof
+                .get("spread_erb")
+                .and_then(JsonVal::as_f64)
+                .unwrap())
+        .abs()
+            < 1e-9
+    );
 }
 
 #[test]

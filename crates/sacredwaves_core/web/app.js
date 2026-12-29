@@ -66,7 +66,7 @@
     body_warmth: () => "x Drive",
     hits_warmth: () => "x Drive",
     dust_warmth: () => "x Drive",
-    warmth_asymmetry: (val = 0) => (val < -0.0004 ? "Tape" : val > 0.0004 ? "Tube" : "Tape/Tube"),
+    warmth_asymmetry: (val = 0) => (val < -0.004 ? "Dusty Lo-Fi" : val > 0.004 ? "Tube Bite" : "Pure Tape"),
     duck_release_ms: () => "ms",
     sub_clean_cutoff_hz: () => "Hz",
     clash_unified: (val = 0) => (val < -0.0004 ? "Smooth" : val > 0.0004 ? "Grit" : "Smooth/Grit"),
@@ -199,9 +199,12 @@
     instantDemoToken: 0,
     userPausedDuringLoad: false,
     activePatchVersion: 0,
+    pendingPatchSync: false,
+    patchSyncTimer: null,
     postRenderNullDb: null,
     lastExportBitDepth: null,
     sculptedHistogram: [],
+    hostLayerHistograms: null,
     sculptedLayerHistograms: null,
     sculptedRatios: null,
     sculptedProfile: null,
@@ -754,9 +757,9 @@
         return t > 0 ? `+${fmtFixed(t, resolvedDef)} Bright` : `${fmtFixed(t, resolvedDef)} Dark`;
       }
       case "warmth_asymmetry": {
-        const a = cleanZero(rawN, 0.0004);
-        if (a === 0) return "0.00 Balanced (Tape↔Tube)";
-        return a > 0 ? `+${fmtFixed(a, resolvedDef)} Tube` : `${fmtFixed(a, resolvedDef)} Tape`;
+        const a = cleanZero(rawN, 0.004);
+        if (a === 0) return "0.00 Pure Tape";
+        return a > 0 ? `+${fmtFixed(a, resolvedDef)} Tube Bite` : `${fmtFixed(a, resolvedDef)} Dusty Lo-Fi`;
       }
       case "clash_unified": {
         const c = cleanZero(rawN, 0.0004);
@@ -919,6 +922,10 @@
 
   function markGainStripStale() {
     state.gainStripStale = true;
+    if (els.mPostNull && state.outputTelemetry) {
+      els.mPostNull.textContent = "Stale — re-render required";
+      els.mPostNull.classList.add("is-stale");
+    }
     updateGainStagingStrip(false);
   }
 
@@ -1004,8 +1011,10 @@
     if (triggerRender) {
       if (isBypassedSlider) {
         const stageLabel = STAGE_LABELS[grp] || grp;
+        schedulePatchSync({ forcePatchPost: true });
         setStatus("ok", `${stageLabel} is bypassed — un-bypass ${stageLabel} to hear slider changes`);
       } else {
+        schedulePatchSync();
         scheduleAutoPreview();
       }
     }
@@ -1061,7 +1070,15 @@
     }
     syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
     const labelTxt = labelOverride || row.querySelector("label")?.textContent?.trim() || param;
-    setStatus("ok", isOptionalRow(row) ? `Reset ${labelTxt} to Auto` : `Reset ${labelTxt}`);
+    const baseMsg = isOptionalRow(row) ? `Reset ${labelTxt} to Auto` : `Reset ${labelTxt}`;
+    const grp = row.dataset.group;
+    const isBypassedSlider = Boolean(grp && state.bypassed[grp] && !row.closest(".sub-lock-zone"));
+    if (isBypassedSlider) {
+      const stageLabel = STAGE_LABELS[grp] || grp;
+      setStatus("ok", `${baseMsg} (${stageLabel} is bypassed — un-bypass ${stageLabel} to hear changes)`);
+    } else {
+      setStatus("ok", baseMsg);
+    }
   }
 
   let activeFlushKbUndo = null;
@@ -2063,6 +2080,7 @@
       target?.focus();
     }
     markGainStripStale();
+    schedulePatchSync();
     scheduleAutoPreview();
     saveLocalState();
     setStatus("ok", "Undid parameter edit");
@@ -2075,6 +2093,7 @@
     restoreFullSnapshotObj(next);
     updateHistoryButtons();
     markGainStripStale();
+    schedulePatchSync();
     scheduleAutoPreview();
     saveLocalState();
     setStatus("ok", "Redid parameter edit");
@@ -2235,12 +2254,18 @@
     }
 
     if (els.mPostNull) {
-      if (typeof state.postRenderNullDb === "number" && Number.isFinite(state.postRenderNullDb)) {
-        els.mPostNull.textContent = `${state.postRenderNullDb.toFixed(2)} dB`;
-      } else if (state.outputTelemetry) {
-        els.mPostNull.textContent = "N/A (time-stretched)";
+      if (state.gainStripStale && state.outputTelemetry) {
+        els.mPostNull.textContent = "Stale — re-render required";
+        els.mPostNull.classList.add("is-stale");
       } else {
-        els.mPostNull.textContent = "--";
+        els.mPostNull.classList.remove("is-stale");
+        if (typeof state.postRenderNullDb === "number" && Number.isFinite(state.postRenderNullDb)) {
+          els.mPostNull.textContent = `${state.postRenderNullDb.toFixed(2)} dB`;
+        } else if (state.outputTelemetry) {
+          els.mPostNull.textContent = "N/A (time-stretched)";
+        } else {
+          els.mPostNull.textContent = "--";
+        }
       }
     }
   }
@@ -2523,6 +2548,7 @@
 
   function getActiveLayerHistograms() {
     if (state.sculptedLayerHistograms) return state.sculptedLayerHistograms;
+    if (state.hostLayerHistograms) return state.hostLayerHistograms;
     if (state.host?.layer_histograms) return state.host.layer_histograms;
     return null;
   }
@@ -2551,19 +2577,37 @@
     const tonal = lh?.tonal || [];
     const hits = lh?.transients || lh?.hits || [];
     const dust = lh?.dust || [];
-    const numBands = Math.max(tonal.length, hits.length, dust.length, 48);
+    const hasInputOverlay = Boolean(state.sculptedLayerHistograms && state.hostLayerHistograms);
+    const inTonal = hasInputOverlay ? state.hostLayerHistograms.tonal || [] : [];
+    const inHits = hasInputOverlay ? state.hostLayerHistograms.transients || state.hostLayerHistograms.hits || [] : [];
+    const inDust = hasInputOverlay ? state.hostLayerHistograms.dust || [] : [];
+    const numBands = Math.max(
+      tonal.length,
+      hits.length,
+      dust.length,
+      inTonal.length,
+      inHits.length,
+      inDust.length,
+      48
+    );
 
     if (tonal.length > 0 || hits.length > 0 || dust.length > 0) {
       const maxT = tonal.reduce((m, v) => Math.max(m, v), 1e-9);
       const maxH = hits.reduce((m, v) => Math.max(m, v), 1e-9);
       const maxD = dust.reduce((m, v) => Math.max(m, v), 1e-9);
-      const sharedMax = Math.max(maxT, maxH, maxD, 1e-9);
+      const inMaxT = inTonal.reduce((m, v) => Math.max(m, v), 1e-9);
+      const inMaxH = inHits.reduce((m, v) => Math.max(m, v), 1e-9);
+      const inMaxD = inDust.reduce((m, v) => Math.max(m, v), 1e-9);
+      const sharedMax = hasInputOverlay
+        ? Math.max(maxT, maxH, maxD, inMaxT, inMaxH, inMaxD, 1e-9)
+        : Math.max(maxT, maxH, maxD, 1e-9);
 
-      const drawCurve = (arr, color, refMax) => {
+      const drawCurve = (arr, color, refMax, dashed = false) => {
         if (!arr || arr.length === 0) return;
         const step = w / numBands;
         ctx.strokeStyle = color;
-        ctx.lineWidth = 2.1;
+        ctx.lineWidth = dashed ? 1.4 : 2.1;
+        ctx.setLineDash(dashed ? [4, 3] : []);
         ctx.beginPath();
         for (let i = 0; i < arr.length; i++) {
           const db = bandToDb(arr[i], refMax);
@@ -2577,9 +2621,15 @@
       };
 
       const isShared = state.scaleMode === "shared";
-      drawCurve(tonal, "#38bdf8", isShared ? sharedMax : maxT);
-      drawCurve(hits, "#fbbf24", isShared ? sharedMax : maxH);
-      drawCurve(dust, "#34d399", isShared ? sharedMax : maxD);
+      if (hasInputOverlay) {
+        drawCurve(inTonal, "rgba(56, 189, 248, 0.45)", isShared ? sharedMax : inMaxT, true);
+        drawCurve(inHits, "rgba(251, 191, 36, 0.45)", isShared ? sharedMax : inMaxH, true);
+        drawCurve(inDust, "rgba(52, 211, 153, 0.45)", isShared ? sharedMax : inMaxD, true);
+        ctx.setLineDash([]);
+      }
+      drawCurve(tonal, "#38bdf8", isShared ? sharedMax : maxT, false);
+      drawCurve(hits, "#fbbf24", isShared ? sharedMax : maxH, false);
+      drawCurve(dust, "#34d399", isShared ? sharedMax : maxD, false);
     } else {
       ctx.fillStyle = "#a6b7d0";
       ctx.font = "12px ui-monospace, monospace";
@@ -3021,8 +3071,19 @@
       const maxT = tonal.reduce((m, v) => Math.max(m, v), 1e-9);
       const maxH = hits.reduce((m, v) => Math.max(m, v), 1e-9);
       const maxD = dust.reduce((m, v) => Math.max(m, v), 1e-9);
-      const shared = Math.max(maxT, maxH, maxD, 1e-9);
+      let shared = Math.max(maxT, maxH, maxD, 1e-9);
       const isShared = state.scaleMode === "shared";
+      if (isShared && state.sculptedLayerHistograms && state.hostLayerHistograms) {
+        const inT = state.hostLayerHistograms.tonal || [];
+        const inH = state.hostLayerHistograms.transients || state.hostLayerHistograms.hits || [];
+        const inD = state.hostLayerHistograms.dust || [];
+        shared = Math.max(
+          shared,
+          inT.reduce((m, v) => Math.max(m, v), 1e-9),
+          inH.reduce((m, v) => Math.max(m, v), 1e-9),
+          inD.reduce((m, v) => Math.max(m, v), 1e-9)
+        );
+      }
       const tDb = tonal.length > idx ? bandToDb(tonal[idx], isShared ? shared : maxT).toFixed(1) : "--";
       const hDb = hits.length > idx ? bandToDb(hits[idx], isShared ? shared : maxH).toFixed(1) : "--";
       const dDb = dust.length > idx ? bandToDb(dust[idx], isShared ? shared : maxD).toFixed(1) : "--";
@@ -3234,6 +3295,7 @@
         state.dryAudioBuffer = null;
         state.wetAudioBuffer = null;
         state.sculptedHistogram = [];
+        state.hostLayerHistograms = null;
         state.sculptedLayerHistograms = null;
         state.sculptedRatios = null;
         state.sculptedProfile = null;
@@ -3241,6 +3303,10 @@
         state.outputTelemetry = null;
         state.postRenderNullDb = null;
         state.gainStripStale = false;
+        if (els.mPostNull) {
+          els.mPostNull.textContent = "--";
+          els.mPostNull.classList.remove("is-stale");
+        }
       } else {
         state.donorAudioBuffer = null;
         if (els.donorTelemetrySummary) els.donorTelemetrySummary.hidden = true;
@@ -3306,7 +3372,8 @@
       state.dryBufferUrl = `/api/original?slot=host&bit_depth=32&t=${stamp}`;
       state.dryAudioBuffer = null;
       state.sculptedHistogram = [];
-      state.sculptedLayerHistograms = data.layer_histograms || null;
+      state.hostLayerHistograms = data.layer_histograms || null;
+      state.sculptedLayerHistograms = null;
       state.sculptedRatios = null;
       state.sculptedProfile = null;
       state.waveformEnvelope = [];
@@ -4144,6 +4211,68 @@
     }
   }
 
+  function isPrimaryHostSlot() {
+    return !state.host || state.host.id === "host";
+  }
+
+  async function flushPatchSyncNow() {
+    clearTimeout(state.patchSyncTimer);
+    state.patchSyncTimer = null;
+    if (!isPrimaryHostSlot()) {
+      state.pendingPatchSync = false;
+      return;
+    }
+    if (!state.pendingPatchSync) return;
+    try {
+      const effective = collectEffectiveState();
+      const body = {
+        mode: state.mode,
+        preset: null,
+        recipe: null,
+        params: effective.params,
+        chimera: state.mode === "chimera" ? effective.chimera : null,
+        layer_mask: currentLayerMask(),
+      };
+      const res = await fetch("/api/patch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const verRaw = res.headers.get("X-Active-Patch-Version");
+      if (verRaw !== null) {
+        const parsedVer = Number(verRaw);
+        if (Number.isFinite(parsedVer) && parsedVer >= 0) {
+          state.activePatchVersion = parsedVer;
+        }
+      }
+      if (res.ok) {
+        state.pendingPatchSync = false;
+      }
+    } catch {
+      // Non-fatal background sync.
+    }
+  }
+
+  function schedulePatchSync(opts = {}) {
+    const { forcePatchPost = false } = opts;
+    if (!isPrimaryHostSlot()) return;
+    state.pendingPatchSync = true;
+    const willAutoPreview =
+      !forcePatchPost &&
+      Boolean(els.autoPreview?.checked) &&
+      Boolean(state.host) &&
+      (state.mode === "single" || Boolean(state.donor));
+    if (willAutoPreview) {
+      clearTimeout(state.patchSyncTimer);
+      state.patchSyncTimer = null;
+      return;
+    }
+    clearTimeout(state.patchSyncTimer);
+    state.patchSyncTimer = setTimeout(() => {
+      flushPatchSyncNow();
+    }, 180);
+  }
+
   function scheduleAutoPreview() {
     if (!els.autoPreview.checked) return;
     if (!state.host) return;
@@ -4189,6 +4318,7 @@
       if (json.layer_histograms) {
         state.sculptedLayerHistograms = json.layer_histograms;
         drawHistogram();
+        if (state.hoverIndex !== null) updateReadoutForIndex(state.hoverIndex);
       }
     } catch {
       // Optional telemetry fallback.
@@ -4226,10 +4356,14 @@
     updateGainStagingStrip(true);
     setStatus("busy", "Rendering preview...");
 
+    clearTimeout(state.patchSyncTimer);
+    state.patchSyncTimer = null;
+    const wantsSyncPatch = Boolean(state.pendingPatchSync && isPrimaryHostSlot());
+
     let outcome = "ok";
     try {
-      const bitDepth = isCeilingEffectivelyBypassed() ? 32 : 16;
-      const payload = collectPayload({ bit_depth: bitDepth });
+      const bitDepth = hasAudioContextSupport() || isCeilingEffectivelyBypassed() ? 32 : 16;
+      const payload = collectPayload({ bit_depth: bitDepth, sync_patch: wantsSyncPatch });
       const res = await fetch("/api/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4247,6 +4381,7 @@
           if (state.outputTelemetry) state.gainStripStale = true;
           updateGainStagingStrip(false);
           setStatus("ok", "Preview cancelled");
+          if (wantsSyncPatch) schedulePatchSync({ forcePatchPost: true });
         }
         return;
       }
@@ -4264,6 +4399,9 @@
         if (Number.isFinite(parsedVer) && parsedVer >= 0) {
           state.activePatchVersion = parsedVer;
         }
+      }
+      if (wantsSyncPatch && reqId === state.activePreviewReqId) {
+        state.pendingPatchSync = false;
       }
 
       const postNullRaw = res.headers.get("X-Post-Render-Null-Db");
@@ -4424,6 +4562,7 @@
       updateActionButtonsState();
       updatePlayheadUi();
       drawHistogram();
+      if (state.hoverIndex !== null) updateReadoutForIndex(state.hoverIndex);
       if (reqId === state.activePreviewReqId) {
         state.previewAbort = null;
         clearInterval(state.renderElapsedTimer);
@@ -4442,12 +4581,14 @@
         els.renderMs.textContent = "Render: Cancelled";
         if (state.outputTelemetry) state.gainStripStale = true;
         updateGainStagingStrip(false);
+        if (wantsSyncPatch) schedulePatchSync({ forcePatchPost: true });
         return;
       }
       outcome = "error";
       els.renderMs.textContent = "Render: Error";
       if (state.outputTelemetry) state.gainStripStale = true;
       updateGainStagingStrip(false);
+      if (wantsSyncPatch) schedulePatchSync({ forcePatchPost: true });
       showError(`Preview failed: ${err.message}`, err.retry || (() => renderPreview(opts)));
     } finally {
       if (reqId === state.activePreviewReqId) {
@@ -4873,6 +5014,7 @@
       if (shouldReset) {
         pushUndoSnapshot(preBounceSnap);
         resetAllParameters(false, { keepExtreme: true, keepMask: false });
+        schedulePatchSync();
       }
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
       setStatus("ok", `Bounced to ${targetSlot.toUpperCase()}${staleNotice}`);
@@ -4929,6 +5071,7 @@
           : updateSlotUi(slot, json);
       if (bounceRec?.didReset && bounceRec.prevSnap) {
         restoreFullSnapshotObj(JSON.parse(bounceRec.prevSnap));
+        schedulePatchSync();
       }
       if (slot === "donor" && bounceRec?.wasSingleMode && !state.donor) {
         setMode("single");
@@ -4990,6 +5133,7 @@
     refreshPresetModifiedBadges();
     markGainStripStale();
     drawHistogram();
+    schedulePatchSync();
     scheduleAutoPreview();
     saveLocalState();
     setStatus("ok", `Reset ${CHAMBER_NAMES[chamber] || chamber}`);
@@ -5028,6 +5172,7 @@
     markGainStripStale();
     drawHistogram();
     if (recordUndo) {
+      schedulePatchSync();
       scheduleAutoPreview();
       setStatus("ok", "Reset all controls to neutral defaults");
     }
@@ -5126,7 +5271,10 @@
     }
     if (anyAudibleChange) {
       markGainStripStale();
+      schedulePatchSync();
       scheduleAutoPreview();
+    } else {
+      schedulePatchSync({ forcePatchPost: true });
     }
     setStatus("ok", statusMsg);
   }
@@ -5144,6 +5292,7 @@
     const parsed = JSON.parse(existing);
     restoreFullSnapshotObj(parsed);
     markGainStripStale();
+    schedulePatchSync();
     scheduleAutoPreview();
     saveLocalState();
     setStatus("ok", `Recalled Snapshot ${slotKey}`);
@@ -5172,8 +5321,10 @@
 
     const hostNeedsExport = Boolean(state.host && !state.host.cli_path);
     const donorNeedsExport = Boolean(state.mode === "chimera" && state.donor && !state.donor.cli_path);
-    const hostPath = state.host?.cli_path || (hostNeedsExport ? "<exported_host.wav>" : "<path/to/host.wav>");
-    const donorPath = state.donor?.cli_path || (donorNeedsExport ? "<exported_donor.wav>" : "<path/to/donor.wav>");
+    const hostHint = sanitizeSlotFilenameHint(state.host?.path, "<exported_host.wav>");
+    const donorHint = sanitizeSlotFilenameHint(state.donor?.path, "<exported_donor.wav>");
+    const hostPath = state.host?.cli_path || (hostNeedsExport ? hostHint : "<path/to/host.wav>");
+    const donorPath = state.donor?.cli_path || (donorNeedsExport ? donorHint : "<path/to/donor.wav>");
     const parts = ["sacredwaves"];
     if (state.mode === "chimera") {
       parts.push("chimera", shellQuote(hostPath), shellQuote(donorPath));
@@ -5335,6 +5486,9 @@
     try {
       await navigator.clipboard.writeText(txt);
       setStatus("ok", "Copied JSON patch");
+      if (els.exportStatus) {
+        els.exportStatus.textContent = "Copied JSON patch to clipboard";
+      }
     } catch {
       els.exportStatus.textContent = txt;
       setStatus("ok", "JSON patch shown below");
@@ -5559,6 +5713,7 @@
       setMode(isChimera ? "chimera" : "single", { skipRecipeClear: true });
       refreshPresetModifiedBadges();
       markGainStripStale();
+      schedulePatchSync();
       scheduleAutoPreview();
       saveLocalState();
       setStatus("ok", `Imported ${sourceLabel}`);
@@ -5738,6 +5893,7 @@
         setMode(p.mode === "chimera" ? "chimera" : "single");
         refreshPresetModifiedBadges();
         markGainStripStale();
+        schedulePatchSync();
         scheduleAutoPreview();
         saveLocalState();
         setStatus("ok", `Loaded user preset '${entry.name}'`);
@@ -6119,6 +6275,7 @@
       }
 
       if (needsLoad) {
+        schedulePatchSync();
         if (state.mode === "chimera") {
           if (!state.host) {
             await analyzeFixture("host", "demo:corner1_percussive", null, { skipAutoPreview: true, demoToken });
@@ -6136,6 +6293,7 @@
         }
       } else {
         markGainStripStale();
+        schedulePatchSync();
         scheduleAutoPreview();
       }
       refreshPresetModifiedBadges();
@@ -6268,6 +6426,7 @@
         }
         refreshPresetModifiedBadges();
         markGainStripStale();
+        schedulePatchSync();
         if (loadedAny) {
           if (els.autoPreview.checked) await renderPreview({ autoPlay: needsLoad });
         } else {
@@ -6490,6 +6649,7 @@
     refreshPresetModifiedBadges();
     markGainStripStale();
     saveLocalState();
+    schedulePatchSync();
     scheduleAutoPreview();
     setStatus("ok", `${LAYER_DISPLAY_NAMES[layer] || layer} Solo ${state.solo[layer] ? "On" : "Off"}`);
   }
@@ -6501,6 +6661,7 @@
     refreshPresetModifiedBadges();
     markGainStripStale();
     saveLocalState();
+    schedulePatchSync();
     scheduleAutoPreview();
     setStatus("ok", `${LAYER_DISPLAY_NAMES[layer] || layer} Mute ${state.mute[layer] ? "On" : "Off"}`);
   }
@@ -6530,6 +6691,7 @@
     refreshPresetModifiedBadges();
     markGainStripStale();
     saveLocalState();
+    schedulePatchSync();
     scheduleAutoPreview();
     setStatus("ok", "All layers active");
   }
@@ -6583,19 +6745,23 @@
 
     els.modeSingle.addEventListener("click", () => {
       setMode("single");
+      schedulePatchSync();
       scheduleAutoPreview();
     });
     els.modeChimera.addEventListener("click", () => {
       setMode("chimera");
+      schedulePatchSync();
       scheduleAutoPreview();
     });
     els.enableChimeraSlotBtn.addEventListener("click", () => {
       setMode("chimera");
+      schedulePatchSync();
       scheduleAutoPreview();
       (els.donorFixture || els.chimeraAlignment)?.focus();
     });
     els.enableChimeraPanelBtn.addEventListener("click", () => {
       setMode("chimera");
+      schedulePatchSync();
       scheduleAutoPreview();
       els.chimeraAlignment?.focus();
     });
@@ -6608,6 +6774,7 @@
       setExtremePhysics(els.extremeCheck.checked);
       refreshPresetModifiedBadges();
       markGainStripStale();
+      schedulePatchSync();
       scheduleAutoPreview();
       saveLocalState();
     });
@@ -7085,6 +7252,7 @@
         }
         refreshPresetModifiedBadges();
         markGainStripStale();
+        schedulePatchSync();
         scheduleAutoPreview();
         saveLocalState();
         setStatus("ok", `${CHAMBER_NAMES[ch] || ch} ${state.bypassed[ch] ? "Bypassed" : "Active"}`);
@@ -7098,11 +7266,17 @@
       pushUndoSnapshot();
       syncStemDepthWithCeiling();
       refreshPresetModifiedBadges();
+      updateStageBreadcrumb();
+      saveLocalState();
+      if (state.bypassed.output) {
+        schedulePatchSync({ forcePatchPost: true });
+        setStatus("ok", "Stage 5 is bypassed — un-bypass Stage 5 to hear ceiling changes");
+        return;
+      }
       markGainStripStale();
       updateGainStagingStrip(false);
-      updateStageBreadcrumb();
+      schedulePatchSync();
       scheduleAutoPreview();
-      saveLocalState();
     });
     if (els.subMonoFold) {
       els.subMonoFold.addEventListener("change", () => {
@@ -7111,6 +7285,7 @@
         refreshPresetModifiedBadges();
         markGainStripStale();
         updateStageBreadcrumb();
+        schedulePatchSync();
         scheduleAutoPreview();
         saveLocalState();
       });
@@ -7120,10 +7295,16 @@
         pushUndoSnapshot();
         updateGatedSliderStates();
         refreshPresetModifiedBadges();
-        markGainStripStale();
         updateStageBreadcrumb();
-        scheduleAutoPreview();
         saveLocalState();
+        if (state.bypassed.nonlinear) {
+          schedulePatchSync({ forcePatchPost: true });
+          setStatus("ok", "Stage 4 is bypassed — un-bypass Stage 4 to hear drum snap changes");
+          return;
+        }
+        markGainStripStale();
+        schedulePatchSync();
+        scheduleAutoPreview();
       });
     }
     if (els.uncheckKeepDrumSnapBtn && els.preserveTransientCrest) {
@@ -7132,21 +7313,33 @@
         els.preserveTransientCrest.checked = false;
         updateGatedSliderStates();
         refreshPresetModifiedBadges();
-        markGainStripStale();
         updateStageBreadcrumb();
-        scheduleAutoPreview();
         saveLocalState();
-        setStatus("ok", "Unchecked Keep Drum Snap — Hits Squeeze Override active");
+        if (state.bypassed.nonlinear) {
+          schedulePatchSync({ forcePatchPost: true });
+          setStatus("ok", "Unchecked Keep Drum Snap (Stage 4 is bypassed — un-bypass Stage 4 to hear drum snap changes)");
+        } else {
+          markGainStripStale();
+          schedulePatchSync();
+          scheduleAutoPreview();
+          setStatus("ok", "Unchecked Keep Drum Snap — Hits Squeeze Override active");
+        }
         document.getElementById("s-hits_squeeze")?.focus();
       });
     }
     els.chimeraAlignment.addEventListener("change", () => {
       pushUndoSnapshot();
       refreshPresetModifiedBadges();
-      markGainStripStale();
       updateStageBreadcrumb();
-      scheduleAutoPreview();
       saveLocalState();
+      if (state.bypassed.chimera) {
+        schedulePatchSync({ forcePatchPost: true });
+        setStatus("ok", "Stage 1 is bypassed — un-bypass Stage 1 to hear alignment changes");
+        return;
+      }
+      markGainStripStale();
+      schedulePatchSync();
+      scheduleAutoPreview();
     });
 
     for (const row of sliderRows()) {

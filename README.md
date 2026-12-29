@@ -22,15 +22,20 @@ irm https://github.com/clintburgos/sacredwaves2/releases/latest/download/sacredw
 $p = "$env:LOCALAPPDATA\sacredwaves"; $u = [Environment]::GetEnvironmentVariable("Path", "User"); if (($u -split ";") -notcontains $p) { [Environment]::SetEnvironmentVariable("Path", (($u -split ";" | Where-Object { $_ }) + $p) -join ";", "User") }
 ```
 
-Or clone and install locally (requires Rust `1.85+` when building from source via `--from-source` or fallback):
+Or clone locally and install the prebuilt binary in `<5s` (no Rust toolchain required):
+
+```sh
+git clone https://github.com/clintburgos/sacredwaves2.git
+cd sacredwaves2
+./scripts/install.sh            # downloads prebuilt binary (<5s); falls back to Cargo if needed
+```
+
+#### Build from Source (requires Rust `1.85+`)
 
 ```sh
 rustc --version || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh && . "$HOME/.cargo/env"; }
-git clone https://github.com/clintburgos/sacredwaves2.git
-cd sacredwaves2
-./scripts/install.sh            # prebuilt binary (<5s), or source fallback (~45-60s)
+./scripts/install.sh --from-source
 # Or build directly with Cargo:
-. "$HOME/.cargo/env" 2>/dev/null || true
 cargo install --path crates/sacredwaves_cli
 ```
 
@@ -173,7 +178,7 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
 - `roughness_index`: energy-weighted pairwise Plomp–Levelt roughness across simultaneous active partials per `(channel, frame)`: `sum(2 * a_i * a_j * plomp_levelt_roughness(|erb_i - erb_j|)) / sum((sum a_i)^2)` clamped to `[0.0, 1.0]` (`0.0` when `< 2` partials are active).
 - `identity_null_db`: relative reconstruction error `max(-300.0, 10 * log10(sum((orig - recon)^2) / max(sum(orig^2), 1e-30)))` in dB; emits `-300.0` (`DBFS_FLOOR`) as the exact lossless sentinel when `err_sq <= 0.0`.
 - `energy_estimator`, `parseval_layer_energies` & `parseval_layer_percentages`: `energy_estimator` reports `"time_domain_pcm"` in default mode (`layer_energies` / `layer_percentages` from synthesized PCM squared sums) or `"parseval_ir_fast"` under `--fast`, while `profile.*_energy_ratio`, `profile.band_energy_histogram`, `parseval_layer_energies`, and `parseval_layer_percentages` in `analyze --json` are always Parseval IR metrics.
-- `POST /api/analyze` parity: `POST /api/analyze` returns `profile.band_energy_histogram` computed via the PCM filterbank (matched to `X-Sculpted-Histogram` for canvas `Boosts/Cuts (dB)` delta) alongside `ir_band_energy_histogram` (Parseval IR), `profile.sub_cutoff_hz` (`100`), and `layer_histograms`.
+- `POST /api/analyze` PCM parity & Parseval-IR baselines: `POST /api/analyze` emits `"energy_estimator": "time_domain_pcm"` with unified PCM `profile.*` (including `band_energy_histogram`, `band_loudness_histogram`, `sub_cutoff_hz`: `100`, `sub_bass_ratio`, `mean_erb_centroid`, `spectral_spread_erb`, and `*_energy_ratio`) and `layer_histograms` matching `POST /api/preview` on identity rebuild (`0.0%` / `0.00 ERB` phantom diff), while preserving Parseval-IR baselines under `"ir_profile"`, `"ir_band_energy_histogram"`, and `"ir_layer_histograms"`.
 
 ## HTTP Workbench API
 
@@ -213,7 +218,7 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
   ```json
   { "deleted": 1, "remaining": 0 }
   ```
-- **`POST /api/analyze` Request (`200 OK` returns slot telemetry incl. `identity_null_db`, `significant_partial_count`, `sub_lr_correlation`, `fft_size`, `cli_path`):**
+- **`POST /api/analyze` Request (`200 OK` returns slot telemetry incl. `energy_estimator: "time_domain_pcm"`, unified PCM `profile` & `layer_histograms`, Parseval-IR `ir_profile`, `ir_band_energy_histogram`, `ir_layer_histograms`, `identity_null_db`, `significant_partial_count`, `sub_lr_correlation`, `fft_size`, `cli_path`):**
   ```json
   { "path": "demo:corner1", "slot": "host", "max_seconds": 12, "fft_size": 2048 }
   ```
