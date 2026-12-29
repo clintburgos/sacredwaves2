@@ -1867,7 +1867,7 @@ input[type="range"]:disabled::-webkit-slider-thumb {
 }
 
 .slider-row.is-modified input[type="range"]:disabled::-webkit-slider-thumb {
-  background: #64748b;
+  background: #b8c7dc;
   border: 2px solid #090c12;
   box-shadow: none;
   cursor: not-allowed;
@@ -1881,7 +1881,7 @@ input[type="range"]:disabled::-moz-range-thumb {
 }
 
 .slider-row.is-modified input[type="range"]:disabled::-moz-range-thumb {
-  background: #64748b;
+  background: #b8c7dc;
   border: 2px solid #090c12;
   box-shadow: none;
   cursor: not-allowed;

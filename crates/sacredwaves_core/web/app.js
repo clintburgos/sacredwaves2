@@ -184,6 +184,7 @@
     solo: { tonal: false, transients: false, dust: false },
     mute: { tonal: false, transients: false, dust: false },
     preSoloMix: { tonal_mix: 1, hit_punch: 1, dust_mix: 1 },
+    autoRaisedSoloMix: { tonal_mix: false, hit_punch: false, dust_mix: false },
     locks: {
       pitch_shift_erb: true,
       time_stretch: true,
@@ -1102,6 +1103,12 @@
 
   function syncSliderChange(row, opts = {}) {
     const { triggerRender = true, persist = true, editingInDry = true } = opts;
+    if (
+      state.autoRaisedSoloMix &&
+      Object.prototype.hasOwnProperty.call(state.autoRaisedSoloMix, row.dataset.param)
+    ) {
+      state.autoRaisedSoloMix[row.dataset.param] = false;
+    }
     updateSliderDisplay(row);
     updatePerLayerNlBadge();
     updateGatedSliderStates();
@@ -1772,6 +1779,7 @@
 
   function applySculptParams(params, opts = {}) {
     if (!params) return;
+    state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
     const { stickyExtreme = false } = opts;
     const nextExtreme = stickyExtreme
       ? state.extremePhysics || Boolean(params.extreme_physics)
@@ -2237,6 +2245,7 @@
 
   function restoreFullSnapshotObj(obj) {
     if (!obj) return;
+    state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
     if (obj.mode === "chimera" || obj.mode === "single") {
       setMode(obj.mode, { skipRecipeClear: true });
     }
@@ -4857,6 +4866,8 @@
     }
 
     clearError();
+    clearTimeout(state.previewTimer);
+    state.previewTimer = null;
     if (state.previewAbort) {
       state.previewAbort.abort();
     }
@@ -5702,23 +5713,19 @@
     if (state.slotMutationBusy) return;
     let slot = preferredSlot;
     if (!slot) {
-      while (state.bounceOrderStack.length > 0) {
-        const cand = state.bounceOrderStack.pop();
-        if (cand === "host" && state.host?.can_undo) {
-          slot = "host";
-          break;
-        }
-        if (cand === "donor" && state.donor?.can_undo) {
-          slot = "donor";
+      for (let i = state.bounceOrderStack.length - 1; i >= 0; i--) {
+        const cand = state.bounceOrderStack[i];
+        if (
+          (cand === "host" && state.host?.can_undo) ||
+          (cand === "donor" && state.donor?.can_undo)
+        ) {
+          slot = cand;
           break;
         }
       }
       if (!slot) {
         slot = state.host?.can_undo ? "host" : state.donor?.can_undo ? "donor" : null;
       }
-    } else {
-      const idx = state.bounceOrderStack.lastIndexOf(slot);
-      if (idx >= 0) state.bounceOrderStack.splice(idx, 1);
     }
     if (!slot) return;
     clearError();
@@ -5733,11 +5740,16 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ slot }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showError(`Undo bounce failed: ${json.error || `HTTP ${res.status}`}`);
+        showError(
+          `Undo bounce failed: ${json.error || `HTTP ${res.status}`}`,
+          () => undoBounce(slot)
+        );
         return;
       }
+      const idx = state.bounceOrderStack.lastIndexOf(slot);
+      if (idx >= 0) state.bounceOrderStack.splice(idx, 1);
       const bounceRec = state.bounceUndoHistory[slot]?.pop();
       const uiRes =
         json.cleared === true || json.loaded === false
@@ -5776,7 +5788,7 @@
         await renderPreview();
       }
     } catch (err) {
-      showError(`Undo bounce failed: ${err.message}`);
+      showError(`Undo bounce failed: ${err.message}`, () => undoBounce(slot));
     } finally {
       state.slotMutationBusy = false;
       undoBtns.forEach((b) => b.classList.remove("is-busy-btn"));
@@ -5807,6 +5819,9 @@
         targetVal = def.macros[param];
       }
       setSliderModelValue(row, targetVal, false);
+    }
+    if (chamber === "macros") {
+      state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
     }
     if (chamber === "chimera") els.chimeraAlignment.value = "loop";
     if (chamber === "nonlinear" && els.preserveTransientCrest) els.preserveTransientCrest.checked = false;
@@ -5858,6 +5873,7 @@
       state.solo = { tonal: false, transients: false, dust: false };
       state.mute = { tonal: false, transients: false, dust: false };
       state.preSoloMix = { tonal_mix: 1, hit_punch: 1, dust_mix: 1 };
+      state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
       updateSoloMuteUi();
       updateLayerButtonStates();
     }
@@ -6172,18 +6188,37 @@
       needsExportSlots.length > 0
         ? ` — save/export ${needsExportSlots.join(" & ")} Slot WAV to disk first before running`
         : "";
+    const isUnbouncedUpload = (slot) => {
+      if (!slot || slot.cli_path || slot.can_undo) return false;
+      const displayName = String(slot.name || slot.path || "");
+      return displayName.length > 0 && !displayName.includes(" → ");
+    };
+    const hostUploadName =
+      hostNeedsExport && isUnbouncedUpload(state.host)
+        ? String(state.host.name || state.host.path || "")
+        : null;
+    const donorUploadName =
+      donorNeedsExport && isUnbouncedUpload(state.donor)
+        ? String(state.donor.name || state.donor.path || "")
+        : null;
+    let privacyHint = "";
+    if (hostUploadName && donorUploadName) {
+      privacyHint = ` (or replace '${slotSavedWavFilename("host")}' / '${slotSavedWavFilename("donor")}' with your local '${hostUploadName}' / '${donorUploadName}' paths — browsers hide local folder paths on drag-and-drop)`;
+    } else if (hostUploadName) {
+      privacyHint = ` (or replace '${slotSavedWavFilename("host")}' with your local '${hostUploadName}' path — browsers hide local folder paths on drag-and-drop)`;
+    } else if (donorUploadName) {
+      privacyHint = ` (or replace '${slotSavedWavFilename("donor")}' with your local '${donorUploadName}' path — browsers hide local folder paths on drag-and-drop)`;
+    }
+    const exportNote =
+      needsExportSlots.length > 0
+        ? `Note: Save/export ${needsExportSlots.join(" & ")} Slot WAV to disk first before running${privacyHint}.`
+        : "";
     try {
       await navigator.clipboard.writeText(cmd);
       setStatus("ok", `Copied CLI command${reminder}`);
-      els.exportStatus.textContent =
-        needsExportSlots.length > 0
-          ? `Copied: ${cmd}\nNote: Save/export ${needsExportSlots.join(" & ")} Slot WAV to disk first before running.`
-          : `Copied: ${cmd}`;
+      els.exportStatus.textContent = exportNote ? `Copied: ${cmd}\n${exportNote}` : `Copied: ${cmd}`;
     } catch {
-      els.exportStatus.textContent =
-        needsExportSlots.length > 0
-          ? `${cmd}\nNote: Save/export ${needsExportSlots.join(" & ")} Slot WAV to disk first before running.`
-          : cmd;
+      els.exportStatus.textContent = exportNote ? `${cmd}\n${exportNote}` : cmd;
       setStatus("ok", `CLI command shown below${reminder}`);
     }
   }
@@ -6560,8 +6595,163 @@
     }
   }
 
+  const FALLBACK_PARAM_RANGES_NORMAL = {
+    pitch_shift_erb: [-12, 12],
+    pitch_shift_semitones: [-24, 24],
+    dispersion_stretch: [0.25, 3],
+    time_stretch: [0.25, 8],
+    tone_body_tilt: [-1, 1],
+    micro_drift_scale: [0, 3],
+    hit_punch: [0, 3],
+    tonal_mix: [0, 2],
+    dust_mix: [0, 2.5],
+    squeeze_amount: [0, 1],
+    squeeze_ratio: [1, 16],
+    warmth_drive: [0, 4],
+    warmth_asymmetry: [-1, 1],
+    fracture_steps: [0, 1],
+    transient_duck_tonal: [0, 1],
+    tonal_excite_dust: [0, 1],
+    tonal_nonlinear: [0, 1],
+    transient_nonlinear: [0, 1],
+    dust_nonlinear: [0, 1],
+    duck_dust: [0, 1],
+    duck_release_ms: [20, 500],
+    body_squeeze: [0, 1],
+    hits_squeeze: [0, 1],
+    dust_squeeze: [0, 1],
+    body_warmth: [0, 4],
+    hits_warmth: [0, 4],
+    dust_warmth: [0, 4],
+    dissonance_gravity: [-1, 1],
+    roughness_boost: [0, 2],
+    sub_clean_cutoff_hz: [40, 160],
+    sub_clean_strength: [0, 1],
+    missing_fundamental: [0, 1],
+    output_gain_db: [-24, 12],
+  };
+
+  const FALLBACK_PARAM_RANGES_EXTREME = {
+    pitch_shift_erb: [-24, 24],
+    pitch_shift_semitones: [-48, 48],
+    dispersion_stretch: [0.05, 8],
+    time_stretch: [0.1, 12],
+    tone_body_tilt: [-3, 3],
+    micro_drift_scale: [0, 10],
+    hit_punch: [0, 8],
+    tonal_mix: [0, 6],
+    dust_mix: [0, 6],
+    squeeze_amount: [0, 1],
+    squeeze_ratio: [1, 32],
+    warmth_drive: [0, 12],
+    warmth_asymmetry: [-1, 1],
+    fracture_steps: [0, 1],
+    transient_duck_tonal: [0, 1],
+    tonal_excite_dust: [0, 1],
+    tonal_nonlinear: [0, 1],
+    transient_nonlinear: [0, 1],
+    dust_nonlinear: [0, 1],
+    duck_dust: [0, 1],
+    duck_release_ms: [10, 1000],
+    body_squeeze: [0, 1],
+    hits_squeeze: [0, 1],
+    dust_squeeze: [0, 1],
+    body_warmth: [0, 12],
+    hits_warmth: [0, 12],
+    dust_warmth: [0, 12],
+    dissonance_gravity: [-3, 3],
+    roughness_boost: [0, 4],
+    sub_clean_cutoff_hz: [28, 220],
+    sub_clean_strength: [0, 1],
+    missing_fundamental: [0, 2],
+    output_gain_db: [-36, 24],
+  };
+
+  function collectWebImportRangeWarnings(params, chimera) {
+    const warnings = [];
+    const extreme = Boolean(params?.extreme_physics);
+    const liveMap = extreme ? state.ranges?.extreme : state.ranges?.normal;
+    const fallbackMap = extreme ? FALLBACK_PARAM_RANGES_EXTREME : FALLBACK_PARAM_RANGES_NORMAL;
+    const checkVal = (jsonPath, rangeKey, val) => {
+      if (val === null || val === undefined) return;
+      if (typeof val !== "number" || !Number.isFinite(val)) return;
+      const spec = liveMap?.[rangeKey] || fallbackMap[rangeKey];
+      if (!Array.isArray(spec) || spec.length < 2) return;
+      const [min, max] = spec;
+      if (val < min || val > max) {
+        const clamped = Math.min(max, Math.max(min, val));
+        warnings.push(`${jsonPath} (${val} → ${clamped})`);
+      }
+    };
+    if (params && typeof params === "object") {
+      checkVal("output_gain_db", "output_gain_db", params.output_gain_db);
+      const macros = params.macros || {};
+      for (const k of [
+        "pitch_shift_erb",
+        "pitch_shift_semitones",
+        "dispersion_stretch",
+        "time_stretch",
+        "tone_body_tilt",
+        "micro_drift_scale",
+        "hit_punch",
+        "tonal_mix",
+        "dust_mix",
+      ]) {
+        checkVal(`macros.${k}`, k, macros[k]);
+      }
+      const nonlinear = params.nonlinear || {};
+      for (const k of [
+        "squeeze_amount",
+        "squeeze_ratio",
+        "warmth_drive",
+        "warmth_asymmetry",
+        "fracture_steps",
+        "transient_duck_tonal",
+        "tonal_excite_dust",
+        "tonal_nonlinear",
+        "transient_nonlinear",
+        "dust_nonlinear",
+        "duck_dust",
+        "duck_release_ms",
+        "body_squeeze",
+        "hits_squeeze",
+        "dust_squeeze",
+        "body_warmth",
+        "hits_warmth",
+        "dust_warmth",
+      ]) {
+        checkVal(`nonlinear.${k}`, k, nonlinear[k]);
+      }
+      const psycho = params.psycho || {};
+      for (const k of [
+        "dissonance_gravity",
+        "roughness_boost",
+        "sub_clean_cutoff_hz",
+        "sub_clean_strength",
+        "missing_fundamental",
+      ]) {
+        checkVal(`psycho.${k}`, k, psycho[k]);
+      }
+    }
+    if (chimera && typeof chimera === "object") {
+      for (const k of [
+        "body_from_donor",
+        "drift_from_donor",
+        "transients_from_donor",
+        "dust_from_donor",
+      ]) {
+        const val = chimera[k];
+        if (typeof val === "number" && Number.isFinite(val) && (val < 0 || val > 1)) {
+          const clamped = Math.min(1, Math.max(0, val));
+          warnings.push(`chimera.${k} (${val} → ${clamped})`);
+        }
+      }
+    }
+    return warnings;
+  }
+
   function mergeSculptParamsObj(base, overlay, opts = {}) {
-    const { allowedKeys = PARAMS_KEYS, context = "params" } = opts;
+    const { allowedKeys = PARAMS_KEYS, context = "params", warnings = null } = opts;
     const out = cloneDeep(base || state.defaults || {});
     if (overlay === null || overlay === undefined) return out;
     if (!isPlainObject(overlay)) {
@@ -6619,23 +6809,45 @@
 
     const baseSubL = typeof base?.macros?.sub_lock === "number" ? base.macros.sub_lock : 0;
     const baseSubC = typeof base?.psycho?.sub_clean_strength === "number" ? base.psycho.sub_clean_strength : baseSubL;
-    const chosenSub = resolveSyncedPair(
-      baseSubL,
-      baseSubC,
-      overlay?.macros?.sub_lock,
-      overlay?.psycho?.sub_clean_strength
-    );
+    const inSubL = overlay?.macros?.sub_lock;
+    const inSubC = overlay?.psycho?.sub_clean_strength;
+    if (
+      Array.isArray(warnings) &&
+      typeof inSubL === "number" &&
+      Number.isFinite(inSubL) &&
+      typeof inSubC === "number" &&
+      Number.isFinite(inSubC) &&
+      Math.abs(inSubL - baseSubL) > 1e-12 &&
+      Math.abs(inSubC - baseSubC) > 1e-12 &&
+      Math.abs(inSubL - inSubC) > 1e-6
+    ) {
+      warnings.push(
+        "macros.sub_lock conflicts with canonical psycho.sub_clean_strength; using psycho.sub_clean_strength"
+      );
+    }
+    const chosenSub = resolveSyncedPair(baseSubL, baseSubC, inSubL, inSubC);
     out.macros.sub_lock = chosenSub;
     out.psycho.sub_clean_strength = chosenSub;
 
     const baseClashL = typeof base?.macros?.blend_clash === "number" ? base.macros.blend_clash : 0;
     const baseClashC = typeof base?.psycho?.dissonance_gravity === "number" ? base.psycho.dissonance_gravity : baseClashL;
-    const chosenClash = resolveSyncedPair(
-      baseClashL,
-      baseClashC,
-      overlay?.macros?.blend_clash,
-      overlay?.psycho?.dissonance_gravity
-    );
+    const inClashL = overlay?.macros?.blend_clash;
+    const inClashC = overlay?.psycho?.dissonance_gravity;
+    if (
+      Array.isArray(warnings) &&
+      typeof inClashL === "number" &&
+      Number.isFinite(inClashL) &&
+      typeof inClashC === "number" &&
+      Number.isFinite(inClashC) &&
+      Math.abs(inClashL - baseClashL) > 1e-12 &&
+      Math.abs(inClashC - baseClashC) > 1e-12 &&
+      Math.abs(inClashL - inClashC) > 1e-6
+    ) {
+      warnings.push(
+        "macros.blend_clash conflicts with canonical psycho.dissonance_gravity; using psycho.dissonance_gravity"
+      );
+    }
+    const chosenClash = resolveSyncedPair(baseClashL, baseClashC, inClashL, inClashC);
     out.macros.blend_clash = chosenClash;
     out.psycho.dissonance_gravity = chosenClash;
 
@@ -6644,20 +6856,29 @@
 
   function detectLayerSoloSlug(parsed) {
     if (!parsed || typeof parsed !== "object") return null;
-    if (typeof parsed.preset === "string" && parsed.preset.trim()) {
-      const found = findPresetByNameOrSlug(parsed.preset);
-      if (found && LAYER_SOLO_PRESETS[found.slug]) return found.slug;
-    }
     const lm = parsed.layer_mask;
     const maskAllTrue =
       !lm ||
       (lm.tonal !== false && lm.transients !== false && lm.dust !== false);
     if (!maskAllTrue) return null;
-    const m = parsed.params?.macros || parsed.macros;
-    if (!m || typeof m !== "object") return null;
-    const t = typeof m.tonal_mix === "number" ? m.tonal_mix : 1;
-    const h = typeof m.hit_punch === "number" ? m.hit_punch : 1;
-    const d = typeof m.dust_mix === "number" ? m.dust_mix : 1;
+    const rawMacros = parsed.params?.macros || parsed.macros;
+    if (typeof parsed.preset === "string" && parsed.preset.trim()) {
+      const found = findPresetByNameOrSlug(parsed.preset);
+      if (found && LAYER_SOLO_PRESETS[found.slug]) {
+        const m = rawMacros && typeof rawMacros === "object" ? rawMacros : found.params?.macros;
+        if (!m || typeof m !== "object") return found.slug;
+        const t = typeof m.tonal_mix === "number" ? m.tonal_mix : 1;
+        const h = typeof m.hit_punch === "number" ? m.hit_punch : 1;
+        const d = typeof m.dust_mix === "number" ? m.dust_mix : 1;
+        if (found.slug === "05_body_only") return h <= 1e-4 && d <= 1e-4 ? found.slug : null;
+        if (found.slug === "06b_hits_only") return t <= 1e-4 && d <= 1e-4 ? found.slug : null;
+        if (found.slug === "06_dust_only") return t <= 1e-4 && h <= 1e-4 ? found.slug : null;
+      }
+    }
+    if (!rawMacros || typeof rawMacros !== "object") return null;
+    const t = typeof rawMacros.tonal_mix === "number" ? rawMacros.tonal_mix : 1;
+    const h = typeof rawMacros.hit_punch === "number" ? rawMacros.hit_punch : 1;
+    const d = typeof rawMacros.dust_mix === "number" ? rawMacros.dust_mix : 1;
     if (Math.abs(t - 1) < 1e-4 && Math.abs(h) < 1e-4 && Math.abs(d) < 1e-4) {
       return "05_body_only";
     }
@@ -6732,6 +6953,7 @@
         }
       }
 
+      const importWarnings = [];
       let mergedParams;
       if (isPlainObject(parsed.params)) {
         validatePatchObjectKeys(
@@ -6743,11 +6965,13 @@
         mergedParams = mergeSculptParamsObj(baseParams, parsed.params, {
           allowedKeys: PARAMS_KEYS,
           context: "params",
+          warnings: importWarnings,
         });
       } else {
         mergedParams = mergeSculptParamsObj(baseParams, parsed, {
           allowedKeys: [...ROOT_BARE_KEYS, ...ROOT_READONLY_KEYS],
           context: "root",
+          warnings: importWarnings,
         });
       }
 
@@ -6780,10 +7004,16 @@
         throw new Error("Unrecognized JSON patch: missing 'params', 'preset', 'recipe', or 'chimera'");
       }
 
+      const mergedChimera = normalizedChimera
+        ? { ...(baseChimera || state.chimeraDefaults || {}), ...normalizedChimera }
+        : baseChimera;
+      importWarnings.push(...collectWebImportRangeWarnings(mergedParams, mergedChimera));
+
       pushUndoSnapshot();
       resetAllParameters(false, { keepExtreme: false, keepMask: false });
 
       applySculptParams(mergedParams);
+      state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
 
       if (isPlainObject(parsed.bypassed)) {
         applyAllBypassUi(parsed.bypassed);
@@ -6818,9 +7048,6 @@
         updateStageBreadcrumb();
       }
 
-      const mergedChimera = normalizedChimera
-        ? { ...(baseChimera || state.chimeraDefaults || {}), ...normalizedChimera }
-        : baseChimera;
       if (mergedChimera) {
         applyChimeraParams(mergedChimera);
       }
@@ -6839,7 +7066,15 @@
       schedulePatchSync();
       scheduleAutoPreview();
       saveLocalState();
-      setStatus("ok", `Imported ${sourceLabel}`);
+      if (importWarnings.length > 0) {
+        const warnText = importWarnings.join("; ");
+        setStatus("ok", `Imported ${sourceLabel} (warnings: ${warnText})`);
+        if (els.exportStatus) {
+          els.exportStatus.textContent = `Import warnings (${sourceLabel}): ${warnText}`;
+        }
+      } else {
+        setStatus("ok", `Imported ${sourceLabel}`);
+      }
       return true;
     } catch (err) {
       const msg = `Invalid JSON patch: ${err.message}`;
@@ -6891,6 +7126,7 @@
       state.presetBaselineExtreme = false;
       state.stashedChimeraBaselineExtreme = false;
       applyAllBypassUi({});
+      state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
       if (parsed.layer_mask && typeof parsed.layer_mask === "object") {
         applyLayerMaskFromPatch(parsed.layer_mask);
       } else {
@@ -7412,10 +7648,7 @@
     }
   }
 
-  async function loadBuiltInDemo() {
-    unlockAudioContextSync();
-    state.userPausedDuringLoad = false;
-    const token = ++state.instantDemoToken;
+  async function withDemoLoading(fn) {
     state.demoLoading = true;
     if (els.loadDemoCta) {
       els.loadDemoCta.disabled = true;
@@ -7427,10 +7660,7 @@
       els.renderPreviewBtn.classList.add("is-busy-btn");
     }
     try {
-      if (state.mode !== "single") setMode("single");
-      startInstantDemoStream("corner1_percussive", token);
-      await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true, demoToken: token });
-      saveLocalState();
+      return await fn();
     } finally {
       state.demoLoading = false;
       if (els.loadDemoCta) {
@@ -7443,6 +7673,18 @@
       }
       updateActionButtonsState();
     }
+  }
+
+  async function loadBuiltInDemo() {
+    unlockAudioContextSync();
+    state.userPausedDuringLoad = false;
+    const token = ++state.instantDemoToken;
+    await withDemoLoading(async () => {
+      if (state.mode !== "single") setMode("single");
+      startInstantDemoStream("corner1_percussive", token);
+      await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true, demoToken: token });
+      saveLocalState();
+    });
   }
 
   function makePresetButton(preset) {
@@ -7470,6 +7712,13 @@
           .filter(Boolean);
         const zeroMixRows = mixRows.filter((r) => getSliderModelValue(r) < 0.005);
         const wasSoloPreset = Boolean(state.activePresetSlug && LAYER_SOLO_PRESETS[state.activePresetSlug]);
+        const mixParam =
+          soloLayer === "tonal"
+            ? "tonal_mix"
+            : soloLayer === "transients"
+            ? "hit_punch"
+            : "dust_mix";
+        const mixRow = document.querySelector(`.slider-row[data-param="${mixParam}"]`);
         const alreadySoloOnly =
           state.solo[soloLayer] === true &&
           Object.keys(state.solo).every((k) => k === soloLayer || !state.solo[k]) &&
@@ -7479,7 +7728,7 @@
         if (alreadySoloOnly) {
           state.solo = { tonal: false, transients: false, dust: false };
           state.mute = { tonal: false, transients: false, dust: false };
-          if (wasSoloPreset || zeroMixRows.length >= 2) {
+          if (wasSoloPreset) {
             for (const r of mixRows) {
               const cur = getSliderModelValue(r);
               state.preSoloMix[r.dataset.param] = cur >= 0.005 ? cur : 1.0;
@@ -7488,10 +7737,13 @@
               setSliderModelValue(r, 1.0, false);
               updateSliderDisplay(r);
             }
-            if (wasSoloPreset) {
-              state.activePresetSlug = null;
-              state.presetBaselineExtreme = false;
-            }
+            state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
+            state.activePresetSlug = null;
+            state.presetBaselineExtreme = false;
+          } else if (mixRow && state.autoRaisedSoloMix?.[mixParam]) {
+            setSliderModelValue(mixRow, state.preSoloMix[mixParam] ?? 0, false);
+            updateSliderDisplay(mixRow);
+            state.autoRaisedSoloMix[mixParam] = false;
           }
         } else {
           state.solo = {
@@ -7500,7 +7752,7 @@
             dust: soloLayer === "dust",
           };
           state.mute = { tonal: false, transients: false, dust: false };
-          if (wasSoloPreset || zeroMixRows.length >= 2) {
+          if (wasSoloPreset) {
             for (const r of mixRows) {
               const cur = getSliderModelValue(r);
               state.preSoloMix[r.dataset.param] = cur >= 0.005 ? cur : 1.0;
@@ -7509,22 +7761,34 @@
               setSliderModelValue(r, 1.0, false);
               updateSliderDisplay(r);
             }
-          }
-          const mixParam =
-            soloLayer === "tonal"
-              ? "tonal_mix"
-              : soloLayer === "transients"
-              ? "hit_punch"
-              : "dust_mix";
-          const mixRow = document.querySelector(`.slider-row[data-param="${mixParam}"]`);
-          if (mixRow && getSliderModelValue(mixRow) < 0.01) {
-            setSliderModelValue(mixRow, 1.0, false);
-            updateSliderDisplay(mixRow);
-          }
-          if (wasSoloPreset) {
+            state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
+            if (mixRow && getSliderModelValue(mixRow) < 0.005) {
+              setSliderModelValue(mixRow, 1.0, false);
+              updateSliderDisplay(mixRow);
+            }
             state.activePresetSlug = preset.slug;
             state.presetBaselineExtreme =
               Boolean(preset.params?.extreme_physics) || Boolean(state.extremePhysics);
+          } else {
+            for (const p of ["tonal_mix", "hit_punch", "dust_mix"]) {
+              if (p !== mixParam && state.autoRaisedSoloMix?.[p]) {
+                const prevRow = document.querySelector(`.slider-row[data-param="${p}"]`);
+                if (prevRow) {
+                  setSliderModelValue(prevRow, state.preSoloMix[p] ?? 0, false);
+                  updateSliderDisplay(prevRow);
+                }
+                state.autoRaisedSoloMix[p] = false;
+              }
+            }
+            if (mixRow) {
+              const cur = getSliderModelValue(mixRow);
+              if (cur < 0.005) {
+                state.preSoloMix[mixParam] = cur;
+                state.autoRaisedSoloMix[mixParam] = true;
+                setSliderModelValue(mixRow, 1.0, false);
+                updateSliderDisplay(mixRow);
+              }
+            }
           }
         }
         updateSoloMuteUi();
@@ -7559,22 +7823,24 @@
       }
 
       if (needsLoad) {
-        schedulePatchSync();
-        if (state.mode === "chimera") {
-          if (!state.host) {
-            await analyzeFixture("host", "demo:corner1_percussive", null, { skipAutoPreview: true, demoToken });
+        await withDemoLoading(async () => {
+          schedulePatchSync();
+          if (state.mode === "chimera") {
+            if (!state.host) {
+              await analyzeFixture("host", "demo:corner1_percussive", null, { skipAutoPreview: true, demoToken });
+            }
+            if (!state.donor) {
+              const donorDemo =
+                state.host?.path === "demo:corner2_polyphonic"
+                  ? "demo:corner3_microtexture"
+                  : "demo:corner2_polyphonic";
+              await analyzeFixture("donor", donorDemo, null, { skipAutoPreview: true });
+            }
+            await renderPreview({ autoPlay: true, demoToken });
+          } else {
+            await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true, demoToken });
           }
-          if (!state.donor) {
-            const donorDemo =
-              state.host?.path === "demo:corner2_polyphonic"
-                ? "demo:corner3_microtexture"
-                : "demo:corner2_polyphonic";
-            await analyzeFixture("donor", donorDemo, null, { skipAutoPreview: true });
-          }
-          await renderPreview({ autoPlay: true, demoToken });
-        } else {
-          await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true, demoToken });
-        }
+        });
       } else {
         markGainStripStale();
         schedulePatchSync();
@@ -7713,23 +7979,25 @@
           startInstantDemoStream(recHost.replace(/^demo:/, ""), demoToken);
         }
 
-        let loadedAny = false;
-        if (!state.host) {
-          await analyzeFixture("host", recHost, null, { skipAutoPreview: true, demoToken });
-          loadedAny = true;
-        }
-        if (!state.donor) {
-          await analyzeFixture("donor", recDonor, null, { skipAutoPreview: true });
-          loadedAny = true;
-        }
-        refreshPresetModifiedBadges();
-        markGainStripStale();
-        schedulePatchSync();
-        if (loadedAny) {
-          if (els.autoPreview.checked || needsLoad) {
-            await renderPreview({ autoPlay: needsLoad, demoToken });
-          }
+        if (needsLoad) {
+          await withDemoLoading(async () => {
+            if (!state.host) {
+              await analyzeFixture("host", recHost, null, { skipAutoPreview: true, demoToken });
+            }
+            if (!state.donor) {
+              await analyzeFixture("donor", recDonor, null, { skipAutoPreview: true });
+            }
+            refreshPresetModifiedBadges();
+            markGainStripStale();
+            schedulePatchSync();
+            if (els.autoPreview.checked || needsLoad) {
+              await renderPreview({ autoPlay: needsLoad, demoToken });
+            }
+          });
         } else {
+          refreshPresetModifiedBadges();
+          markGainStripStale();
+          schedulePatchSync();
           scheduleAutoPreview();
         }
         saveLocalState();
@@ -8028,7 +8296,7 @@
       .filter(Boolean);
     const zeroMixRows = mixRows.filter((r) => getSliderModelValue(r) < 0.005);
     const wasSoloPreset = Boolean(state.activePresetSlug && LAYER_SOLO_PRESETS[state.activePresetSlug]);
-    if (wasSoloPreset || zeroMixRows.length >= 2) {
+    if (wasSoloPreset) {
       for (const r of mixRows) {
         const cur = getSliderModelValue(r);
         state.preSoloMix[r.dataset.param] = cur >= 0.005 ? cur : 1.0;
@@ -8037,7 +8305,19 @@
         setSliderModelValue(r, 1.0, false);
         updateSliderDisplay(r);
       }
-      if (wasSoloPreset) state.activePresetSlug = null;
+      state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
+      state.activePresetSlug = null;
+    } else {
+      for (const p of ["tonal_mix", "hit_punch", "dust_mix"]) {
+        if (state.autoRaisedSoloMix?.[p]) {
+          const r = document.querySelector(`.slider-row[data-param="${p}"]`);
+          if (r) {
+            setSliderModelValue(r, state.preSoloMix[p] ?? 0, false);
+            updateSliderDisplay(r);
+          }
+          state.autoRaisedSoloMix[p] = false;
+        }
+      }
     }
     updateSoloMuteUi();
     updateLayerButtonStates();

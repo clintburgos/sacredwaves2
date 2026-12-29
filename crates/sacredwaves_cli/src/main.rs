@@ -398,6 +398,8 @@ fn is_boolean_flag(flag: &str) -> bool {
             | "--version"
             | "-q"
             | "--quiet"
+            | "-r"
+            | "--recursive"
             | "--json"
             | "--fast"
             | "--include-ir"
@@ -999,6 +1001,9 @@ fn format_presets_summary() -> String {
             p.slug, p.name, ext, alias_str, p.description
         ));
     }
+    out.push_str(
+        "    Note (Body -> Hits -> Dust Isolation): 05_body_only, 06b_hits_only, and 06_dust_only (ordered 05 -> 06 -> 06b for v0.1 slug stability) zero muted mix macros for standalone use; pass --only-body, --only-hits, or --only-dust (--solo body|hits|dust) to solo layers non-destructively via LayerMask on top of any --preset (matching the Web UI buttons).\n",
+    );
     out
 }
 
@@ -1040,6 +1045,7 @@ USAGE:
 OPTIONS:
     -o, --output <path|->      Output .wav path (or '-' for stdout WAV; conflicts with --out-dir/--json)
     --out-dir <dir>            Batch output directory for 1+ inputs (conflicts with -o; directory inputs scan top-level supported audio files sorted alphabetically—pass subdirectories like pack/kicks pack/snares or pack/*/ for nested sample packs)
+    -r, --recursive            Recursively walk directory inputs and preserve subfolder structure under --out-dir
     --prefix <str>             Batch filename prefix when using --out-dir
     --suffix <str>             Batch filename suffix (before .wav) when using --out-dir
     --continue-on-error        Keep processing remaining batch inputs if one fails
@@ -1151,6 +1157,7 @@ USAGE:
 STAGE 1: CHIMERA SOURCE BLEND OPTIONS (Host x Donor):
     -o, --output <path|->      Output .wav path (or '-' for stdout WAV; conflicts with --out-dir)
     --out-dir <dir>            Batch output directory for 1+ hosts against 1 donor (last arg = donor)
+    -r, --recursive            Recursively walk host directory inputs and preserve subfolder structure under --out-dir
     --prefix <str>             Batch filename prefix when using --out-dir
     --suffix <str>             Batch filename suffix (before .wav) when using --out-dir
     --continue-on-error        Keep processing remaining batch hosts if one fails
@@ -1268,6 +1275,7 @@ USAGE:
 
 OPTIONS:
     --out-dir <dir>            Output directory for *_body.wav, *_hits.wav, *_dust.wav (required; directory inputs scan top-level supported audio files sorted alphabetically—pass subdirectories like pack/kicks pack/snares or pack/*/ for nested packs)
+    -r, --recursive            Recursively walk directory inputs and preserve subfolder structure under --out-dir
     --stem-prefix <prefix>     Override stem filename prefix (single input only)
     --prefix <str>             Batch filename prefix for stem outputs
     --suffix <str>             Batch filename suffix (inserted before _body/_hits/_dust.wav)
@@ -1411,14 +1419,145 @@ fn is_directory_input(raw: &str) -> bool {
     !demo_fixtures::is_demo_uri(raw) && raw.trim() != "-" && resolve_input_path(raw).is_dir()
 }
 
-fn expand_batch_inputs(inputs: &[String]) -> Result<Vec<String>, CliError> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BatchInputItem {
+    input: String,
+    rel_dir: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExpandedBatchInputs {
+    items: Vec<BatchInputItem>,
+    warnings: Vec<String>,
+}
+
+fn resolve_unique_scope_dir(
+    dir_path: &Path,
+    used_scopes: &mut std::collections::HashSet<String>,
+) -> PathBuf {
+    let base_os = dir_path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .or_else(|| {
+            fs::canonicalize(dir_path)
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_os_string()))
+        })
+        .unwrap_or_else(|| std::ffi::OsString::from("dir"));
+    let raw_str = base_os.to_string_lossy();
+    let base_str = if raw_str.is_empty() || raw_str == "." || raw_str == ".." {
+        "dir".to_string()
+    } else {
+        raw_str.to_string()
+    };
+    let mut candidate = base_str.clone();
+    let mut idx = 2usize;
+    while !used_scopes.insert(candidate.to_ascii_lowercase()) {
+        candidate = format!("{base_str}_{idx}");
+        idx += 1;
+    }
+    PathBuf::from(candidate)
+}
+
+fn collect_recursive_audio_files(
+    dir_path: &Path,
+    rel_dir: &Path,
+    visited_dirs: &mut std::collections::HashSet<PathBuf>,
+    items: &mut Vec<BatchInputItem>,
+) -> Result<(), CliError> {
+    let entries = fs::read_dir(dir_path).map_err(|e| {
+        CliError::usage(
+            format!("cannot read directory '{}': {e}", dir_path.display()),
+            None,
+        )
+    })?;
+    let mut files: Vec<(String, String, PathBuf)> = Vec::new();
+    let mut subdirs: Vec<(String, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if p.is_dir() {
+            subdirs.push((lower, name, p));
+        } else if p.is_file() && is_audio_file(&p) {
+            files.push((lower, name, p));
+        }
+    }
+    files.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    subdirs.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    for (_, _, p) in files {
+        items.push(BatchInputItem {
+            input: p.to_string_lossy().to_string(),
+            rel_dir: rel_dir.to_path_buf(),
+        });
+    }
+    for (_, sub_name, sub_path) in subdirs {
+        if let Ok(canon) = fs::canonicalize(&sub_path) {
+            if !visited_dirs.insert(canon) {
+                continue;
+            }
+        }
+        let next_rel = rel_dir.join(&sub_name);
+        collect_recursive_audio_files(&sub_path, &next_rel, visited_dirs, items)?;
+    }
+    Ok(())
+}
+
+fn expand_batch_inputs(
+    inputs: &[String],
+    recursive: bool,
+) -> Result<ExpandedBatchInputs, CliError> {
+    let dir_input_count = inputs.iter().filter(|r| is_directory_input(r)).count();
+    let mut used_scopes: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut expanded = Vec::with_capacity(inputs.len());
+    let mut warnings = Vec::new();
+
     for raw in inputs {
         if !is_directory_input(raw) {
-            expanded.push(raw.clone());
+            expanded.push(BatchInputItem {
+                input: raw.clone(),
+                rel_dir: PathBuf::new(),
+            });
             continue;
         }
         let dir_path = resolve_input_path(raw);
+        let scope_dir = if dir_input_count >= 2 {
+            resolve_unique_scope_dir(&dir_path, &mut used_scopes)
+        } else {
+            PathBuf::new()
+        };
+
+        if recursive {
+            let mut visited_dirs: std::collections::HashSet<PathBuf> =
+                std::collections::HashSet::new();
+            if let Ok(canon) = fs::canonicalize(&dir_path) {
+                visited_dirs.insert(canon);
+            }
+            let start_len = expanded.len();
+            collect_recursive_audio_files(&dir_path, &scope_dir, &mut visited_dirs, &mut expanded)?;
+            if expanded.len() == start_len {
+                return Err(CliError::usage(
+                    format!(
+                        "'{}' is a directory containing zero supported audio files (.wav, .flac, .mp3, .m4a, .aac, .ogg, .aif, .aiff, .mp4, .caf, .opus)",
+                        dir_path.display()
+                    ),
+                    Some("pass a directory containing supported audio files".to_string()),
+                ));
+            }
+            continue;
+        }
+
         let entries = fs::read_dir(&dir_path).map_err(|e| {
             CliError::usage(
                 format!("cannot read directory '{}': {e}", dir_path.display()),
@@ -1426,11 +1565,13 @@ fn expand_batch_inputs(inputs: &[String]) -> Result<Vec<String>, CliError> {
             )
         })?;
         let mut matched: Vec<(String, String, PathBuf)> = Vec::new();
-        let mut has_subdirs = false;
+        let mut subdirs: Vec<(String, String)> = Vec::new();
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() {
-                has_subdirs = true;
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    subdirs.push((name.to_ascii_lowercase(), name.to_string()));
+                }
             } else if p.is_file() && is_audio_file(&p) {
                 if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
                     matched.push((name.to_ascii_lowercase(), name.to_string(), p));
@@ -1438,11 +1579,11 @@ fn expand_batch_inputs(inputs: &[String]) -> Result<Vec<String>, CliError> {
             }
         }
         if matched.is_empty() {
-            let hint = if has_subdirs {
+            let hint = if !subdirs.is_empty() {
                 let base_lossy = dir_path.to_string_lossy();
                 let base = base_lossy.trim_end_matches(['/', '\\']);
                 format!(
-                    "directory inputs scan top-level audio files only; pass subdirectories directly (e.g. '{base}/sub1' '{base}/sub2')"
+                    "directory inputs scan top-level audio files only; pass subdirectories directly (e.g. '{base}/sub1' '{base}/sub2') or add -r / --recursive"
                 )
             } else {
                 "pass a directory containing supported audio files".to_string()
@@ -1455,16 +1596,38 @@ fn expand_batch_inputs(inputs: &[String]) -> Result<Vec<String>, CliError> {
                 Some(hint),
             ));
         }
+        if !subdirs.is_empty() {
+            subdirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let names: Vec<&str> = subdirs.iter().map(|(_, n)| n.as_str()).collect();
+            let noun = if subdirs.len() == 1 {
+                "subdirectory"
+            } else {
+                "subdirectories"
+            };
+            warnings.push(format!(
+                "directory '{}' contains {} skipped {noun} ({}); pass -r / --recursive to include nested subfolders while preserving sample-pack folder structure",
+                dir_path.display(),
+                subdirs.len(),
+                names.join(", ")
+            ));
+        }
         matched.sort_by(|a, b| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
                 .then_with(|| a.2.cmp(&b.2))
         });
         for (_, _, p) in matched {
-            expanded.push(p.to_string_lossy().to_string());
+            expanded.push(BatchInputItem {
+                input: p.to_string_lossy().to_string(),
+                rel_dir: scope_dir.clone(),
+            });
         }
     }
-    Ok(expanded)
+
+    Ok(ExpandedBatchInputs {
+        items: expanded,
+        warnings,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2936,6 +3099,7 @@ struct SculptOverrides {
     output_gain_db: Option<f64>,
     bypass_ceiling: Option<bool>,
     extreme: bool,
+    used_flags: std::collections::HashMap<&'static str, String>,
 }
 
 impl SculptOverrides {
@@ -2947,36 +3111,97 @@ impl SculptOverrides {
         allow_drift_alias: bool,
     ) -> Result<bool, CliError> {
         match flag {
-            "--pitch-erb" => self.pitch_erb = Some(parse_f64_arg(args, i, flag)?),
-            "--pitch-semitones" => self.pitch_semitones = Some(parse_f64_arg(args, i, flag)?),
-            "--dispersion" => self.dispersion = Some(parse_f64_arg(args, i, flag)?),
-            "--time-stretch" => self.time_stretch = Some(parse_positive_f64_arg(args, i, flag)?),
-            "--tone-tilt" => self.tone_tilt = Some(parse_f64_arg(args, i, flag)?),
-            "--micro-drift" => self.micro_drift = Some(parse_f64_arg(args, i, flag)?),
+            "--pitch-erb" => {
+                self.pitch_erb = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("pitch_shift_erb", flag.to_string());
+            }
+            "--pitch-semitones" => {
+                self.pitch_semitones = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("pitch_shift_semitones", flag.to_string());
+            }
+            "--dispersion" => {
+                self.dispersion = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("dispersion_stretch", flag.to_string());
+            }
+            "--time-stretch" => {
+                self.time_stretch = Some(parse_positive_f64_arg(args, i, flag)?);
+                self.used_flags.insert("time_stretch", flag.to_string());
+            }
+            "--tone-tilt" => {
+                self.tone_tilt = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("tone_body_tilt", flag.to_string());
+            }
+            "--micro-drift" => {
+                self.micro_drift = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("micro_drift_scale", flag.to_string());
+            }
             "--drift" if allow_drift_alias => {
                 self.micro_drift = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("micro_drift_scale", flag.to_string());
             }
-            "--punch" => self.punch = Some(parse_f64_arg(args, i, flag)?),
-            "--tonal-mix" => self.tonal_mix = Some(parse_f64_arg(args, i, flag)?),
-            "--dust-mix" => self.dust_mix = Some(parse_f64_arg(args, i, flag)?),
+            "--punch" => {
+                self.punch = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("hit_punch", flag.to_string());
+            }
+            "--tonal-mix" => {
+                self.tonal_mix = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("tonal_mix", flag.to_string());
+            }
+            "--dust-mix" => {
+                self.dust_mix = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("dust_mix", flag.to_string());
+            }
             "--sub-lock" | "--sub-clean" => {
                 self.sub_clean_strength = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("sub_clean_strength", flag.to_string());
             }
             "--blend-clash" | "--dissonance" => {
                 self.dissonance_gravity = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("dissonance_gravity", flag.to_string());
             }
-            "--squeeze" => self.squeeze = Some(parse_f64_arg(args, i, flag)?),
-            "--squeeze-ratio" => self.squeeze_ratio = Some(parse_f64_arg(args, i, flag)?),
-            "--warmth" => self.warmth = Some(parse_f64_arg(args, i, flag)?),
+            "--squeeze" => {
+                self.squeeze = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("squeeze_amount", flag.to_string());
+            }
+            "--squeeze-ratio" => {
+                self.squeeze_ratio = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("squeeze_ratio", flag.to_string());
+            }
+            "--warmth" => {
+                self.warmth = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("warmth_drive", flag.to_string());
+            }
             "--asymmetry" | "--warmth-bias" => {
                 self.asymmetry = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("warmth_asymmetry", flag.to_string());
             }
-            "--fracture" => self.fracture = Some(parse_f64_arg(args, i, flag)?),
-            "--duck" => self.duck = Some(parse_f64_arg(args, i, flag)?),
-            "--duck-release-ms" => self.duck_release_ms = Some(parse_f64_arg(args, i, flag)?),
-            "--shimmer" => self.shimmer = Some(parse_f64_arg(args, i, flag)?),
+            "--fracture" => {
+                self.fracture = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("fracture_steps", flag.to_string());
+            }
+            "--duck" => {
+                self.duck = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("transient_duck_tonal", flag.to_string());
+            }
+            "--duck-release-ms" => {
+                self.duck_release_ms = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("duck_release_ms", flag.to_string());
+            }
+            "--shimmer" => {
+                self.shimmer = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("tonal_excite_dust", flag.to_string());
+            }
             "--tonal-nl" | "--body-fx" => {
                 self.tonal_nl = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("tonal_nonlinear", flag.to_string());
                 self.explicit_bypass_body_fx = false;
                 self.restore_body_fx_if_zero = false;
             }
@@ -2994,6 +3219,8 @@ impl SculptOverrides {
             }
             "--transient-nl" | "--hits-fx" => {
                 self.transient_nl = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("transient_nonlinear", flag.to_string());
                 self.explicit_bypass_hits_fx = false;
                 self.restore_hits_fx_if_zero = false;
             }
@@ -3022,6 +3249,7 @@ impl SculptOverrides {
             }
             "--dust-nl" | "--dust-fx" => {
                 self.dust_nl = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("dust_nonlinear", flag.to_string());
                 self.explicit_bypass_dust_fx = false;
                 self.restore_dust_fx_if_zero = false;
             }
@@ -3037,20 +3265,53 @@ impl SculptOverrides {
                     self.dust_nl = None;
                 }
             }
-            "--duck-dust" => self.duck_dust = Some(parse_f64_arg(args, i, flag)?),
-            "--body-squeeze" => self.body_squeeze = Some(parse_f64_arg(args, i, flag)?),
-            "--hits-squeeze" => self.hits_squeeze = Some(parse_f64_arg(args, i, flag)?),
-            "--dust-squeeze" => self.dust_squeeze = Some(parse_f64_arg(args, i, flag)?),
-            "--body-warmth" => self.body_warmth = Some(parse_f64_arg(args, i, flag)?),
-            "--hits-warmth" => self.hits_warmth = Some(parse_f64_arg(args, i, flag)?),
-            "--dust-warmth" => self.dust_warmth = Some(parse_f64_arg(args, i, flag)?),
-            "--roughness" | "--grit" => self.roughness = Some(parse_f64_arg(args, i, flag)?),
+            "--duck-dust" => {
+                self.duck_dust = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("duck_dust", flag.to_string());
+            }
+            "--body-squeeze" => {
+                self.body_squeeze = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("body_squeeze", flag.to_string());
+            }
+            "--hits-squeeze" => {
+                self.hits_squeeze = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("hits_squeeze", flag.to_string());
+            }
+            "--dust-squeeze" => {
+                self.dust_squeeze = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("dust_squeeze", flag.to_string());
+            }
+            "--body-warmth" => {
+                self.body_warmth = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("body_warmth", flag.to_string());
+            }
+            "--hits-warmth" => {
+                self.hits_warmth = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("hits_warmth", flag.to_string());
+            }
+            "--dust-warmth" => {
+                self.dust_warmth = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("dust_warmth", flag.to_string());
+            }
+            "--roughness" | "--grit" => {
+                self.roughness = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("roughness_boost", flag.to_string());
+            }
             "--sub-clean-cutoff" => {
                 self.sub_clean_cutoff = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("sub_clean_cutoff_hz", flag.to_string());
             }
             "--sub-mono" => self.sub_mono_fold = Some(true),
-            "--missing-fund" => self.missing_fund = Some(parse_f64_arg(args, i, flag)?),
-            "--output-gain-db" => self.output_gain_db = Some(parse_f64_arg(args, i, flag)?),
+            "--missing-fund" => {
+                self.missing_fund = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags
+                    .insert("missing_fundamental", flag.to_string());
+            }
+            "--output-gain-db" => {
+                self.output_gain_db = Some(parse_f64_arg(args, i, flag)?);
+                self.used_flags.insert("output_gain_db", flag.to_string());
+            }
             "--bypass-ceiling" => self.bypass_ceiling = Some(true),
             "--extreme" => self.extreme = true,
             _ => return Ok(false),
@@ -3108,10 +3369,15 @@ impl SculptOverrides {
             ("--output-gain-db", "output_gain_db", self.output_gain_db),
         ];
 
-        for (flag, param_name, maybe_val) in checks {
+        for (default_flag, param_name, maybe_val) in checks {
             if let Some(val) = maybe_val {
                 if let Some(r) = presets::find_param_range(param_name, extreme) {
                     if val < r.min || val > r.max {
+                        let flag = self
+                            .used_flags
+                            .get(param_name)
+                            .map(String::as_str)
+                            .unwrap_or(default_flag);
                         let clamped = val.clamp(r.min, r.max);
                         let mode_hint = if extreme {
                             "extreme bounds"
@@ -4154,13 +4420,18 @@ fn maybe_auto_promote_float32(
     bit_depth: &mut ExportBitDepth,
     bit_depth_explicit: bool,
     quiet: bool,
+    json_output: bool,
+    warnings: &mut Vec<String>,
 ) {
     if bypass_ceiling && !bit_depth_explicit {
         *bit_depth = ExportBitDepth::Float32;
-        emit_cli_note(
-            "note: --bypass-ceiling enabled without --bit-depth; auto-promoting WAV export to 32-bit Float to preserve >0 dBFS headroom",
-            quiet,
-        );
+        let msg = "--bypass-ceiling enabled without --bit-depth; auto-promoting WAV export to 32-bit Float to preserve >0 dBFS headroom";
+        warnings.push(msg.to_string());
+        if json_output {
+            emit_cli_warning(msg, quiet, json_output);
+        } else if !quiet {
+            eprintln!("note: {msg}");
+        }
     }
 }
 
@@ -4171,6 +4442,8 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "-o",
         "--output",
         "--out-dir",
+        "-r",
+        "--recursive",
         "--prefix",
         "--suffix",
         "--continue-on-error",
@@ -4257,6 +4530,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     let mut inputs: Vec<String> = Vec::new();
     let mut output_target: Option<OutputTarget> = None;
     let mut out_dir: Option<PathBuf> = None;
+    let mut recursive = false;
     let mut prefix = String::new();
     let mut suffix = String::new();
     let mut continue_on_error = false;
@@ -4303,6 +4577,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                     let raw = next_value(args, &mut i, arg)?;
                     out_dir = Some(validate_output_path(&raw, arg)?);
                 }
+                "-r" | "--recursive" => recursive = true,
                 "--prefix" => {
                     let raw = next_value(args, &mut i, arg)?;
                     prefix = sanitize_affix(&raw, arg)?;
@@ -4389,7 +4664,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
             Some("example: sacredwaves sculpt demo:corner1 -o out.wav".to_string()),
         ));
     }
-    let expanded_inputs = if let Some(ref ir) = load_ir_path {
+    let (expanded_inputs, batch_warnings) = if let Some(ref ir) = load_ir_path {
         if !inputs.is_empty() {
             return Err(CliError::usage(
                 format!(
@@ -4399,7 +4674,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 Some("omit <input_path> when reusing a cached IR via --load-ir".to_string()),
             ));
         }
-        Vec::new()
+        (Vec::new(), Vec::new())
     } else if inputs.is_empty() {
         return Err(CliError::usage(
             "sculpt requires <input_path> (or --load-ir <file>)",
@@ -4418,7 +4693,8 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 }
             }
         }
-        expand_batch_inputs(&inputs)?
+        let batch = expand_batch_inputs(&inputs, recursive)?;
+        (batch.items, batch.warnings)
     };
     if expanded_inputs.len() > 1 && output_target.is_some() {
         return Err(CliError::usage(
@@ -4441,7 +4717,10 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
             ),
         ));
     }
-    let stdin_audio_count = expanded_inputs.iter().filter(|s| s.trim() == "-").count();
+    let stdin_audio_count = expanded_inputs
+        .iter()
+        .filter(|item| item.input.trim() == "-")
+        .count();
     if stdin_audio_count > 1 {
         return Err(CliError::usage(
             "only one audio input can read from stdin ('-')",
@@ -4499,11 +4778,18 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         params = merged.params;
         json_mask = merged.mask;
         patch_warnings = merged.warnings;
+        let mut check_params = params.clone();
+        check_params.extreme_physics |= overrides.extreme;
+        patch_warnings.extend(presets::collect_json_range_clamp_warnings(
+            &check_params,
+            None,
+        ));
     }
     overrides.apply_to(&mut params);
     let mask = solo_mute.resolve(json_mask);
 
-    let mut warnings = patch_warnings;
+    let mut warnings = batch_warnings;
+    warnings.extend(patch_warnings);
     warnings.extend(overrides.collect_range_warnings(params.extreme_physics));
     warnings.extend(overrides.collect_bypass_conflict_warnings());
     for w in &warnings {
@@ -4543,6 +4829,8 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         &mut bit_depth,
         bit_depth_explicit,
         quiet,
+        json_output,
+        &mut warnings,
     );
 
     if let Some(ref patch_target) = write_patch_target_opt {
@@ -4576,29 +4864,32 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         stems_info: Option<Vec<StemRenderInfo>>,
     }
 
-    let job_sources: Vec<(String, Option<PathBuf>, String)> =
+    let job_sources: Vec<(String, Option<PathBuf>, PathBuf, String)> =
         if let Some(ref ir_path) = load_ir_path {
             let stem = sanitize_filename_stem(&ir_path.to_string_lossy());
             vec![(
                 ir_path.to_string_lossy().to_string(),
                 Some(ir_path.clone()),
+                PathBuf::new(),
                 stem,
             )]
         } else {
-            let mut seen_stems: std::collections::HashMap<String, usize> =
+            let mut seen_stems: std::collections::HashMap<(PathBuf, String), usize> =
                 std::collections::HashMap::new();
             expanded_inputs
                 .iter()
-                .map(|raw| {
-                    let base = sanitize_filename_stem(raw);
-                    let count = seen_stems.entry(base.clone()).or_insert(0);
+                .map(|item| {
+                    let base = sanitize_filename_stem(&item.input);
+                    let count = seen_stems
+                        .entry((item.rel_dir.clone(), base.clone()))
+                        .or_insert(0);
                     *count += 1;
                     let unique_stem = if *count == 1 {
                         base
                     } else {
                         format!("{base}_{}", *count)
                     };
-                    (raw.clone(), None, unique_stem)
+                    (item.input.clone(), None, item.rel_dir.clone(), unique_stem)
                 })
                 .collect()
         };
@@ -4607,7 +4898,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     let mut batch_errors: Vec<(String, String)> = Vec::new();
     let show_progress = !quiet && !json_output && io::stderr().is_terminal();
 
-    for (idx, (raw_in, ir_opt, unique_stem)) in job_sources.iter().enumerate() {
+    for (idx, (raw_in, ir_opt, rel_dir, unique_stem)) in job_sources.iter().enumerate() {
         let in_label = if let Some(ir_path) = ir_opt {
             ir_path.to_string_lossy().to_string()
         } else {
@@ -4660,7 +4951,12 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 ot.clone()
             } else {
                 let dir = out_dir.as_ref().expect("validated out_dir");
-                OutputTarget::File(dir.join(format!("{prefix}{unique_stem}{suffix}.wav")))
+                let scoped_dir = if rel_dir.as_os_str().is_empty() {
+                    dir.clone()
+                } else {
+                    dir.join(rel_dir)
+                };
+                OutputTarget::File(scoped_dir.join(format!("{prefix}{unique_stem}{suffix}.wav")))
             };
 
             let output_label = match &target {
@@ -4693,11 +4989,16 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                     output_target.as_ref(),
                     &format!("{prefix}{unique_stem}{suffix}"),
                 );
+                let target_stems_dir = if rel_dir.as_os_str().is_empty() {
+                    stems_dir.clone()
+                } else {
+                    stems_dir.join(rel_dir)
+                };
                 Some(export_selected_stems(
                     &synthesizer,
                     &sculpted,
                     &params,
-                    stems_dir,
+                    &target_stems_dir,
                     &stem_base,
                     bit_depth,
                     mask,
@@ -4966,6 +5267,8 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "-o",
         "--output",
         "--out-dir",
+        "-r",
+        "--recursive",
         "--prefix",
         "--suffix",
         "--continue-on-error",
@@ -5058,6 +5361,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     let mut positionals: Vec<String> = Vec::new();
     let mut output_target: Option<OutputTarget> = None;
     let mut out_dir: Option<PathBuf> = None;
+    let mut recursive = false;
     let mut prefix = String::new();
     let mut suffix = String::new();
     let mut continue_on_error = false;
@@ -5110,6 +5414,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                     let raw = next_value(args, &mut i, arg)?;
                     out_dir = Some(validate_output_path(&raw, arg)?);
                 }
+                "-r" | "--recursive" => recursive = true,
                 "--prefix" => {
                     let raw = next_value(args, &mut i, arg)?;
                     prefix = sanitize_affix(&raw, arg)?;
@@ -5211,14 +5516,22 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     }
 
     enum ChimeraMode<'a> {
-        ComposedIr { ir_path: &'a Path },
-        HostIrWithDonor { host_ir: &'a Path, donor: &'a str },
-        HostsWithDonor { hosts: Vec<String>, donor: &'a str },
+        ComposedIr {
+            ir_path: &'a Path,
+        },
+        HostIrWithDonor {
+            host_ir: &'a Path,
+            donor: &'a str,
+        },
+        HostsWithDonor {
+            hosts: Vec<BatchInputItem>,
+            donor: &'a str,
+        },
     }
 
-    let mode = if let Some(ref ir_path) = load_ir_path {
+    let (mode, batch_warnings) = if let Some(ref ir_path) = load_ir_path {
         match positionals.len() {
-            0 => ChimeraMode::ComposedIr { ir_path },
+            0 => (ChimeraMode::ComposedIr { ir_path }, Vec::new()),
             1 => {
                 let donor = positionals[0].as_str();
                 if is_directory_input(donor) {
@@ -5229,10 +5542,13 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                         Some("pass a single audio file or demo:corner* URI as the donor".to_string()),
                     ));
                 }
-                ChimeraMode::HostIrWithDonor {
-                    host_ir: ir_path,
-                    donor,
-                }
+                (
+                    ChimeraMode::HostIrWithDonor {
+                        host_ir: ir_path,
+                        donor,
+                    },
+                    Vec::new(),
+                )
             }
             _ => {
                 return Err(CliError::usage(
@@ -5281,7 +5597,8 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 }
             }
         }
-        let expanded_hosts = expand_batch_inputs(raw_hosts)?;
+        let batch = expand_batch_inputs(raw_hosts, recursive)?;
+        let expanded_hosts = batch.items;
         if expanded_hosts.len() > 1 && output_target.is_some() {
             return Err(CliError::usage(
                 "multiple host inputs require --out-dir <dir> instead of -o",
@@ -5306,10 +5623,13 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 ),
             ));
         }
-        ChimeraMode::HostsWithDonor {
-            hosts: expanded_hosts,
-            donor,
-        }
+        (
+            ChimeraMode::HostsWithDonor {
+                hosts: expanded_hosts,
+                donor,
+            },
+            batch.warnings,
+        )
     };
 
     let stdin_audio_count = positionals.iter().filter(|s| s.trim() == "-").count();
@@ -5375,6 +5695,13 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         }
         json_mask = merged.mask;
         patch_warnings = merged.warnings;
+        let mut check_params = params.clone();
+        check_params.extreme_physics |=
+            sculpt_ov.extreme || graft.extreme_physics || chimera_ov.extreme;
+        patch_warnings.extend(presets::collect_json_range_clamp_warnings(
+            &check_params,
+            Some(&graft),
+        ));
     }
 
     chimera_ov.apply_to(&mut graft);
@@ -5385,7 +5712,8 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         graft.extreme_physics = true;
     }
 
-    let mut warnings = patch_warnings;
+    let mut warnings = batch_warnings;
+    warnings.extend(patch_warnings);
     warnings.extend(sculpt_ov.collect_range_warnings(params.extreme_physics));
     warnings.extend(sculpt_ov.collect_bypass_conflict_warnings());
     for w in &warnings {
@@ -5434,6 +5762,8 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         &mut bit_depth,
         bit_depth_explicit,
         quiet,
+        json_output,
+        &mut warnings,
     );
 
     if let Some(ref patch_target) = write_patch_target_opt {
@@ -5476,6 +5806,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     let run_single_chimera = |host_label: String,
                               donor_label: String,
                               composed: SoundAnatomy,
+                              rel_dir: &Path,
                               out_name_stem: &str,
                               t0: Instant|
      -> Result<ChimeraJobResult, CliError> {
@@ -5502,7 +5833,12 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
             ot.clone()
         } else {
             let dir = out_dir.as_ref().expect("validated out_dir");
-            OutputTarget::File(dir.join(format!("{prefix}{out_name_stem}{suffix}.wav")))
+            let scoped_dir = if rel_dir.as_os_str().is_empty() {
+                dir.clone()
+            } else {
+                dir.join(rel_dir)
+            };
+            OutputTarget::File(scoped_dir.join(format!("{prefix}{out_name_stem}{suffix}.wav")))
         };
 
         let output_label = match &target {
@@ -5529,11 +5865,16 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
             let fallback = format!("{prefix}{out_name_stem}{suffix}");
             let s_prefix =
                 stem_prefix_from_output(stem_prefix.as_deref(), output_target.as_ref(), &fallback);
+            let target_stems_dir = if rel_dir.as_os_str().is_empty() {
+                stems_dir.clone()
+            } else {
+                stems_dir.join(rel_dir)
+            };
             Some(export_selected_stems(
                 &synthesizer,
                 &sculpted,
                 &params,
-                stems_dir,
+                &target_stems_dir,
                 &s_prefix,
                 bit_depth,
                 mask,
@@ -5573,6 +5914,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 label.clone(),
                 "(cached-ir)".to_string(),
                 composed,
+                Path::new(""),
                 &stem,
                 t0,
             )?;
@@ -5605,7 +5947,8 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 sanitize_filename_stem(&host_label),
                 sanitize_filename_stem(donor)
             );
-            let item = run_single_chimera(host_label, donor_label, composed, &stem, t0)?;
+            let item =
+                run_single_chimera(host_label, donor_label, composed, Path::new(""), &stem, t0)?;
             if let Some(clip_warn) =
                 check_clipping_warning(bit_depth, bit_depth_explicit, item.metrics.clipped_samples)
             {
@@ -5623,12 +5966,15 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 .decompose(&donor_audio)
                 .map_err(|e| CliError::runtime(format!("donor decomposition failed: {e}"), None))?;
 
-            let mut seen_stems: std::collections::HashMap<String, usize> =
+            let mut seen_stems: std::collections::HashMap<(PathBuf, String), usize> =
                 std::collections::HashMap::new();
-            for (idx, raw_host) in hosts.iter().enumerate() {
+            for (idx, host_item) in hosts.iter().enumerate() {
+                let raw_host = host_item.input.as_str();
                 let host_label = display_input_label(raw_host);
                 let base_host_stem = sanitize_filename_stem(raw_host);
-                let count = seen_stems.entry(base_host_stem.clone()).or_insert(0);
+                let count = seen_stems
+                    .entry((host_item.rel_dir.clone(), base_host_stem.clone()))
+                    .or_insert(0);
                 *count += 1;
                 let unique_host_stem = if *count == 1 {
                     base_host_stem
@@ -5663,6 +6009,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                         host_label.clone(),
                         donor_label.clone(),
                         composed,
+                        &host_item.rel_dir,
                         &out_stem,
                         t0,
                     )
@@ -6942,6 +7289,8 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "-h",
         "--help",
         "--out-dir",
+        "-r",
+        "--recursive",
         "--stem-prefix",
         "--prefix",
         "--suffix",
@@ -7025,6 +7374,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     ];
     let mut inputs: Vec<String> = Vec::new();
     let mut out_dir: Option<PathBuf> = None;
+    let mut recursive = false;
     let mut stem_prefix: Option<String> = None;
     let mut prefix = String::new();
     let mut suffix = String::new();
@@ -7066,6 +7416,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                     let raw = next_value(args, &mut i, arg)?;
                     out_dir = Some(validate_output_path(&raw, arg)?);
                 }
+                "-r" | "--recursive" => recursive = true,
                 "--stem-prefix" => stem_prefix = Some(next_value(args, &mut i, arg)?),
                 "--prefix" => {
                     let raw = next_value(args, &mut i, arg)?;
@@ -7139,7 +7490,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
             Some("example: sacredwaves stems demo:corner1 --out-dir exports/stems".to_string()),
         )
     })?;
-    let expanded_inputs = if let Some(ref ir) = load_ir_path {
+    let (expanded_inputs, batch_warnings) = if let Some(ref ir) = load_ir_path {
         if !inputs.is_empty() {
             return Err(CliError::usage(
                 format!(
@@ -7149,14 +7500,15 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 None,
             ));
         }
-        Vec::new()
+        (Vec::new(), Vec::new())
     } else if inputs.is_empty() {
         return Err(CliError::usage(
             "stems requires <input_path> (or --load-ir <file>)",
             Some("run 'sacredwaves stems --help' for usage".to_string()),
         ));
     } else {
-        expand_batch_inputs(&inputs)?
+        let batch = expand_batch_inputs(&inputs, recursive)?;
+        (batch.items, batch.warnings)
     };
     if expanded_inputs.len() > 1 && save_ir_path.is_some() {
         return Err(CliError::usage(
@@ -7170,7 +7522,10 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
             None,
         ));
     }
-    let stdin_audio_count = expanded_inputs.iter().filter(|s| s.trim() == "-").count();
+    let stdin_audio_count = expanded_inputs
+        .iter()
+        .filter(|item| item.input.trim() == "-")
+        .count();
     if stdin_audio_count > 1 {
         return Err(CliError::usage(
             "only one audio input can read from stdin ('-')",
@@ -7225,11 +7580,18 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         params = merged.params;
         json_mask = merged.mask;
         patch_warnings = merged.warnings;
+        let mut check_params = params.clone();
+        check_params.extreme_physics |= overrides.extreme;
+        patch_warnings.extend(presets::collect_json_range_clamp_warnings(
+            &check_params,
+            None,
+        ));
     }
     overrides.apply_to(&mut params);
     let selection = solo_mute.resolve(json_mask);
 
-    let mut warnings = patch_warnings;
+    let mut warnings = batch_warnings;
+    warnings.extend(patch_warnings);
     warnings.extend(overrides.collect_range_warnings(params.extreme_physics));
     warnings.extend(overrides.collect_bypass_conflict_warnings());
     if selection.tonal && params.macros.tonal_mix <= 1e-12 {
@@ -7287,6 +7649,8 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         &mut bit_depth,
         bit_depth_explicit,
         quiet,
+        json_output,
+        &mut warnings,
     );
 
     if let Some(ref patch_target) = write_patch_target_opt {
@@ -7304,29 +7668,32 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     let operator = UnifiedAnatomyOperator::new();
     let synthesizer = PhaseCoherentSynthesizer::new();
 
-    let job_sources: Vec<(String, Option<PathBuf>, String)> =
+    let job_sources: Vec<(String, Option<PathBuf>, PathBuf, String)> =
         if let Some(ref ir_path) = load_ir_path {
             let stem = sanitize_filename_stem(&ir_path.to_string_lossy());
             vec![(
                 ir_path.to_string_lossy().to_string(),
                 Some(ir_path.clone()),
+                PathBuf::new(),
                 stem,
             )]
         } else {
-            let mut seen_stems: std::collections::HashMap<String, usize> =
+            let mut seen_stems: std::collections::HashMap<(PathBuf, String), usize> =
                 std::collections::HashMap::new();
             expanded_inputs
                 .iter()
-                .map(|raw| {
-                    let base = sanitize_filename_stem(raw);
-                    let count = seen_stems.entry(base.clone()).or_insert(0);
+                .map(|item| {
+                    let base = sanitize_filename_stem(&item.input);
+                    let count = seen_stems
+                        .entry((item.rel_dir.clone(), base.clone()))
+                        .or_insert(0);
                     *count += 1;
                     let unique_stem = if *count == 1 {
                         base
                     } else {
                         format!("{base}_{}", *count)
                     };
-                    (raw.clone(), None, unique_stem)
+                    (item.input.clone(), None, item.rel_dir.clone(), unique_stem)
                 })
                 .collect()
         };
@@ -7339,7 +7706,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
 
     let mut all_jobs = Vec::with_capacity(job_sources.len());
     let mut batch_errors: Vec<(String, String)> = Vec::new();
-    for (raw_in, ir_opt, unique_stem) in &job_sources {
+    for (raw_in, ir_opt, rel_dir, unique_stem) in &job_sources {
         let in_label = if let Some(ir_path) = ir_opt {
             ir_path.to_string_lossy().to_string()
         } else {
@@ -7371,11 +7738,16 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
             } else {
                 format!("{prefix}{unique_stem}{suffix}")
             };
+            let target_out_dir = if rel_dir.as_os_str().is_empty() {
+                out_dir.clone()
+            } else {
+                out_dir.join(rel_dir)
+            };
             let stems = export_selected_stems(
                 &synthesizer,
                 &sculpted,
                 &params,
-                &out_dir,
+                &target_out_dir,
                 &stem_base,
                 bit_depth,
                 selection,
@@ -9371,13 +9743,32 @@ mod tests {
         assert!(check_clipping_warning(ExportBitDepth::Pcm16, false, 42).is_none());
         assert!(check_clipping_warning(ExportBitDepth::Float32, true, 42).is_none());
 
+        let mut auto_warnings = Vec::new();
         let mut auto_depth = ExportBitDepth::Pcm24;
-        maybe_auto_promote_float32(true, &mut auto_depth, false, true);
+        maybe_auto_promote_float32(
+            true,
+            &mut auto_depth,
+            false,
+            true,
+            false,
+            &mut auto_warnings,
+        );
         assert_eq!(auto_depth, ExportBitDepth::Float32);
+        assert_eq!(auto_warnings.len(), 1);
+        assert!(auto_warnings[0].contains("--bypass-ceiling enabled without --bit-depth"));
 
+        let mut explicit_warnings = Vec::new();
         let mut explicit_depth = ExportBitDepth::Pcm16;
-        maybe_auto_promote_float32(true, &mut explicit_depth, true, true);
+        maybe_auto_promote_float32(
+            true,
+            &mut explicit_depth,
+            true,
+            true,
+            false,
+            &mut explicit_warnings,
+        );
         assert_eq!(explicit_depth, ExportBitDepth::Pcm16);
+        assert!(explicit_warnings.is_empty());
 
         // Verify stems with isolation preset (05_body_only) runs cleanly and emits zeroed-stem warning without crashing
         let tmp = TempDirGuard::new("zero_stems");
@@ -9474,6 +9865,7 @@ mod tests {
             output_gain_db: Some(-3.0),
             bypass_ceiling: Some(true),
             extreme: true,
+            used_flags: std::collections::HashMap::new(),
         };
         let mut params = SculptParams::default();
         ov.apply_to(&mut params);
@@ -10598,5 +10990,95 @@ mod tests {
         assert!(with_preset.contains("\"preset\": \"07_psycho_dissonance_sublock\""));
         let without_preset = format_patch_json(&p, None, None, None, Some(LayerMask::default()));
         assert!(!without_preset.contains("\"preset\""));
+    }
+
+    #[test]
+    fn test_round29_cli_milestone_b_units() {
+        // 1. Item 2: format_presets_summary appends Body -> Hits -> Dust Isolation note without "LayerMask solo"
+        let summary = format_presets_summary();
+        assert!(summary.contains(
+            "Note (Body -> Hits -> Dust Isolation): 05_body_only, 06b_hits_only, and 06_dust_only"
+        ));
+        assert!(summary.contains("via LayerMask on top of any --preset"));
+        assert!(!summary.contains("LayerMask solo"));
+
+        // 2. Item 5: expand_batch_inputs recursive, multi-dir scoping, and skipped-subfolder warning
+        let tmp = TempDirGuard::new("r29_batch");
+        let pack = tmp.path.join("pack");
+        let kicks = pack.join("kicks");
+        let snares = pack.join("snares");
+        fs::create_dir_all(&kicks).unwrap();
+        fs::create_dir_all(&snares).unwrap();
+        fs::write(pack.join("top.wav"), b"stub").unwrap();
+        fs::write(kicks.join("01.wav"), b"stub").unwrap();
+        fs::write(snares.join("01.wav"), b"stub").unwrap();
+
+        let non_rec = expand_batch_inputs(&[pack.to_string_lossy().to_string()], false).unwrap();
+        assert_eq!(non_rec.items.len(), 1);
+        assert_eq!(non_rec.items[0].rel_dir, PathBuf::new());
+        assert_eq!(non_rec.warnings.len(), 1);
+        assert!(non_rec.warnings[0].contains("2 skipped subdirectories (kicks, snares)"));
+        assert!(non_rec.warnings[0].contains("-r / --recursive"));
+
+        let rec = expand_batch_inputs(&[pack.to_string_lossy().to_string()], true).unwrap();
+        assert_eq!(rec.items.len(), 3);
+        assert!(rec.warnings.is_empty());
+        assert_eq!(rec.items[0].rel_dir, PathBuf::new());
+        assert_eq!(rec.items[1].rel_dir, PathBuf::from("kicks"));
+        assert_eq!(rec.items[2].rel_dir, PathBuf::from("snares"));
+
+        // Multi-dir with duplicate directory basename disambiguation
+        let a_kicks = tmp.path.join("a").join("kicks");
+        let b_kicks = tmp.path.join("b").join("kicks");
+        fs::create_dir_all(&a_kicks).unwrap();
+        fs::create_dir_all(&b_kicks).unwrap();
+        fs::write(a_kicks.join("01.wav"), b"stub").unwrap();
+        fs::write(b_kicks.join("01.wav"), b"stub").unwrap();
+        let multi = expand_batch_inputs(
+            &[
+                a_kicks.to_string_lossy().to_string(),
+                b_kicks.to_string_lossy().to_string(),
+            ],
+            false,
+        )
+        .unwrap();
+        assert_eq!(multi.items.len(), 2);
+        assert_eq!(multi.items[0].rel_dir, PathBuf::from("kicks"));
+        assert_eq!(multi.items[1].rel_dir, PathBuf::from("kicks_2"));
+
+        // 3. Item 7: maybe_auto_promote_float32 routes into warnings under json_output
+        let mut json_warns = Vec::new();
+        let mut bd = ExportBitDepth::Pcm24;
+        maybe_auto_promote_float32(true, &mut bd, false, true, true, &mut json_warns);
+        assert_eq!(bd, ExportBitDepth::Float32);
+        assert_eq!(json_warns.len(), 1);
+        assert!(json_warns[0].contains("auto-promoting WAV export to 32-bit Float"));
+
+        // 4. Item 11: SculptOverrides echoes exact flag alias passed
+        for (flag, expected) in [
+            ("--sub-lock", "--sub-lock value 2"),
+            ("--sub-clean", "--sub-clean value 2"),
+            ("--dissonance", "--dissonance value 2"),
+            ("--blend-clash", "--blend-clash value 2"),
+            ("--grit", "--grit value 9"),
+            ("--roughness", "--roughness value 9"),
+        ] {
+            let mut ov = SculptOverrides::default();
+            let val = if flag == "--grit" || flag == "--roughness" {
+                "9"
+            } else {
+                "2"
+            };
+            let args = s_vec(&[flag, val]);
+            let mut i = 0;
+            assert!(ov.try_parse_flag(&args[0], &args, &mut i, true).unwrap());
+            let warns = ov.collect_range_warnings(false);
+            assert_eq!(warns.len(), 1);
+            assert!(
+                warns[0].contains(expected),
+                "expected '{expected}' in '{}'",
+                warns[0]
+            );
+        }
     }
 }

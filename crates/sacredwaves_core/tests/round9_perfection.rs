@@ -517,8 +517,8 @@ fn web_ui_and_core_round10_contracts() {
     // 4. style.css Round 10 contracts (P07, P27, P30)
     for needle in [
         "--muted-dim: #92a5c2;",
-        ".slider-row.is-modified input[type=\"range\"]:disabled::-webkit-slider-thumb {\n  background: #64748b;",
-        ".slider-row.is-modified input[type=\"range\"]:disabled::-moz-range-thumb {\n  background: #64748b;",
+        ".slider-row.is-modified input[type=\"range\"]:disabled::-webkit-slider-thumb {\n  background: #b8c7dc;",
+        ".slider-row.is-modified input[type=\"range\"]:disabled::-moz-range-thumb {\n  background: #b8c7dc;",
         ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) .s-val {\n  color: var(--muted-dim);\n}",
         ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-head label {\n  color: var(--muted-dim);\n}",
         ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-val {\n  color: #e5c77b;\n  border-color: rgba(245, 158, 11, 0.38);\n}",
@@ -661,7 +661,7 @@ fn web_ui_and_core_round10_contracts() {
         "function updateLegendVisibility()",
         r#"els.legendDonor.hidden = isLayers || isDelta || state.mode !== "chimera";"#,
         r#"els.scalePeakBtn.textContent = isWave ? "Compare Envelope Shape" : "Compare Tone Shape";"#,
-        "if (wasSoloPreset || zeroMixRows.length >= 2)",
+        "if (wasSoloPreset)",
     ] {
         assert!(
             app_js.contains(needle),

@@ -730,14 +730,20 @@ fn cli_round13_json_stderr_purity_on_error_and_warnings_on_success() {
         .unwrap();
     assert!(ok_out.status.success());
     let ok_stdout_json = MiniJson::parse(String::from_utf8_lossy(&ok_out.stdout).trim()).unwrap();
-    assert!(ok_stdout_json
+    let ok_warns = ok_stdout_json
         .get("warnings")
         .and_then(JsonVal::as_arr)
-        .is_some_and(|w| !w.is_empty()));
+        .expect("warnings array in ok_stdout_json");
+    assert!(
+        ok_warns.iter().any(|w| w
+            .as_str()
+            .is_some_and(|s| s.contains("--bypass-ceiling enabled without --bit-depth"))),
+        "expected --bypass-ceiling auto-32f warning in ok_stdout_json[\"warnings\"]: {ok_warns:?}"
+    );
     let ok_stderr = String::from_utf8_lossy(&ok_out.stderr);
     assert!(
-        ok_stderr.contains("warning: ") && ok_stderr.contains("note: --bypass-ceiling"),
-        "succeeding --json without -q must preserve stderr warnings/notes:\n{ok_stderr}"
+        ok_stderr.contains("warning: ") && !ok_stderr.contains("note: --bypass-ceiling"),
+        "succeeding --json without -q must emit warning: on stderr without note: --bypass-ceiling:\n{ok_stderr}"
     );
 }
 

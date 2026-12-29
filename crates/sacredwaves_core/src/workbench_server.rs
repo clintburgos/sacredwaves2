@@ -20,12 +20,13 @@ use crate::macro_lenses::{
 };
 use crate::nonlinear_chamber::collect_sculpt_warnings;
 use crate::presets::{
-    builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, find_chimera_recipe,
-    find_param_range, find_preset, format_canonical_sculpt_params_json, format_chimera_params_json,
-    json_escape, json_unescape, merge_sculpt_patch_json_with_warnings, parameter_ranges,
-    parse_chimera_params_json, parse_patch_layer_mask, parse_sculpt_patch_json,
-    validate_and_merge_chimera_json, validate_and_merge_sculpt_params_json_with_warnings,
-    validate_http_patch_root_keys, UnifiedAnatomyOperator, SCULPT_TOP_KEYS,
+    builtin_chimera_recipes, builtin_presets, clamp_sculpt_params,
+    collect_json_range_clamp_warnings, find_chimera_recipe, find_param_range, find_preset,
+    format_canonical_sculpt_params_json, format_chimera_params_json, json_escape, json_unescape,
+    merge_sculpt_patch_json_with_warnings, parameter_ranges, parse_chimera_params_json,
+    parse_patch_layer_mask, parse_sculpt_patch_json, validate_and_merge_chimera_json,
+    validate_and_merge_sculpt_params_json_with_warnings, validate_http_patch_root_keys,
+    UnifiedAnatomyOperator, SCULPT_TOP_KEYS,
 };
 use crate::resynth::{PhaseCoherentSynthesizer, SubCleanLock, SynthesisOptions};
 use crate::types::{
@@ -1128,7 +1129,7 @@ fn handle_post_patch(
         base_chimera = None;
     }
 
-    let (mut next_params, mut next_chimera, patch_warnings) =
+    let (mut next_params, mut next_chimera, mut patch_warnings) =
         match merge_sculpt_patch_json_with_warnings(
             &base_params,
             base_chimera.as_ref(),
@@ -1151,7 +1152,25 @@ fn handle_post_patch(
     if explicit_single {
         next_chimera = None;
     }
+    patch_warnings.extend(collect_json_range_clamp_warnings(
+        &next_params,
+        next_chimera.as_ref(),
+    ));
     clamp_sculpt_params(&mut next_params);
+    if let Some(cp) = &mut next_chimera {
+        for f in [
+            &mut cp.body_from_donor,
+            &mut cp.drift_from_donor,
+            &mut cp.transients_from_donor,
+            &mut cp.dust_from_donor,
+        ] {
+            *f = if f.is_finite() {
+                f.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        }
+    }
 
     let next_mask = if let Some(m) = explicit_layer_mask {
         m
@@ -7887,5 +7906,78 @@ mod tests {
         }
         assert_eq!(abbreviate_branch_tail(branch, 10), "…LoFi Bod…");
         assert_eq!(abbreviate_branch_tail(branch, 13), "…LoFi Body…");
+    }
+
+    #[test]
+    fn round29_post_patch_emits_range_clamp_warnings_and_clamps_chimera() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sacredwaves_wb_r29_patch_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let (addr, _state) = start_test_server(&tmp_dir);
+
+        let (h_p1, b_p1) = post_json(
+            addr,
+            "/api/patch",
+            br#"{"params":{"macros":{"sub_lock":2.5},"nonlinear":{"warmth_drive":8.5},"psycho":{"sub_clean_strength":2.5}},"chimera":{"body_from_donor":1.75,"dust_from_donor":-0.25}}"#,
+        );
+        assert!(h_p1.starts_with("HTTP/1.1 200 OK"), "got: {h_p1}");
+        let hdr_warn = header_value(&h_p1, "X-Sculpt-Warnings").unwrap();
+        assert!(hdr_warn.contains("JSON parameter 'nonlinear.warmth_drive' value 8.5 exceeds nominal bounds without extreme_physics [0 .. 4]; clamping to 4 (set \"extreme_physics\": true or pass --extreme for [0 .. 12])"));
+        assert!(hdr_warn.contains("JSON parameter 'chimera.body_from_donor' value 1.75 exceeds fixed bounds [0 .. 1]; clamping to 1"));
+        assert!(hdr_warn.contains("JSON parameter 'chimera.dust_from_donor' value -0.25 exceeds fixed bounds [0 .. 1]; clamping to 0"));
+        assert!(!hdr_warn.contains("macros.sub_lock"));
+
+        let j_p1 = parse_json(std::str::from_utf8(&b_p1).unwrap()).unwrap();
+        let warnings = j_p1.get("warnings").and_then(JsonValue::as_array).unwrap();
+        assert_eq!(warnings.len(), 4, "warnings: {warnings:?}");
+        assert_eq!(
+            j_p1.get("nonlinear")
+                .and_then(|n| n.get("warmth_drive"))
+                .and_then(JsonValue::as_f64),
+            Some(4.0)
+        );
+        assert_eq!(
+            j_p1.get("psycho")
+                .and_then(|p| p.get("sub_clean_strength"))
+                .and_then(JsonValue::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            j_p1.get("chimera")
+                .and_then(|c| c.get("body_from_donor"))
+                .and_then(JsonValue::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            j_p1.get("chimera")
+                .and_then(|c| c.get("dust_from_donor"))
+                .and_then(JsonValue::as_f64),
+            Some(0.0)
+        );
+
+        // Bare Chimera fallback also emits range clamp warnings and stores clamped values.
+        let (h_p2, b_p2) = post_json(addr, "/api/patch", br#"{"drift_from_donor":2.5}"#);
+        assert!(h_p2.starts_with("HTTP/1.1 200 OK"), "got: {h_p2}");
+        let j_p2 = parse_json(std::str::from_utf8(&b_p2).unwrap()).unwrap();
+        let w2 = j_p2.get("warnings").and_then(JsonValue::as_array).unwrap();
+        assert_eq!(w2.len(), 1, "warnings: {w2:?}");
+        assert_eq!(
+            w2[0].as_str().unwrap(),
+            "JSON parameter 'chimera.drift_from_donor' value 2.5 exceeds fixed bounds [0 .. 1]; clamping to 1"
+        );
+        assert_eq!(
+            j_p2.get("chimera")
+                .and_then(|c| c.get("drift_from_donor"))
+                .and_then(JsonValue::as_f64),
+            Some(1.0)
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

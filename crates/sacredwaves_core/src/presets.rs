@@ -649,6 +649,250 @@ pub fn clamp_sculpt_params(params: &mut SculptParams) {
     );
 }
 
+#[inline]
+fn lookup_range<'a>(ranges: &'a [ParamRange], name: &str) -> Option<&'a ParamRange> {
+    ranges.iter().find(|r| r.name == name)
+}
+
+fn push_json_range_warning(
+    json_path: &str,
+    range_name: &str,
+    val: f64,
+    extreme: bool,
+    ranges: &[ParamRange],
+    ext_ranges: &[ParamRange],
+    warnings: &mut Vec<String>,
+) {
+    let Some(r) = lookup_range(ranges, range_name) else {
+        return;
+    };
+    if !val.is_finite() || val < r.min || val > r.max {
+        let clamped = if val.is_finite() {
+            val.clamp(r.min, r.max)
+        } else {
+            r.min
+        };
+        if extreme {
+            warnings.push(format!(
+                "JSON parameter '{json_path}' value {val} exceeds extreme bounds [{} .. {}]; clamping to {clamped}",
+                r.min, r.max
+            ));
+        } else if let Some(r_ext) = lookup_range(ext_ranges, range_name) {
+            if r_ext.min == r.min && r_ext.max == r.max {
+                warnings.push(format!(
+                    "JSON parameter '{json_path}' value {val} exceeds fixed bounds [{} .. {}]; clamping to {clamped}",
+                    r.min, r.max
+                ));
+            } else {
+                warnings.push(format!(
+                    "JSON parameter '{json_path}' value {val} exceeds nominal bounds without extreme_physics [{} .. {}]; clamping to {clamped} (set \"extreme_physics\": true or pass --extreme for [{} .. {}])",
+                    r.min, r.max, r_ext.min, r_ext.max
+                ));
+            }
+        }
+    }
+}
+
+fn push_json_opt_range_warning(
+    json_path: &str,
+    range_name: &str,
+    maybe_val: Option<f64>,
+    extreme: bool,
+    ranges: &[ParamRange],
+    ext_ranges: &[ParamRange],
+    warnings: &mut Vec<String>,
+) {
+    let Some(val) = maybe_val else {
+        return;
+    };
+    if !val.is_finite() {
+        warnings.push(format!(
+            "JSON parameter '{json_path}' value {val} is non-finite; clearing to null"
+        ));
+    } else {
+        push_json_range_warning(
+            json_path, range_name, val, extreme, ranges, ext_ranges, warnings,
+        );
+    }
+}
+
+/// Checks all numeric fields of `params` (and optional `chimera`) against canonical parameter
+/// bounds prior to clamping and returns human-readable JSON clamping warnings.
+pub fn collect_json_range_clamp_warnings(
+    params: &SculptParams,
+    chimera: Option<&ChimeraParams>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let ext = params.extreme_physics;
+    let ranges = parameter_ranges(ext);
+    let ext_ranges = if ext {
+        Vec::new()
+    } else {
+        parameter_ranges(true)
+    };
+    let m = &params.macros;
+    let n = &params.nonlinear;
+    let y = &params.psycho;
+
+    // Skip deprecated mirrors `macros.sub_lock` and `macros.blend_clash` because merge helpers
+    // synchronize them into canonical `psycho.sub_clean_strength` and `psycho.dissonance_gravity`.
+    let scalar_checks: [(&str, &str, f64); 27] = [
+        ("output_gain_db", "output_gain_db", params.output_gain_db),
+        (
+            "macros.pitch_shift_erb",
+            "pitch_shift_erb",
+            m.pitch_shift_erb,
+        ),
+        (
+            "macros.pitch_shift_semitones",
+            "pitch_shift_semitones",
+            m.pitch_shift_semitones,
+        ),
+        (
+            "macros.dispersion_stretch",
+            "dispersion_stretch",
+            m.dispersion_stretch,
+        ),
+        ("macros.time_stretch", "time_stretch", m.time_stretch),
+        ("macros.tone_body_tilt", "tone_body_tilt", m.tone_body_tilt),
+        (
+            "macros.micro_drift_scale",
+            "micro_drift_scale",
+            m.micro_drift_scale,
+        ),
+        ("macros.hit_punch", "hit_punch", m.hit_punch),
+        ("macros.tonal_mix", "tonal_mix", m.tonal_mix),
+        ("macros.dust_mix", "dust_mix", m.dust_mix),
+        (
+            "nonlinear.squeeze_amount",
+            "squeeze_amount",
+            n.squeeze_amount,
+        ),
+        ("nonlinear.squeeze_ratio", "squeeze_ratio", n.squeeze_ratio),
+        ("nonlinear.warmth_drive", "warmth_drive", n.warmth_drive),
+        (
+            "nonlinear.warmth_asymmetry",
+            "warmth_asymmetry",
+            n.warmth_asymmetry,
+        ),
+        (
+            "nonlinear.fracture_steps",
+            "fracture_steps",
+            n.fracture_steps,
+        ),
+        (
+            "nonlinear.transient_duck_tonal",
+            "transient_duck_tonal",
+            n.transient_duck_tonal,
+        ),
+        (
+            "nonlinear.tonal_excite_dust",
+            "tonal_excite_dust",
+            n.tonal_excite_dust,
+        ),
+        (
+            "nonlinear.tonal_nonlinear",
+            "tonal_nonlinear",
+            n.tonal_nonlinear,
+        ),
+        (
+            "nonlinear.transient_nonlinear",
+            "transient_nonlinear",
+            n.transient_nonlinear,
+        ),
+        (
+            "nonlinear.dust_nonlinear",
+            "dust_nonlinear",
+            n.dust_nonlinear,
+        ),
+        ("nonlinear.duck_dust", "duck_dust", n.duck_dust),
+        (
+            "nonlinear.duck_release_ms",
+            "duck_release_ms",
+            n.duck_release_ms,
+        ),
+        (
+            "psycho.dissonance_gravity",
+            "dissonance_gravity",
+            y.dissonance_gravity,
+        ),
+        (
+            "psycho.roughness_boost",
+            "roughness_boost",
+            y.roughness_boost,
+        ),
+        (
+            "psycho.sub_clean_cutoff_hz",
+            "sub_clean_cutoff_hz",
+            y.sub_clean_cutoff_hz,
+        ),
+        (
+            "psycho.sub_clean_strength",
+            "sub_clean_strength",
+            y.sub_clean_strength,
+        ),
+        (
+            "psycho.missing_fundamental",
+            "missing_fundamental",
+            y.missing_fundamental,
+        ),
+    ];
+    for (json_path, range_name, val) in scalar_checks {
+        push_json_range_warning(
+            json_path,
+            range_name,
+            val,
+            ext,
+            &ranges,
+            &ext_ranges,
+            &mut warnings,
+        );
+    }
+
+    let opt_checks: [(&str, &str, Option<f64>); 6] = [
+        ("nonlinear.body_squeeze", "body_squeeze", n.body_squeeze),
+        ("nonlinear.hits_squeeze", "hits_squeeze", n.hits_squeeze),
+        ("nonlinear.dust_squeeze", "dust_squeeze", n.dust_squeeze),
+        ("nonlinear.body_warmth", "body_warmth", n.body_warmth),
+        ("nonlinear.hits_warmth", "hits_warmth", n.hits_warmth),
+        ("nonlinear.dust_warmth", "dust_warmth", n.dust_warmth),
+    ];
+    for (json_path, range_name, maybe_val) in opt_checks {
+        push_json_opt_range_warning(
+            json_path,
+            range_name,
+            maybe_val,
+            ext,
+            &ranges,
+            &ext_ranges,
+            &mut warnings,
+        );
+    }
+
+    if let Some(c) = chimera {
+        for (json_path, val) in [
+            ("chimera.body_from_donor", c.body_from_donor),
+            ("chimera.drift_from_donor", c.drift_from_donor),
+            ("chimera.transients_from_donor", c.transients_from_donor),
+            ("chimera.dust_from_donor", c.dust_from_donor),
+        ] {
+            if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+                let clamped = if val.is_finite() {
+                    val.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                warnings.push(format!(
+                    "JSON parameter '{json_path}' value {val} exceeds fixed bounds [{} .. {}]; clamping to {clamped}",
+                    0.0, 1.0
+                ));
+            }
+        }
+    }
+
+    warnings
+}
+
 /// Built-in sculpting preset definition.
 #[derive(Clone, Debug)]
 pub struct PresetSpec {
@@ -3297,5 +3541,94 @@ mod tests {
         assert!(json_unescape("bad\\").is_err());
         assert!(json_unescape("\\u12").is_err());
         assert!(json_unescape("raw\nnewline").is_err());
+    }
+
+    #[test]
+    fn json_range_clamp_warnings_cover_nominal_extreme_fixed_mirrors_nonfinite_and_chimera() {
+        // Default params + None chimera produce zero warnings.
+        assert!(collect_json_range_clamp_warnings(&SculptParams::default(), None).is_empty());
+
+        // Nominal mode: expandable field, fixed field, optional field, and mirror deduplication.
+        let (merged_nom, _, _) = merge_sculpt_patch_json_with_warnings(
+            &SculptParams::default(),
+            None,
+            r#"{
+                "macros": { "sub_lock": 2.0, "blend_clash": 5.0 },
+                "nonlinear": {
+                    "warmth_drive": 8.5,
+                    "squeeze_amount": 1.5,
+                    "body_warmth": 8.0,
+                    "hits_squeeze": -0.25
+                }
+            }"#,
+        )
+        .unwrap();
+        let w_nom = collect_json_range_clamp_warnings(&merged_nom, None);
+        assert_eq!(w_nom.len(), 6, "got warnings: {w_nom:?}");
+        assert!(w_nom.iter().any(|w| {
+            w == "JSON parameter 'nonlinear.warmth_drive' value 8.5 exceeds nominal bounds without extreme_physics [0 .. 4]; clamping to 4 (set \"extreme_physics\": true or pass --extreme for [0 .. 12])"
+        }));
+        assert!(w_nom.iter().any(|w| {
+            w == "JSON parameter 'nonlinear.squeeze_amount' value 1.5 exceeds fixed bounds [0 .. 1]; clamping to 1"
+        }));
+        assert!(w_nom.iter().any(|w| {
+            w == "JSON parameter 'nonlinear.body_warmth' value 8 exceeds nominal bounds without extreme_physics [0 .. 4]; clamping to 4 (set \"extreme_physics\": true or pass --extreme for [0 .. 12])"
+        }));
+        assert!(w_nom.iter().any(|w| {
+            w == "JSON parameter 'nonlinear.hits_squeeze' value -0.25 exceeds fixed bounds [0 .. 1]; clamping to 0"
+        }));
+        // Mirror deduplication: only canonical psycho.* fields emit warnings, never macros.sub_lock / macros.blend_clash.
+        assert!(!w_nom.iter().any(|w| w.contains("macros.sub_lock")));
+        assert!(!w_nom.iter().any(|w| w.contains("macros.blend_clash")));
+        assert_eq!(
+            w_nom
+                .iter()
+                .filter(|w| w.contains("psycho.sub_clean_strength"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            w_nom
+                .iter()
+                .filter(|w| w.contains("psycho.dissonance_gravity"))
+                .count(),
+            1
+        );
+
+        // Extreme mode + Chimera bounds + non-finite Option<f64> clearing.
+        let mut p_ext = SculptParams {
+            extreme_physics: true,
+            ..SculptParams::default()
+        };
+        p_ext.nonlinear.warmth_drive = 15.0;
+        p_ext.nonlinear.body_squeeze = Some(f64::NAN);
+        p_ext.nonlinear.dust_warmth = Some(f64::INFINITY);
+        let c_bad = ChimeraParams {
+            body_from_donor: 1.5,
+            drift_from_donor: -0.2,
+            transients_from_donor: f64::NAN,
+            dust_from_donor: 0.5,
+            ..ChimeraParams::default()
+        };
+        let w_ext = collect_json_range_clamp_warnings(&p_ext, Some(&c_bad));
+        assert_eq!(w_ext.len(), 6, "got ext warnings: {w_ext:?}");
+        assert!(w_ext.iter().any(|w| {
+            w == "JSON parameter 'nonlinear.warmth_drive' value 15 exceeds extreme bounds [0 .. 12]; clamping to 12"
+        }));
+        assert!(w_ext.iter().any(|w| {
+            w == "JSON parameter 'nonlinear.body_squeeze' value NaN is non-finite; clearing to null"
+        }));
+        assert!(w_ext.iter().any(|w| {
+            w == "JSON parameter 'nonlinear.dust_warmth' value inf is non-finite; clearing to null"
+        }));
+        assert!(w_ext.iter().any(|w| {
+            w == "JSON parameter 'chimera.body_from_donor' value 1.5 exceeds fixed bounds [0 .. 1]; clamping to 1"
+        }));
+        assert!(w_ext.iter().any(|w| {
+            w == "JSON parameter 'chimera.drift_from_donor' value -0.2 exceeds fixed bounds [0 .. 1]; clamping to 0"
+        }));
+        assert!(w_ext.iter().any(|w| {
+            w == "JSON parameter 'chimera.transients_from_donor' value NaN exceeds fixed bounds [0 .. 1]; clamping to 0"
+        }));
     }
 }
