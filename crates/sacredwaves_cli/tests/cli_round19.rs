@@ -277,14 +277,43 @@ fn cli_round19_stage3_primary_flags_in_ranges_and_presets() {
     for sub in ["sculpt", "presets"] {
         let (code, stdout, stderr) = run_cli(&[sub, "--help"]);
         assert_eq!(code, 0, "{sub} --help stderr: {stderr}");
-        for needle in [
-            "--blend-clash, --dissonance  (JSON: psycho.dissonance_gravity ↔ macros.blend_clash)",
-            "--grit, --roughness          (JSON: psycho.roughness_boost)",
-            "--sub-lock, --sub-clean      (JSON: psycho.sub_clean_strength ↔ macros.sub_lock)",
+        let ranges = stdout
+            .split("PARAMETER RANGES")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{sub} --help missing PARAMETER RANGES:\n{stdout}"));
+        for (flag, plain_label, json_tag) in [
+            (
+                "--blend-clash, --dissonance",
+                "Chord smooth <-> clash",
+                "(JSON: psycho.dissonance_gravity ↔ macros.blend_clash)",
+            ),
+            (
+                "--grit, --roughness",
+                "Harmonic buzz & growl",
+                "(JSON: psycho.roughness_boost)",
+            ),
+            (
+                "--sub-lock, --sub-clean",
+                "Sub-bass lock shield",
+                "(JSON: psycho.sub_clean_strength ↔ macros.sub_lock)",
+            ),
         ] {
+            let line = ranges
+                .lines()
+                .map(str::trim_start)
+                .find(|l| l.starts_with(flag))
+                .unwrap_or_else(|| {
+                    panic!("{sub} --help PARAMETER RANGES missing '{flag}':\n{ranges}")
+                });
+            let label_pos = line.find(plain_label).unwrap_or_else(|| {
+                panic!("{sub} --help PARAMETER RANGES missing '{plain_label}' on line:\n{line}")
+            });
+            let json_pos = line.find(json_tag).unwrap_or_else(|| {
+                panic!("{sub} --help PARAMETER RANGES missing '{json_tag}' on line:\n{line}")
+            });
             assert!(
-                stdout.contains(needle),
-                "{sub} --help PARAMETER RANGES missing '{needle}':\n{stdout}"
+                label_pos < json_pos,
+                "{sub} --help plain-English label '{plain_label}' must appear before '{json_tag}' on line:\n{line}"
             );
         }
     }

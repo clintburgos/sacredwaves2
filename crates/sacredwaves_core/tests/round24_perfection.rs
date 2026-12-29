@@ -14,12 +14,12 @@ fn round24_static_ui_and_readme_contracts() {
     let app_js = include_str!("../web/app.js");
     let readme = include_str!("../../../README.md");
 
-    // Item 1: #help-clash_unified explains (~X.XX ERB) while preserving prior regression phrases.
+    // Item 1: #help-clash_unified explains (~¢) while preserving prior regression phrases.
     assert!(
         index_html.contains(
-            r#"<p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~ERB readout shows how far chord tones can nudge across ear-spaced pitch bands). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>"#
+            r#"<p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>"#
         ),
-        "#help-clash_unified must match Round 24 exact copy"
+        "#help-clash_unified must match Round 28 exact copy"
     );
 
     // Item 2: Zero case-insensitive occurrences of "Layer Blend" in web/index.html and web/app.js,

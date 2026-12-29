@@ -596,7 +596,7 @@
                   <button type="button" id="pitch-unit-toggle" class="unit-toggle-btn" aria-pressed="true" aria-label="Pitch Mode: Semitones (activate to switch to ERB Warp)" title="In-Tune Musical Pitch Mode — keeps chords &amp; intervals harmonic (--pitch-semitones)">Semitones</button>
                   <button type="button" class="lock-pin" data-lock-param="pitch_shift_erb" aria-pressed="true" aria-label="Lock Pitch Shift during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
                 </div>
-                <button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st (~0.00 ERB)</span></button>
+                <button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st</span></button>
               </div>
               <input type="range" id="s-pitch_shift_erb" min="-24" max="24" step="0.1" value="0" aria-describedby="help-pitch_shift_erb">
               <p class="s-help" id="help-pitch_shift_erb">Semitones keeps chords and melodies in tune; ERB Warp shifts along ear-spaced pitch bands, bending overtones into metallic bell or glass timbres (CLI: --pitch-semitones / --pitch-erb).</p>
@@ -735,10 +735,10 @@
                   <label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>
                   <button type="button" class="lock-pin" data-lock-param="clash_unified" aria-pressed="false" aria-label="Lock Chord Smooth to Clash during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral (0.00 ERB)</span></button>
+                <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~ERB readout shows how far chord tones can nudge across ear-spaced pitch bands). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">

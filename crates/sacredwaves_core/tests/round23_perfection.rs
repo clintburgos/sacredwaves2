@@ -65,9 +65,9 @@ fn round23_static_ui_and_demo_fixture_contracts() {
     // Item 4: Initial symmetric physical-unit readouts & help copy in web/index.html.
     assert!(
         index_html.contains(
-            r#"id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st (~0.00 ERB)</span>"#
+            r#"id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st</span>"#
         ),
-        "initial pitch_shift_erb readout must show 0.0 st (~0.00 ERB)"
+        "initial pitch_shift_erb readout must show 0.0 st"
     );
     assert!(
         index_html.contains(
@@ -83,9 +83,9 @@ fn round23_static_ui_and_demo_fixture_contracts() {
     );
     assert!(
         index_html.contains(
-            r#"id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral (0.00 ERB)</span>"#
+            r#"id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral</span>"#
         ),
-        "initial clash_unified readout must show 0.00 Neutral (0.00 ERB)"
+        "initial clash_unified readout must show 0.00 Neutral"
     );
 }
 
@@ -682,15 +682,15 @@ async function bootFreshApp({ customFetch = null, customDecode = null } = {}) {
   // === Item 4: Symmetric physical units in visible readouts + concise bounce badges ===
   // 4A. pitch_shift_erb in Semitones mode
   assert.strictEqual(sw.state.pitchUnit, 'st');
-  assert.strictEqual(sw.formatValue('pitch_shift_erb', 0), '0.0 st (~0.00 ERB)');
-  assert.strictEqual(sw.formatValue('pitch_shift_erb', -0.002), '0.0 st (~0.00 ERB)');
-  assert.strictEqual(sw.formatValue('pitch_shift_erb', 12), '+12.0 st (~+5.53 ERB)');
-  assert.strictEqual(sw.formatValue('pitch_shift_erb', -2), '-2.0 st (~-0.86 ERB)');
+  assert.strictEqual(sw.formatValue('pitch_shift_erb', 0), '0.0 st');
+  assert.strictEqual(sw.formatValue('pitch_shift_erb', -0.002), '0.0 st');
+  assert.strictEqual(sw.formatValue('pitch_shift_erb', 12), '+12.0 st (~+5.53 ear-bands)');
+  assert.strictEqual(sw.formatValue('pitch_shift_erb', -2), '-2.0 st (~-0.86 ear-bands)');
 
   sw.setSliderModelValue(pitchRow, 12, false);
   sw.updateSliderDisplay(pitchRow);
   const pitchBtn = pitchRow.querySelector('.s-val');
-  assert.strictEqual(pitchBtn.querySelector('.s-val-text').textContent, '+12.0 st (~+5.53 ERB)');
+  assert.strictEqual(pitchBtn.querySelector('.s-val-text').textContent, '+12.0 st (~+5.53 ear-bands)');
   assert(
     pitchBtn.title.includes('ERB ear-band shift'),
     `expected readout.title to preserve 'ERB ear-band shift', got: ${pitchBtn.title}`
@@ -709,12 +709,12 @@ async function bootFreshApp({ customFetch = null, customDecode = null } = {}) {
 
   // 4C. clash_unified + extremePhysics cap + INLINE_UNITS preservation
   sw.setExtremePhysics(false, { notifyClamp: false });
-  assert.strictEqual(sw.formatValue('clash_unified', 0), '0.00 Neutral (0.00 ERB)');
-  assert.strictEqual(sw.formatValue('clash_unified', 0.45), '+0.45 Clash (~0.14 ERB)');
-  assert.strictEqual(sw.formatValue('clash_unified', -0.45), '-0.45 Smooth (~0.14 ERB)');
-  assert.strictEqual(sw.formatValue('clash_unified', 6), '+6.00 Clash (~1.50 ERB)');
+  assert.strictEqual(sw.formatValue('clash_unified', 0), '0.00 Neutral');
+  assert.strictEqual(sw.formatValue('clash_unified', 0.45), '+0.45 Clash (~31¢)');
+  assert.strictEqual(sw.formatValue('clash_unified', -0.45), '-0.45 Smooth (~31¢)');
+  assert.strictEqual(sw.formatValue('clash_unified', 6), '+6.00 Clash (~337¢)');
   sw.setExtremePhysics(true, { notifyClamp: false });
-  assert.strictEqual(sw.formatValue('clash_unified', 20), '+20.00 Clash (~4.00 ERB)');
+  assert.strictEqual(sw.formatValue('clash_unified', 20), '+20.00 Clash (~878¢)');
   sw.setExtremePhysics(false, { notifyClamp: false });
   assert.strictEqual(sw.INLINE_UNITS.clash_unified(0), 'Smooth/Clash');
   assert.strictEqual(sw.INLINE_UNITS.clash_unified(0.45), 'Clash');

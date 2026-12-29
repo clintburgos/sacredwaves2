@@ -135,7 +135,7 @@ fn web_ui_round15_contracts_and_behavioral_harness() {
         r#"<label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>"#
     ));
     assert!(index_html.contains(
-        "Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~ERB readout shows how far chord tones can nudge across ear-spaced pitch bands). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity)."
+        "Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity)."
     ));
     assert!(index_html.contains(
         "via Chord Smooth ↔ Clash (CLI: <code>--dissonance</code> / <code>--blend-clash</code>)"
@@ -643,8 +643,8 @@ const instrumented = rawAppJs.replace(
   await sw.__initPromise;
 
   // Item 4: clash_unified formatted labels use Smooth / Clash
-  assert.strictEqual(sw.formatValue('clash_unified', 0.45), '+0.45 Clash (~0.14 ERB)');
-  assert.strictEqual(sw.formatValue('clash_unified', -0.45), '-0.45 Smooth (~0.14 ERB)');
+  assert.strictEqual(sw.formatValue('clash_unified', 0.45), '+0.45 Clash (~31¢)');
+  assert.strictEqual(sw.formatValue('clash_unified', -0.45), '-0.45 Smooth (~31¢)');
 
   // Item 2: What Changed tooltip in updateActionButtonsState
   sw.state.host = { path: 'demo:corner1' };

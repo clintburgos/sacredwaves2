@@ -314,7 +314,7 @@ pub struct SoundAnatomy {
     pub dust_warmth: LayerWarmthState,
 }
 
-/// Phase 1 macro levers operating in ERB coordinates and layer gains.
+/// Execution Stage 2 (Design Phase 1) macro levers operating in ERB coordinates and layer gains.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MacroControls {
     /// Tonal pitch shift in ERB units (default `0.0`, nominal `[-12.0, 12.0]`, extreme `[-24.0, 24.0]`).
@@ -335,9 +335,9 @@ pub struct MacroControls {
     pub tonal_mix: f64,
     /// Stochastic dust gain multiplier (default `1.0`, nominal `[0.0, 2.5]`, extreme `[0.0, 6.0]`).
     pub dust_mix: f64,
-    /// Clean sub-bass lock strength `[0.0, 1.0]` (default `0.0`); exists solely as an auto-synced v0.1 mirror of canonical `psycho.sub_clean_strength`, so partial JSON patches and Rust callers only need to set one key (resolved symmetrically relative to `base_sub_lock` by `SculptParams::effective_sub_lock()` and kept in sync by `merge_sculpt_patch_json`).
+    /// Clean sub-bass lock strength `[0.0, 1.0]` (default `0.0`); exists solely as an auto-synced v0.1 mirror of canonical `psycho.sub_clean_strength`, so partial JSON patches and Rust callers only need to set one key (resolved symmetrically relative to `base_sub_lock` by `SculptParams::effective_sub_lock()` and kept in sync by `merge_sculpt_patch_json`); omitted from canonical CLI/HTTP/Web JSON outputs and retained solely for Rust v0.1 struct and incoming JSON patch compatibility.
     pub sub_lock: f64,
-    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`); exists solely as an auto-synced v0.1 mirror of canonical `psycho.dissonance_gravity`, so partial JSON patches and Rust callers only need to set one key (resolved symmetrically relative to `base_dissonance` by `SculptParams::effective_dissonance_gravity()` and kept in sync by `merge_sculpt_patch_json`).
+    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`); exists solely as an auto-synced v0.1 mirror of canonical `psycho.dissonance_gravity`, so partial JSON patches and Rust callers only need to set one key (resolved symmetrically relative to `base_dissonance` by `SculptParams::effective_dissonance_gravity()` and kept in sync by `merge_sculpt_patch_json`); omitted from canonical CLI/HTTP/Web JSON outputs and retained solely for Rust v0.1 struct and incoming JSON patch compatibility.
     pub blend_clash: f64,
 }
 
@@ -359,7 +359,7 @@ impl Default for MacroControls {
     }
 }
 
-/// Phase 2 nonlinear chamber parameters for per-layer squeeze, warmth, fracture, and coupling.
+/// Execution Stage 4 (Design Phase 2) nonlinear chamber parameters for per-layer squeeze, warmth, fracture, and coupling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NonlinearParams {
     /// Per-bucket dynamic squeeze amount `[0.0, 1.0]` (default `0.0`).
@@ -428,7 +428,7 @@ impl Default for NonlinearParams {
     }
 }
 
-/// Phase 3 psychoacoustic and cochlear illusion controls.
+/// Execution Stage 3 (Design Phase 3) psychoacoustic and cochlear illusion controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PsychoParams {
     /// Canonical sensory-dissonance gravity (default `0.0`, nominal `[-1.0, 1.0]`, extreme `[-3.0, 3.0]`); synchronized with legacy `macros.blend_clash` by `merge_sculpt_patch_json` and resolved symmetrically relative to `base_dissonance` by `SculptParams::effective_dissonance_gravity()`.
@@ -470,7 +470,7 @@ pub enum AlignmentMode {
     TrimOrPadToHost,
 }
 
-/// Phase 4 cross-sound chimera morphology grafting controls.
+/// Execution Stage 1 (Design Phase 4) cross-sound chimera morphology grafting controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChimeraParams {
     /// Temporal alignment strategy for mismatched host/donor clip lengths.

@@ -910,10 +910,51 @@ fn json_path_for_param(name: &str) -> String {
     }
 }
 
+fn plain_label_for_param(name: &str) -> &'static str {
+    match name {
+        "pitch_shift_erb" => "Inner-ear pitch shift (ERB)",
+        "pitch_shift_semitones" => "Musical transpose (semitones)",
+        "dispersion_stretch" => "Harmonic overtone stretch",
+        "time_stretch" => "Body & Dust time stretch",
+        "tone_body_tilt" => "Brightness tilt around 1 kHz",
+        "micro_drift_scale" => "Vibrato & wobble depth",
+        "hit_punch" => "Drum & attack Hits level",
+        "tonal_mix" => "Sustained tonal Body level",
+        "dust_mix" => "Air & texture Dust level",
+        "squeeze_amount" => "Per-band dynamic squeeze",
+        "squeeze_ratio" => "Squeeze compression ratio",
+        "warmth_drive" => "Tape/tube warmth saturation",
+        "warmth_asymmetry" => "Tape/tube warmth character",
+        "fracture_steps" => "Lo-fi digital grid stepping",
+        "transient_duck_tonal" => "Sidechain-duck Body on Hits",
+        "tonal_excite_dust" => "Excite airy Dust from Body",
+        "tonal_nonlinear" => "Body Stage 4 FX mix",
+        "transient_nonlinear" => "Hits Stage 4 FX mix",
+        "dust_nonlinear" => "Dust Stage 4 FX mix",
+        "duck_dust" => "Sidechain-duck Dust on Hits",
+        "duck_release_ms" => "Sidechain ducking release ms",
+        "body_squeeze" => "Body-only dynamic squeeze",
+        "hits_squeeze" => "Hits-only dynamic squeeze",
+        "dust_squeeze" => "Dust-only dynamic squeeze",
+        "body_warmth" => "Body-only saturation drive",
+        "hits_warmth" => "Hits-only saturation drive",
+        "dust_warmth" => "Dust-only saturation drive",
+        "dissonance_gravity" | "blend_clash" => "Chord smooth <-> clash",
+        "roughness_boost" => "Harmonic buzz & growl",
+        "sub_clean_cutoff_hz" => "Sub-bass protection cutoff Hz",
+        "sub_clean_strength" | "sub_lock" => "Sub-bass lock shield",
+        "missing_fundamental" => "Small-speaker bass harmonics",
+        "output_gain_db" => "Master output trim (dB)",
+        _ => "Sculpt parameter",
+    }
+}
+
 fn format_ranges_table() -> String {
     let normal = presets::parameter_ranges(false);
     let extreme = presets::parameter_ranges(true);
-    let mut out = String::from("PARAMETER RANGES (CLI flag | JSON key | nominal -> --extreme):\n");
+    let mut out = String::from(
+        "PARAMETER RANGES (CLI flag | What it does | JSON key | nominal -> --extreme):\n",
+    );
     for (n, e) in normal.iter().zip(extreme.iter()) {
         let cli_col = match n.name {
             "dissonance_gravity" => "--blend-clash, --dissonance",
@@ -921,6 +962,7 @@ fn format_ranges_table() -> String {
             "sub_clean_strength" => "--sub-lock, --sub-clean",
             _ => cli_flag_for_param(n.name),
         };
+        let plain_label = plain_label_for_param(n.name);
         let json_tag = match n.name {
             "dissonance_gravity" => {
                 "(JSON: psycho.dissonance_gravity ↔ macros.blend_clash)".to_string()
@@ -931,8 +973,8 @@ fn format_ranges_table() -> String {
             _ => format!("(JSON: {})", json_path_for_param(n.name)),
         };
         out.push_str(&format!(
-            "    {:<28} {:<56} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
-            cli_col, json_tag, n.min, n.max, e.min, e.max, n.step
+            "    {:<28} {:<32} {:<56} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
+            cli_col, plain_label, json_tag, n.min, n.max, e.min, e.max, n.step
         ));
     }
     out
@@ -1034,7 +1076,7 @@ STAGE 2: PITCH, TIME & 3-LAYER MIX [Design Phase 1]:
     --dispersion <ratio>       Harmonic stretch: >1 bell/metallic sheen, <1 tighter harmonics (default: 1.0)
     --time-stretch <ratio>     Onset-locked duration scale: >1 slower wash, <1 tighter (default: 1.0)
     --tone-tilt <-1..1>        Brightness tilt around 1 kHz: <0 darker/warmer, >0 brighter (default: 0.0)
-    --micro-drift <ratio>      Tape vibrato/pitch-flutter volatility multiplier (default: 1.0)
+    --micro-drift <ratio>      Tape vibrato & natural pitch-wobble depth multiplier (default: 1.0)
     --punch <ratio>            Drum/attack transient Hits gain multiplier (default: 1.0)
     --tonal-mix <ratio>        Sustained tonal Body gain multiplier (default: 1.0)
     --dust-mix <ratio>         Air/breath/vinyl Dust texture gain multiplier (default: 1.0)
@@ -1130,7 +1172,7 @@ STAGE 1: CHIMERA SOURCE BLEND OPTIONS (Host x Donor):
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache (0 positionals = composed, 1 donor = host)
     --align loop|stretch|trim  Clip length alignment (default: loop)
     --body <0..1>              Blend Host tone shape toward Donor tone shape [0..1] (0=Host, 1=Donor; shapes active Host tones)
-    --drift, --donor-drift <0..1>  Graft Donor vibrato/pitch-flutter contour onto Host Body [0..1] (vs --micro-drift scale)
+    --drift, --donor-drift <0..1>  Graft Donor vibrato & natural pitch-wobble contour onto Host Body [0..1] (vs --micro-drift scale)
     --transients <0..1>        Crossfade Hits (1 - t) * Host + t * Donor [0..1] (0.0=100% Host, 0.5=50/50 blend, 1.0=100% Donor replacement; default: 0.0)
     --dust <0..1>              Crossfade Dust (1 - t) * Host + t * Donor [0..1] (0.0=100% Host, 0.5=50/50 blend, 1.0=100% Donor replacement; default: 0.0)
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
@@ -1152,7 +1194,7 @@ HOW CHIMERA BLENDING WORKS:
 
 STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
     --pitch-semitones <st>, --pitch-erb <erb>, --dispersion <ratio>, --time-stretch <ratio>,
-    --tone-tilt <-1..1>, --micro-drift <ratio>, --punch <ratio>, --tonal-mix <ratio>, --dust-mix <ratio>,
+    --tone-tilt <-1..1>, --micro-drift <ratio> (Tape vibrato & natural pitch-wobble depth multiplier (default: 1.0)), --punch <ratio>, --tonal-mix <ratio>, --dust-mix <ratio>,
     --blend-clash, --dissonance <-1..1>, --grit, --roughness <0..2>, --sub-lock, --sub-clean <0..1>, --sub-clean-cutoff <hz>, --sub-mono,
     --missing-fund <0..1>, --squeeze <0..1>, --squeeze-ratio <ratio>, --warmth <drive>,
     --warmth-bias <-1..1> (0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]),
@@ -1202,10 +1244,13 @@ TIP:
     Body Only / Hits Only / Dust Only buttons).
 
 JSON MIRRORS:
-    macros.sub_lock and macros.blend_clash in SculptParams / GET /api/presets / GET /api/patch
-    are deprecated auto-synced v0.1 compatibility mirrors of canonical psycho.sub_clean_strength
-    and psycho.dissonance_gravity (so hand-authored JSON patches should edit psycho.* or omit
-    the unused mirror).
+    All canonical JSON outputs (GET /api/presets, GET /api/patch, POST /api/export sidecars,
+    Web UI patch export, and CLI --write-patch / --json) emit only canonical
+    psycho.sub_clean_strength and psycho.dissonance_gravity (omitting macros.sub_lock and
+    macros.blend_clash), while incoming JSON patch mergers (--params-json, POST /api/patch,
+    POST /api/preview) and Rust SculptParams fields still accept macros.sub_lock and
+    macros.blend_clash as deprecated auto-synced v0.1 compatibility mirrors (so hand-authored
+    JSON patches should edit psycho.* or omit the unused mirror).
 
 {}
 {}
@@ -1252,6 +1297,7 @@ OPTIONS:
 
 STAGE 2-5 SCULPT FLAGS:
     Supports all sculpt Stage 2-5 flags including --pitch-erb, --pitch-semitones,
+    --micro-drift <ratio> (Tape vibrato & natural pitch-wobble depth multiplier (default: 1.0)),
     --sub-lock, --sub-clean <0..1>, --blend-clash / --dissonance, --grit, --roughness <0..2>, --duck-release-ms,
     --asymmetry / --warmth-bias, --body-fx / --tonal-nl, --hits-fx / --transient-nl, --dust-fx / --dust-nl,
     --bypass-body-fx, --no-bypass-body-fx,
@@ -6451,6 +6497,11 @@ fn format_sculpt_extra_details(p: &SculptParams, include_recipe_extras: bool) ->
 }
 
 fn print_presets_full_table(quiet: bool) {
+    if !quiet {
+        out_println!(
+            "Columns (see plain-English Key below, or run 'sacredwaves presets <name>' for a readable single-preset card):"
+        );
+    }
     out_println!(
         "{:<28} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>9} {:>7} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>4}",
         "SLUG",
@@ -6522,12 +6573,17 @@ fn print_presets_full_table(quiet: bool) {
     }
     if !quiet {
         out_println!(
-            "Key: SLUG = --preset · DISP = --dispersion (harmonic overtone stretch) · STRCH = --time-stretch (duration scale) · TILT = --tone-tilt (brightness tilt) · DRIFT = --micro-drift (vibrato/flutter scale) · BODY = --tonal-mix (Body level) · HITS = --punch (Hits level) · DUST = --dust-mix (Dust level) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · DUCKD = --duck-dust (duck Dust on Hits) · RELMS = --duck-release-ms (ducking release ms) · SHIM = --shimmer (excite Dust from Body) · KEEP_SNAP = --bypass-hits-squeeze (skip Hits squeeze) · HITS_FX = --hits-fx (Hits Stage 4 FX mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · SUBM = --sub-mono (sub mono-fold) · GAIN = --output-gain-db (output trim dB) · EXT = --extreme (extreme bounds) · Extras: PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx (Body Stage 4 FX mix) · DUST_FX (dust_nl) = --dust-fx (Dust Stage 4 FX mix) · bypass_ceiling = --bypass-ceiling · body_squeeze/hits_squeeze/dust_squeeze = --{{body,hits,dust}}-squeeze · body_warmth/hits_warmth/dust_warmth = --{{body,hits,dust}}-warmth"
+            "Key: SLUG = --preset · DISP = --dispersion (harmonic overtone stretch) · STRCH = --time-stretch (duration scale) · TILT = --tone-tilt (brightness tilt) · DRIFT = --micro-drift (vibrato & pitch-wobble depth) · BODY = --tonal-mix (Body level) · HITS = --punch (Hits level) · DUST = --dust-mix (Dust level) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · DUCKD = --duck-dust (duck Dust on Hits) · RELMS = --duck-release-ms (ducking release ms) · SHIM = --shimmer (excite Dust from Body) · KEEP_SNAP = --bypass-hits-squeeze (skip Hits squeeze) · HITS_FX = --hits-fx (Hits Stage 4 FX mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · SUBM = --sub-mono (sub mono-fold) · GAIN = --output-gain-db (output trim dB) · EXT = --extreme (extreme bounds) · Extras: PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx (Body Stage 4 FX mix) · DUST_FX (dust_nl) = --dust-fx (Dust Stage 4 FX mix) · bypass_ceiling = --bypass-ceiling · body_squeeze/hits_squeeze/dust_squeeze = --{{body,hits,dust}}-squeeze · body_warmth/hits_warmth/dust_warmth = --{{body,hits,dust}}-warmth"
         );
     }
 }
 
 fn print_recipes_full_table(quiet: bool) {
+    if !quiet {
+        out_println!(
+            "Columns (see plain-English Key below, or run 'sacredwaves presets <name>' for a readable single-preset card):"
+        );
+    }
     out_println!(
         "{:<24} {:<8} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>5} {:>5} {:>7} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6}",
         "RECIPE",
@@ -6592,7 +6648,7 @@ fn print_recipes_full_table(quiet: bool) {
     }
     if !quiet {
         out_println!(
-            "Key: RECIPE = --recipe · ALIGN = --align (loop/stretch/trim) · BODY = Stage 1 --body (donor tone shape) · DRIFT = Stage 1 --drift (donor vibrato/flutter) · HITS = Stage 1 --transients (donor Hits crossfade) · DUST = Stage 1 --dust (donor Dust crossfade) · DISP = --dispersion (harmonic overtone stretch) · TILT = --tone-tilt (brightness tilt) · MDRFT = --micro-drift (vibrato/flutter scale) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · SHIM = --shimmer (excite Dust from Body) · HITS_FX = --hits-fx (Hits Stage 4 FX mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · GAIN = --output-gain-db (output trim dB) · Extras: EXT (extreme_physics) = --extreme · STRCH (time_stretch) = --time-stretch · hit_punch = --punch · tonal_mix = --tonal-mix · dust_mix = --dust-mix · duck_dust = --duck-dust · duck_release_ms = --duck-release-ms · KEEP_SNAP (preserve_transient_crest) = --bypass-hits-squeeze · SUBM (sub_mono_fold) = --sub-mono · PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx (Body Stage 4 FX mix) · DUST_FX (dust_nl) = --dust-fx (Dust Stage 4 FX mix)"
+            "Key: RECIPE = --recipe · ALIGN = --align (loop/stretch/trim) · BODY = Stage 1 --body (donor tone shape) · DRIFT = Stage 1 --drift (donor vibrato & pitch-wobble) · HITS = Stage 1 --transients (donor Hits crossfade) · DUST = Stage 1 --dust (donor Dust crossfade) · DISP = --dispersion (harmonic overtone stretch) · TILT = --tone-tilt (brightness tilt) · MDRFT = --micro-drift (vibrato & pitch-wobble depth) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · SHIM = --shimmer (excite Dust from Body) · HITS_FX = --hits-fx (Hits Stage 4 FX mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · GAIN = --output-gain-db (output trim dB) · Extras: EXT (extreme_physics) = --extreme · STRCH (time_stretch) = --time-stretch · hit_punch = --punch · tonal_mix = --tonal-mix · dust_mix = --dust-mix · duck_dust = --duck-dust · duck_release_ms = --duck-release-ms · KEEP_SNAP (preserve_transient_crest) = --bypass-hits-squeeze · SUBM (sub_mono_fold) = --sub-mono · PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx (Body Stage 4 FX mix) · DUST_FX (dust_nl) = --dust-fx (Dust Stage 4 FX mix)"
         );
     }
 }
@@ -9954,16 +10010,21 @@ mod tests {
         assert_eq!(cli_flag_for_param("sub_lock"), "--sub-lock");
 
         let ranges = format_ranges_table();
-        assert!(ranges.contains("PARAMETER RANGES (CLI flag | JSON key | nominal -> --extreme):"));
+        assert!(ranges.contains(
+            "PARAMETER RANGES (CLI flag | What it does | JSON key | nominal -> --extreme):"
+        ));
         assert!(ranges.contains("--body-fx / --tonal-nl"));
+        assert!(ranges.contains("Body Stage 4 FX mix"));
         assert!(ranges.contains("(JSON: nonlinear.tonal_nonlinear)"));
         assert!(ranges.contains("--hits-fx / --transient-nl"));
+        assert!(ranges.contains("Hits Stage 4 FX mix"));
         assert!(ranges.contains("(JSON: nonlinear.transient_nonlinear)"));
         assert!(ranges.contains("--dust-fx / --dust-nl"));
+        assert!(ranges.contains("Dust Stage 4 FX mix"));
         assert!(ranges.contains("(JSON: nonlinear.dust_nonlinear)"));
-        assert!(ranges.contains(
-            "--blend-clash, --dissonance  (JSON: psycho.dissonance_gravity ↔ macros.blend_clash)"
-        ));
+        assert!(ranges.contains("--blend-clash, --dissonance"));
+        assert!(ranges.contains("Chord smooth <-> clash"));
+        assert!(ranges.contains("(JSON: psycho.dissonance_gravity ↔ macros.blend_clash)"));
         assert!(ranges.contains("--grit, --roughness"));
         assert!(ranges.contains("--sub-lock, --sub-clean"));
         assert!(ranges.contains("(JSON: psycho.sub_clean_strength ↔ macros.sub_lock)"));

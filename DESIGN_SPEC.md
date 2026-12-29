@@ -12,6 +12,15 @@ A sound wave carries the living micro-motion, imperfection, and physical energy 
 
 ### In-Scope Phased Roadmap (`2 → 3 → 4 → 1`) & Stage 1–5 Alignment
 Every interface boundary in Phase 1 is designed so Phases 2–4 plug into the same core Intermediate Representation (IR) without rewriting data structures; the live CLI and Workbench (`web/index.html`) execute them in 5 signal-flow stages:
+
+| Execution / UI Stage | Design Phase | Rust Struct / Module | Signal-Flow Rationale |
+| :--- | :--- | :--- | :--- |
+| **Stage 1** | Phase 4 | `ChimeraParams` / `chimera.rs` | Cross-sound Host × Donor morphology grafting executes before single-voice sculpting. |
+| **Stage 2** | Phase 1 | `MacroControls` / `macro_lenses.rs` | Pitch, dispersion, time stretch, tilt, drift, and 3-layer mixes establish the core voice. |
+| **Stage 3** | Phase 3 | `PsychoParams` / `psychoacoustics.rs` | Cross-stage sub-bass lock, blend/clash, roughness, and missing-fundamental polish upper tones cleanly. |
+| **Stage 4** | Phase 2 | `NonlinearParams` / `nonlinear_chamber.rs` | Per-layer squeeze, warmth, fracture, and ducking saturate isolated morphologies without mud. |
+| **Stage 5** | Output | `LayerMask` + `output_gain_db` / `resynth.rs` | Layer solo/mute masking, master trim, and soft-ceiling/32f headroom finalize the waveform. |
+
 1. **Phase 1 (v0 Foundation — Goal 2 → Stage 2 · Macro Lenses):** **Single-sound macro re-voicing** — decompose one isolated recording into the 3-Morphology Inner-Ear IR, manipulate it via phase-coherent macro sliders (pitch in ERB or semitones, dispersion stretch, time stretch, tone tilt, micro-drift, hit punch, and Body/Dust mix) with near-instant local preview, and export `.wav` stems for DAW/`Simpler` use.
 2. **Phase 2 (Goal 3 → Stage 4 · Nonlinear Chamber):** **Per-layer Warmth, Squeeze & Fracture** — apply provably bounded compression, smooth unity-loudness harmonic saturation, discrete stepped digital fracture, and transient ducking/shimmer inside individual inner-ear buckets and layers before summation, eliminating whole-mix intermodulation mud.
 3. **Phase 3 (Goal 4 → Stage 3 · Psychoacoustics / Bass & Chord Polish):** **Psychoacoustic & Cochlear Illusion Layer** — expose continuous sensory-dissonance gravity (`blend/clash`), cross-stage `<100 Hz` clean-sub lock and mono-fold protection, critical-band roughness trajectories, and missing-fundamental bass illusions.

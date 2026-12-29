@@ -267,10 +267,12 @@ fn web_ui_and_readme_round11_contracts() {
 
     // Item 3: Musician-first cents in Pitch Drift telemetry (.textContent) with ERB coordinate in .title
     assert!(app_js.contains("const driftBase = `~${inCents}¢ wobble`;"));
-    assert!(app_js.contains("const driftTitleBase = `(${p.drift_volatility.toFixed(4)} ERB)`;"));
+    assert!(app_js.contains(
+        "const driftTitleBase = `${driftTipPrefix} (${p.drift_volatility.toFixed(4)} ERB)`;"
+    ));
     assert!(app_js.contains("els.mDrift.textContent = `~${inCents}→${outCents}¢ wobble`;"));
     assert!(app_js.contains(
-        "els.mDrift.title = `(${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB)`;"
+        "els.mDrift.title = `${driftTipPrefix} (${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB)`;"
     ));
     assert!(app_js.contains("Drift ~${dCents}¢ wobble`"));
     assert!(app_js.contains(

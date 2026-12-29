@@ -428,7 +428,10 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
         .unwrap();
     assert!(pf.status.success());
     let pf_str = String::from_utf8_lossy(&pf.stdout);
-    let header_line = pf_str.lines().next().expect("presets --full header");
+    let header_line = pf_str
+        .lines()
+        .find(|l| l.starts_with("SLUG "))
+        .expect("presets --full header");
     assert!(header_line.contains("KEEP_SNAP"));
     assert!(!header_line.contains("CREST"));
     assert!(header_line.contains("W_BIAS"));

@@ -777,11 +777,12 @@
       case "pitch_shift_erb": {
         if (state.pitchUnit === "st") {
           const st = cleanZero(rawN, 0.003);
+          if (st === 0) return "0.0 st";
           const stSign = st > 0 ? "+" : "";
           const decimals = Math.abs(st * 10 - Math.round(st * 10)) > 0.02 ? 2 : 1;
           const erbApprox = cleanZero(semitonesToErbDeltaAt1k(st), 0.005);
           const erbSign = erbApprox > 0 ? "+" : "";
-          return `${stSign}${st.toFixed(decimals)} st (~${erbSign}${erbApprox.toFixed(2)} ERB)`;
+          return `${stSign}${st.toFixed(decimals)} st (~${erbSign}${erbApprox.toFixed(2)} ear-bands)`;
         }
         const erb = cleanZero(rawN, 0.0004);
         const stApprox = cleanZero(erbDeltaToSemitonesAt1k(erb), 0.05);
@@ -848,11 +849,15 @@
       }
       case "clash_unified": {
         const c = cleanZero(rawN, 0.0004);
+        if (c === 0) return "0.00 Neutral";
         const erbDrive = Math.min(state.extremePhysics ? 4.0 : 1.5, 0.30 * Math.abs(c));
-        if (c === 0) return "0.00 Neutral (0.00 ERB)";
+        const centsApprox = Math.max(
+          1,
+          Math.round(Math.abs(erbDeltaToSemitonesAt1k(erbDrive)) * 100)
+        );
         return c > 0
-          ? `+${fmtFixed(c, resolvedDef)} Clash (~${erbDrive.toFixed(2)} ERB)`
-          : `${fmtFixed(c, resolvedDef)} Smooth (~${erbDrive.toFixed(2)} ERB)`;
+          ? `+${fmtFixed(c, resolvedDef)} Clash (~${centsApprox}¢)`
+          : `${fmtFixed(c, resolvedDef)} Smooth (~${centsApprox}¢)`;
       }
       default:
         if (PCT_PARAMS.has(param)) {
@@ -983,6 +988,20 @@
           readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB ear-band shift) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;
         } else {
           readout.title = "Click to type exact value · Double-click / Alt+Click slider or press R to reset";
+        }
+      } else if (param === "clash_unified") {
+        const baseReadoutTip =
+          "Click to type exact value · Double-click / Alt+Click slider or press R to reset";
+        const c = cleanZero(modelVal, 0.0004);
+        if (c === 0) {
+          readout.title = baseReadoutTip;
+        } else {
+          const erbDrive = Math.min(state.extremePhysics ? 4.0 : 1.5, 0.30 * Math.abs(c));
+          const centsApprox = Math.max(
+            1,
+            Math.round(Math.abs(erbDeltaToSemitonesAt1k(erbDrive)) * 100)
+          );
+          readout.title = `${baseReadoutTip} · Max critical-band pitch nudge: ~${centsApprox}¢ (~${erbDrive.toFixed(2)} ERB ear-bands at 1 kHz)`;
         }
       }
     }
@@ -2356,6 +2375,21 @@
     const corrTag = (v) =>
       v >= 0.85 ? "Mono" : v >= 0.35 ? "Centered" : v >= -0.20 ? "Wide" : "Out-of-phase";
 
+    const metricTip = (el, fallback) =>
+      el?.closest?.(".metric")?.getAttribute?.("title") || fallback;
+    const centroidTipPrefix = metricTip(
+      els.mCentroid,
+      "Perceptual brightness center (~Hz and ERB inner-ear coordinate)"
+    );
+    const spreadTipPrefix = metricTip(
+      els.mSpread,
+      "Frequency width across inner-ear ERB critical bands"
+    );
+    const driftTipPrefix = metricTip(
+      els.mDrift,
+      "Average vibrato and micro-pitch wobble across Body tones"
+    );
+
     const tonalPct = `${(p.tonal_energy_ratio * 100).toFixed(1)}%`;
     const transPct = `${((p.transient_energy_ratio ?? 0) * 100).toFixed(1)}%`;
     const transBase = `${p.transient_density_hz.toFixed(2)} hits/s · ${transPct}`;
@@ -2363,13 +2397,13 @@
     const roughBase = `${p.roughness_index.toFixed(4)} (${roughTag(p.roughness_index)})`;
     const centroidHz = hzFromErb(p.mean_erb_centroid);
     const centroidBase = `~${Math.round(centroidHz)} Hz · ${centroidTag(centroidHz)}`;
-    const centroidTitleBase = `(${p.mean_erb_centroid.toFixed(2)} ERB)`;
+    const centroidTitleBase = `${centroidTipPrefix} (${p.mean_erb_centroid.toFixed(2)} ERB)`;
     const inOct = approxOctaves(p.mean_erb_centroid, p.spectral_spread_erb);
     const spreadBase = `~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)}`;
-    const spreadTitleBase = `(${p.spectral_spread_erb.toFixed(2)} ERB)`;
+    const spreadTitleBase = `${spreadTipPrefix} (${p.spectral_spread_erb.toFixed(2)} ERB)`;
     const inCents = driftCents(p.mean_erb_centroid, p.drift_volatility);
     const driftBase = `~${inCents}¢ wobble`;
-    const driftTitleBase = `(${p.drift_volatility.toFixed(4)} ERB)`;
+    const driftTitleBase = `${driftTipPrefix} (${p.drift_volatility.toFixed(4)} ERB)`;
     const inSubDynamic = computeSubRatioFromHist(p.band_energy_histogram) ?? p.sub_bass_ratio;
     const subBase = `${(inSubDynamic * 100).toFixed(1)}%`;
 
@@ -2391,11 +2425,11 @@
       const outOct = approxOctaves(sp.centroidErb, sp.spreadErb);
       const outCents = driftCents(sp.centroidErb, sp.driftVolatility);
       els.mCentroid.textContent = `${Math.round(centroidHz)}→${Math.round(outCentroidHz)} Hz · ${centroidTag(outCentroidHz)}`;
-      els.mCentroid.title = `(${p.mean_erb_centroid.toFixed(2)} → ${sp.centroidErb.toFixed(2)} ERB)`;
+      els.mCentroid.title = `${centroidTipPrefix} (${p.mean_erb_centroid.toFixed(2)} → ${sp.centroidErb.toFixed(2)} ERB)`;
       els.mSpread.textContent = `~${inOct.toFixed(1)}→${outOct.toFixed(1)} oct · ${spreadTag(sp.spreadErb)}`;
-      els.mSpread.title = `(${p.spectral_spread_erb.toFixed(2)} → ${sp.spreadErb.toFixed(2)} ERB)`;
+      els.mSpread.title = `${spreadTipPrefix} (${p.spectral_spread_erb.toFixed(2)} → ${sp.spreadErb.toFixed(2)} ERB)`;
       els.mDrift.textContent = `~${inCents}→${outCents}¢ wobble`;
-      els.mDrift.title = `(${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB)`;
+      els.mDrift.title = `${driftTipPrefix} (${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB)`;
       if (els.mErbCoords) {
         els.mErbCoords.textContent =
           `Brightness ${p.mean_erb_centroid.toFixed(2)}→${sp.centroidErb.toFixed(2)} ERB · Width ${p.spectral_spread_erb.toFixed(2)}→${sp.spreadErb.toFixed(2)} ERB · Drift ${p.drift_volatility.toFixed(4)}→${sp.driftVolatility.toFixed(4)} ERB`;
@@ -2687,11 +2721,12 @@
     const hostHist = state.host?.profile?.band_energy_histogram || [];
     const sculptedHist = state.sculptedHistogram || [];
     const donorHist = state.donor?.profile?.band_energy_histogram || [];
-    const numBands = Math.max(hostHist.length, sculptedHist.length, donorHist.length, 48);
+    const showDonor = donorHist.length > 0 && (state.mode === "chimera" || hostHist.length === 0);
+    const numBands = Math.max(hostHist.length, sculptedHist.length, showDonor ? donorHist.length : 0, 48);
 
     const maxHost = hostHist.reduce((m, v) => Math.max(m, v), 1e-9);
     const maxSculpted = sculptedHist.reduce((m, v) => Math.max(m, v), 1e-9);
-    const maxDonor = donorHist.reduce((m, v) => Math.max(m, v), 1e-9);
+    const maxDonor = showDonor ? donorHist.reduce((m, v) => Math.max(m, v), 1e-9) : 0;
     const sharedMax = Math.max(maxHost, maxSculpted, maxDonor, 1e-9);
 
     const isSharedInputRef = state.scaleMode === "shared" && hostHist.length > 0;
@@ -2767,7 +2802,7 @@
       ctx.stroke();
     }
 
-    if (donorHist.length > 0 && (state.mode === "chimera" || hostHist.length === 0)) {
+    if (showDonor) {
       const step = w / numBands;
       ctx.strokeStyle = "#f59e0b";
       ctx.lineWidth = 1.8;
@@ -3457,10 +3492,11 @@
     const hostHist = state.host?.profile?.band_energy_histogram || [];
     const sculptedHist = state.sculptedHistogram || [];
     const donorHist = state.donor?.profile?.band_energy_histogram || [];
+    const showDonor = donorHist.length > 0 && (state.mode === "chimera" || hostHist.length === 0);
 
     const maxHost = hostHist.reduce((m, v) => Math.max(m, v), 1e-9);
     const maxSculpted = sculptedHist.reduce((m, v) => Math.max(m, v), 1e-9);
-    const maxDonor = donorHist.reduce((m, v) => Math.max(m, v), 1e-9);
+    const maxDonor = showDonor ? donorHist.reduce((m, v) => Math.max(m, v), 1e-9) : 0;
     const sharedMax = Math.max(maxHost, maxSculpted, maxDonor, 1e-9);
     const useInputRef = state.scaleMode === "shared" && hostHist.length > 0;
     const refHost = useInputRef ? maxHost : state.scaleMode === "shared" ? sharedMax : maxHost;
@@ -4854,6 +4890,7 @@
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
+      if (reqId !== state.activePreviewReqId) return;
 
       if (res.status === 499) {
         outcome = "cancelled";
@@ -5036,6 +5073,7 @@
               ? 0
               : resumeOffset;
           await startWebAudioPlayback(targetOff);
+          if (reqId !== state.activePreviewReqId) return;
         } else if (bitDepth === 16 && els.previewAudio.src) {
           els.previewAudio.currentTime = autoPlay ? 0 : Math.min(resumeOffset, durSec);
           els.previewAudio.play().catch((err) => showError(`Playback failed: ${err.message}`));
@@ -8122,6 +8160,7 @@
     if (els.cancelPreviewBtn) {
       els.cancelPreviewBtn.addEventListener("click", () => {
         if (state.previewAbort) {
+          state.activePreviewReqId += 1;
           state.previewAbort.abort();
           state.previewAbort = null;
           clearInterval(state.renderElapsedTimer);
