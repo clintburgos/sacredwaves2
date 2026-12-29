@@ -1201,13 +1201,13 @@ async function bootApp({ customFetch = null, clipboardObj = null } = {}) {
   {
     const sw = await bootApp();
     sw.els.exportStatus.textContent = 'sentinel-keep';
-    // Clean import must NOT overwrite #export-status
+    // Clean import updates #export-status with Loaded ... ready message
     const cleanOk = sw.importJsonPatchText(
       JSON.stringify({ params: { nonlinear: { warmth_drive: 1.5 } } }),
       'clean.json'
     );
     assert.strictEqual(cleanOk, true);
-    assert.strictEqual(sw.els.exportStatus.textContent, 'sentinel-keep');
+    assert.strictEqual(sw.els.exportStatus.textContent, 'Loaded clean.json (ready to preview or export)');
 
     // Out-of-bounds + mirror conflict warnings appear in both statusText and #export-status
     const warnOk = sw.importJsonPatchText(

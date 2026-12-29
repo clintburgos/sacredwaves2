@@ -257,8 +257,8 @@
             </div>
           </div>
           <div class="telemetry-legend" id="telemetry-legend">
-            <span class="leg-item"><i class="swatch swatch-host"></i>Input Host</span>
-            <span class="leg-item"><i class="swatch swatch-sculpted"></i>Sculpted Output</span>
+            <span class="leg-item"><i class="swatch swatch-host"></i><span id="legend-host-label">Input Host</span></span>
+            <span class="leg-item"><i class="swatch swatch-sculpted"></i><span id="legend-sculpted-label">Sculpted Output</span></span>
             <span class="leg-item"><i class="swatch swatch-donor"></i>Donor Overlay</span>
             <span class="leg-item leg-layers" hidden><i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust (solid = Sculpted, dashed = Input)</span>
             <span class="leg-item leg-delta" hidden><i class="swatch swatch-delta-boost"></i>+dB Boost · <i class="swatch swatch-delta-cut"></i>−dB Cut</span>
@@ -490,6 +490,7 @@
           <button type="button" id="import-patch-btn" class="btn btn-ghost btn-compact" title="Load a .json patch file">Import JSON Patch</button>
           <input type="file" id="import-patch-file" accept=".json,application/json" hidden>
           <button type="button" id="pull-patch-btn" class="btn btn-ghost btn-compact" title="Pull latest patch pushed by an external Python or Max/MSP script">Sync Script Patch</button>
+          <button type="button" id="toggle-cli-hints-btn" class="btn btn-ghost btn-compact" aria-pressed="false" title="Show or hide CLI flag and JSON field hints inside slider descriptions">Show CLI / JSON Flags</button>
           <button type="button" id="reset-identity-btn" class="btn btn-ghost btn-compact" title="Reset all controls to neutral defaults (Shift+R)">Reset All</button>
         </div>
 
@@ -536,7 +537,7 @@
                   <button type="button" class="s-val" id="v-body_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Match Donor Tone Shape: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-body_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-body_from_donor">
-                <p class="s-help" id="help-body_from_donor">Reshapes Host pitched Body tone balance across inner-ear bands to match Donor tone shape (requires active Host tones; CLI: --body).</p>
+                <p class="s-help" id="help-body_from_donor">Reshapes Host pitched Body tone balance across inner-ear bands to match Donor tone shape (requires active Host tones<span class="cli-hint">; CLI: <span class="nowrap">--body</span></span>).</p>
               </div>
               <div class="slider-row" data-group="chimera" data-param="drift_from_donor" data-default="0">
                 <div class="s-head">
@@ -547,7 +548,7 @@
                   <button type="button" class="s-val" id="v-drift_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Vibrato / Pitch Drift from Donor: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-drift_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-drift_from_donor">
-                <p class="s-help" id="help-drift_from_donor">Transfers Donor's natural pitch wobble and vibrato onto Host sustained tones (requires tonal content in both Host and Donor; CLI: --drift).</p>
+                <p class="s-help" id="help-drift_from_donor">Transfers Donor's natural pitch wobble and vibrato onto Host sustained tones (requires tonal content in both Host and Donor<span class="cli-hint">; CLI: <span class="nowrap">--drift</span></span>).</p>
               </div>
               <div class="slider-row" data-group="chimera" data-param="transients_from_donor" data-default="0">
                 <div class="s-head">
@@ -558,7 +559,7 @@
                   <button type="button" class="s-val" id="v-transients_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits from Donor: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-transients_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-transients_from_donor">
-                <p class="s-help" id="help-transients_from_donor">Blends Host and Donor impacts, attacks &amp; drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits; CLI: --transients).</p>
+                <p class="s-help" id="help-transients_from_donor">Blends Host and Donor impacts, attacks &amp; drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits<span class="cli-hint">; CLI: <span class="nowrap">--transients</span></span>).</p>
               </div>
               <div class="slider-row" data-group="chimera" data-param="dust_from_donor" data-default="0">
                 <div class="s-head">
@@ -569,7 +570,7 @@
                   <button type="button" class="s-val" id="v-dust_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Dust Grit from Donor: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-dust_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-dust_from_donor">
-                <p class="s-help" id="help-dust_from_donor">Blends Host and Donor air/texture (0% = Host texture, 50% = 50/50 mix, 100% = replaces Host texture with Donor texture; CLI: --dust).</p>
+                <p class="s-help" id="help-dust_from_donor">Blends Host and Donor air/texture (0% = Host texture, 50% = 50/50 mix, 100% = replaces Host texture with Donor texture<span class="cli-hint">; CLI: <span class="nowrap">--dust</span></span>).</p>
               </div>
             </div>
           </div>
@@ -599,7 +600,7 @@
                 <button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st</span></button>
               </div>
               <input type="range" id="s-pitch_shift_erb" min="-24" max="24" step="0.1" value="0" aria-describedby="help-pitch_shift_erb">
-              <p class="s-help" id="help-pitch_shift_erb">Semitones keeps chords and melodies in tune; ERB Warp shifts along ear-spaced pitch bands, bending overtones into metallic bell or glass timbres (CLI: --pitch-semitones / --pitch-erb).</p>
+              <p class="s-help" id="help-pitch_shift_erb">Semitones keeps chords and melodies in tune; ERB Warp shifts along ear-spaced pitch bands, bending overtones into metallic bell or glass timbres<span class="cli-hint"> (CLI: <span class="nowrap">--pitch-semitones</span> / <span class="nowrap">--pitch-erb</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="dispersion_stretch" data-default="1">
               <div class="s-head">
@@ -610,18 +611,19 @@
                 <button type="button" class="s-val" id="v-dispersion_stretch" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Bell / Glass Dispersion: </span><span class="s-val-text">1.00x</span></button>
               </div>
               <input type="range" id="s-dispersion_stretch" min="0.25" max="3" step="0.01" value="1" aria-describedby="help-dispersion_stretch">
-              <p class="s-help" id="help-dispersion_stretch">Stretches or compresses upper harmonic overtone spacing around the lowest tracked note (or lowest note above Sub Cutoff when Sub-Bass Lock is active) into bell or glass tones (CLI: --dispersion).</p>
+              <p class="s-help" id="help-dispersion_stretch">Stretches or compresses upper harmonic overtone spacing around the lowest tracked note (or lowest note above Sub Cutoff when Sub-Bass Lock is active) into bell or glass tones (&gt;1.00x = wider bell/metallic overtones; &lt;1.00x = tighter harmonics<span class="cli-hint">; CLI: <span class="nowrap">--dispersion</span></span>).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="time_stretch" data-default="1" data-locked="true">
               <div class="s-head">
                 <div class="s-label-wrap">
                   <label for="s-time_stretch">Time Stretch</label>
+                  <button type="button" id="inline-extreme-time-btn" class="unit-toggle-btn" title="Enable Extreme Physics to unlock up to 12.00x Time Stretch">Unlock 12x</button>
                   <button type="button" class="lock-pin" data-lock-param="time_stretch" aria-pressed="true" aria-label="Lock Time Stretch during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
                 </div>
                 <button type="button" class="s-val" id="v-time_stretch" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Time Stretch: </span><span class="s-val-text">1.00x</span></button>
               </div>
               <input type="range" id="s-time_stretch" min="0.25" max="8" step="0.01" value="1" aria-describedby="help-time_stretch">
-              <p class="s-help" id="help-time_stretch">Repositions drum hits cleanly without smearing while stretching sustained Body and Dust air (&gt;8.00x unlocks via Extreme Physics; CLI: --time-stretch).</p>
+              <p class="s-help" id="help-time_stretch">Repositions drum hits cleanly without smearing while stretching sustained Body and Dust air (&gt;8.00x unlocks via Extreme Physics<span class="cli-hint">; CLI: <span class="nowrap">--time-stretch</span></span>).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="tone_body_tilt" data-default="0">
               <div class="s-head">
@@ -632,7 +634,7 @@
                 <button type="button" class="s-val" id="v-tone_body_tilt" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Tone Brightness Tilt: </span><span class="s-val-text">0.00 Flat (0.0 dB)</span></button>
               </div>
               <input type="range" id="s-tone_body_tilt" min="-1" max="1" step="0.01" value="0" aria-describedby="help-tone_body_tilt">
-              <p class="s-help" id="help-tone_body_tilt">Tilts tonal Body brightness around 1 kHz (negative = dark/warm, positive = airy/bright) while honoring Sub-Bass Lock (±6.0 dB per ±15 ear-bands around 1 kHz; CLI: --tone-tilt).</p>
+              <p class="s-help" id="help-tone_body_tilt">Tilts tonal Body brightness around 1 kHz (negative = dark/warm, positive = airy/bright) while honoring Sub-Bass Lock (±6.0 dB per ±15 ear-bands around 1 kHz<span class="cli-hint">; CLI: <span class="nowrap">--tone-tilt</span></span>).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="micro_drift_scale" data-default="1">
               <div class="s-head">
@@ -643,7 +645,7 @@
                 <button type="button" class="s-val" id="v-micro_drift_scale" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Vibrato / Pitch Drift: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-micro_drift_scale" min="0" max="3" step="0.01" value="1" aria-describedby="help-micro_drift_scale">
-              <p class="s-help" id="help-micro_drift_scale">Scales natural pitch and amplitude wobble (0% locks tones razor-still; &gt;100% increases shimmer; CLI: --micro-drift).</p>
+              <p class="s-help" id="help-micro_drift_scale">Scales natural pitch and amplitude wobble (0% locks tones razor-still; &gt;100% increases shimmer<span class="cli-hint">; CLI: <span class="nowrap">--micro-drift</span></span>).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="hit_punch" data-default="1">
               <div class="s-head">
@@ -654,7 +656,7 @@
                 <button type="button" class="s-val" id="v-hit_punch" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits Punch: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-hit_punch" min="0" max="3" step="0.01" value="1" aria-describedby="help-hit_punch">
-              <p class="s-help" id="help-hit_punch">Scales isolated percussive drum attacks independently of sustained Body tones (CLI: --punch).</p>
+              <p class="s-help" id="help-hit_punch">Scales isolated percussive drum attacks independently of sustained Body tones<span class="cli-hint"> (CLI: <span class="nowrap">--punch</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="tonal_mix" data-default="1">
               <div class="s-head">
@@ -665,7 +667,7 @@
                 <button type="button" class="s-val" id="v-tonal_mix" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Body Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-tonal_mix" min="0" max="2" step="0.01" value="1" aria-describedby="help-tonal_mix">
-              <p class="s-help" id="help-tonal_mix">Sets volume of pitched Body harmonics (0% leaves only Hits and Dust; CLI: --tonal-mix).</p>
+              <p class="s-help" id="help-tonal_mix">Sets volume of pitched Body harmonics (0% leaves only Hits and Dust<span class="cli-hint">; CLI: <span class="nowrap">--tonal-mix</span></span>).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="dust_mix" data-default="1">
               <div class="s-head">
@@ -676,7 +678,7 @@
                 <button type="button" class="s-val" id="v-dust_mix" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Dust Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-dust_mix" min="0" max="2.5" step="0.01" value="1" aria-describedby="help-dust_mix">
-              <p class="s-help" id="help-dust_mix">Controls room air, breath, vinyl crackle, and unpitched texture bed (CLI: --dust-mix).</p>
+              <p class="s-help" id="help-dust_mix">Controls room air, breath, vinyl crackle, and unpitched texture bed<span class="cli-hint"> (CLI: <span class="nowrap">--dust-mix</span>)</span>.</p>
             </div>
           </div>
         </section>
@@ -709,7 +711,7 @@
                   <button type="button" class="s-val" id="v-sub_lock_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Sub-Bass Lock: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-sub_lock_unified" min="0" max="1" step="0.01" value="0" aria-describedby="help-sub_lock_unified">
-                <p class="s-help" id="help-sub_lock_unified">Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid even during heavy chord or lo-fi edits (CLI: --sub-lock / --sub-clean · JSON: psycho.sub_clean_strength).</p>
+                <p class="s-help" id="help-sub_lock_unified">Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid even during heavy chord or lo-fi edits<span class="cli-hint"> (CLI: <span class="nowrap">--sub-lock</span> / <span class="nowrap">--sub-clean</span> · JSON: psycho.sub_clean_strength)</span>.</p>
               </div>
               <div class="slider-row" data-group="psycho" data-param="sub_clean_cutoff_hz" data-default="100" data-locked="true">
                 <div class="s-head">
@@ -720,7 +722,7 @@
                   <button type="button" class="s-val" id="v-sub_clean_cutoff_hz" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Sub Cutoff: </span><span class="s-val-text">100 Hz</span></button>
                 </div>
                 <input type="range" id="s-sub_clean_cutoff_hz" min="40" max="160" step="1" value="100" aria-describedby="help-sub_clean_cutoff_hz">
-                <p class="s-help" id="help-sub_clean_cutoff_hz">Upper frequency boundary of the green Sub-Lock protection zone (CLI: --sub-clean-cutoff).</p>
+                <p class="s-help" id="help-sub_clean_cutoff_hz">Upper frequency boundary of the green Sub-Lock protection zone<span class="cli-hint"> (CLI: <span class="nowrap">--sub-clean-cutoff</span>)</span>.</p>
               </div>
               <label class="ceiling-check" title="Folds stereo frequencies below Sub Cutoff into phase-aligned mono for tight club/PA bass (CLI: --sub-mono)">
                 <input type="checkbox" id="sub-mono-fold" aria-describedby="help-sub-mono-fold">
@@ -738,7 +740,7 @@
                 <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift<span class="cli-hint"> (Dissonance Gravity · CLI: <span class="nowrap">--dissonance</span> / <span class="nowrap">--blend-clash</span> · JSON: psycho.dissonance_gravity)</span>.</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">
@@ -749,7 +751,7 @@
                 <button type="button" class="s-val" id="v-roughness_boost" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Harmonic Buzz and Growl: </span><span class="s-val-text">0.00x Buzz</span></button>
               </div>
               <input type="range" id="s-roughness_boost" min="0" max="2" step="0.01" value="0" aria-describedby="help-roughness_boost">
-              <p class="s-help" id="help-roughness_boost">Adds rapid 25–65 Hz amplitude flutter onto upper tones and air dust above Sub Cutoff (CLI: --grit / --roughness).</p>
+              <p class="s-help" id="help-roughness_boost">Adds rapid 25–65 Hz amplitude flutter onto upper tones and air dust above Sub Cutoff<span class="cli-hint"> (CLI: <span class="nowrap">--grit</span> / <span class="nowrap">--roughness</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="missing_fundamental" data-default="0">
               <div class="s-head">
@@ -760,7 +762,7 @@
                 <button type="button" class="s-val" id="v-missing_fundamental" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Small-Speaker Bass Harmonics: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-missing_fundamental" min="0" max="1" step="0.01" value="0" aria-describedby="help-missing_fundamental">
-              <p class="s-help" id="help-missing_fundamental">Synthesizes upper bass harmonics from deep 28–160 Hz bass so basslines remain audible on laptop and phone speakers (CLI: --missing-fund).</p>
+              <p class="s-help" id="help-missing_fundamental">Synthesizes upper bass harmonics from deep 28–160 Hz bass so basslines remain audible on laptop and phone speakers<span class="cli-hint"> (CLI: <span class="nowrap">--missing-fund</span>)</span>.</p>
             </div>
           </div>
         </section>
@@ -788,7 +790,7 @@
                 <button type="button" class="s-val" id="v-squeeze_amount" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Per-Band Squeeze: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-squeeze_amount" min="0" max="1" step="0.01" value="0" aria-describedby="help-squeeze_amount">
-              <p class="s-help" id="help-squeeze_amount">Stereo-linked dynamic leveling across each ear-tuned frequency band with automatic 1.0x–2.5x makeup gain for thick acoustic glue (CLI: --squeeze).</p>
+              <p class="s-help" id="help-squeeze_amount">Stereo-linked dynamic leveling across each ear-tuned frequency band with automatic 1.0x–2.5x makeup gain for thick acoustic glue<span class="cli-hint"> (CLI: <span class="nowrap">--squeeze</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="squeeze_ratio" data-default="2.5">
               <div class="s-head">
@@ -799,7 +801,7 @@
                 <button type="button" class="s-val" id="v-squeeze_ratio" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Squeeze Ratio: </span><span class="s-val-text">2.5:1</span></button>
               </div>
               <input type="range" id="s-squeeze_ratio" min="1" max="16" step="0.1" value="2.5" aria-describedby="help-squeeze_ratio">
-              <p class="s-help" id="help-squeeze_ratio">Compression slope inside each ear-tuned frequency band when Per-Band Squeeze is above 0% (default 2.5:1; 1.0:1 disables squeeze; CLI: --squeeze-ratio).</p>
+              <p class="s-help" id="help-squeeze_ratio">Compression slope inside each ear-tuned frequency band when Per-Band Squeeze is above 0% (default 2.5:1; 1.0:1 disables squeeze<span class="cli-hint">; CLI: <span class="nowrap">--squeeze-ratio</span></span>).</p>
               <p class="s-warn" id="squeeze-ratio-warn" hidden role="status">Squeeze Ratio is 1.0:1 — raise above 1.0:1 for compression (default 2.5:1).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="warmth_drive" data-default="0">
@@ -811,18 +813,18 @@
                 <button type="button" class="s-val" id="v-warmth_drive" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Harmonic Warmth Drive: </span><span class="s-val-text">0.00x Drive</span></button>
               </div>
               <input type="range" id="s-warmth_drive" min="0" max="4" step="0.01" value="0" aria-describedby="help-warmth_drive">
-              <p class="s-help" id="help-warmth_drive">Smooth loudness-matched saturation applied per layer before mixing so chords stay clear instead of muddy (CLI: --warmth).</p>
+              <p class="s-help" id="help-warmth_drive">Smooth loudness-matched saturation applied per layer before mixing so chords stay clear instead of muddy<span class="cli-hint"> (CLI: <span class="nowrap">--warmth</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="warmth_asymmetry" data-default="0">
               <div class="s-head">
                 <div class="s-label-wrap">
-                  <label for="s-warmth_asymmetry">Warmth Bias (Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite)</label>
+                  <label for="s-warmth_asymmetry">Warmth Bias</label>
                   <button type="button" class="lock-pin" data-lock-param="warmth_asymmetry" aria-pressed="false" aria-label="Lock Warmth Bias during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
                 <button type="button" class="s-val" id="v-warmth_asymmetry" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Warmth Bias: </span><span class="s-val-text">0.00 Pure Tape</span></button>
               </div>
               <input type="range" id="s-warmth_asymmetry" min="-1" max="1" step="0.01" value="0" aria-describedby="help-warmth_asymmetry">
-              <p class="s-help" id="help-warmth_asymmetry">Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way; CLI: --warmth-bias).</p>
+              <p class="s-help" id="help-warmth_asymmetry">Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite: Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way<span class="cli-hint">; CLI: <span class="nowrap">--warmth-bias</span></span>).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="fracture_steps" data-default="0">
               <div class="s-head">
@@ -833,7 +835,7 @@
                 <button type="button" class="s-val" id="v-fracture_steps" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Lo-Fi Glitch Steps: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-fracture_steps" min="0" max="1" step="0.01" value="0" aria-describedby="help-fracture_steps">
-              <p class="s-help" id="help-fracture_steps">Snaps note and overtone pitches and volumes onto a crisp digital grid while honoring Sub-Lock (CLI: --fracture).</p>
+              <p class="s-help" id="help-fracture_steps">Steps note and overtone pitches and volume envelopes cleanly per ear-band onto a crisp digital grid without harsh whole-mix bitcrusher aliasing, while honoring Sub-Lock<span class="cli-hint"> (CLI: <span class="nowrap">--fracture</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="transient_duck_tonal" data-default="0">
               <div class="s-head">
@@ -844,7 +846,7 @@
                 <button type="button" class="s-val" id="v-transient_duck_tonal" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits to Body Ducking: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-transient_duck_tonal" min="0" max="1" step="0.01" value="0" aria-describedby="help-transient_duck_tonal">
-              <p class="s-help" id="help-transient_duck_tonal">Ducks sustained Body tones around drum strikes to carve clean kick/snare pocket (CLI: --duck).</p>
+              <p class="s-help" id="help-transient_duck_tonal">Ducks sustained Body tones around drum strikes to carve clean kick/snare pocket<span class="cli-hint"> (CLI: <span class="nowrap">--duck</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="duck_dust" data-default="0">
               <div class="s-head">
@@ -855,7 +857,7 @@
                 <button type="button" class="s-val" id="v-duck_dust" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits to Dust Ducking: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-duck_dust" min="0" max="1" step="0.01" value="0" aria-describedby="help-duck_dust">
-              <p class="s-help" id="help-duck_dust">Tightens drum pocket by ducking air and vinyl dust around transient peaks (CLI: --duck-dust).</p>
+              <p class="s-help" id="help-duck_dust">Tightens drum pocket by ducking air and vinyl dust around transient peaks<span class="cli-hint"> (CLI: <span class="nowrap">--duck-dust</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="duck_release_ms" data-default="120">
               <div class="s-head">
@@ -866,7 +868,7 @@
                 <button type="button" class="s-val" id="v-duck_release_ms" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Duck Release: </span><span class="s-val-text">120 ms</span></button>
               </div>
               <input type="range" id="s-duck_release_ms" min="20" max="500" step="1" value="120" aria-describedby="help-duck_release_ms">
-              <p class="s-help" id="help-duck_release_ms">How fast Tones and Dust bounce back to full volume after each drum hit (20–500 ms) for Hits → Body and Hits → Dust ducking (CLI: --duck-release-ms).</p>
+              <p class="s-help" id="help-duck_release_ms">How fast Tones and Dust bounce back to full volume after each drum hit (20–500 ms) for Hits → Body and Hits → Dust ducking<span class="cli-hint"> (CLI: <span class="nowrap">--duck-release-ms</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="tonal_excite_dust" data-default="0">
               <div class="s-head">
@@ -877,7 +879,7 @@
                 <button type="button" class="s-val" id="v-tonal_excite_dust" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Body to Dust Shimmer: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-tonal_excite_dust" min="0" max="1" step="0.01" value="0" aria-describedby="help-tonal_excite_dust">
-              <p class="s-help" id="help-tonal_excite_dust">Lets loud sustained notes breathe extra air and vinyl shimmer into the Dust layer (stays silent when Dust Mix = 0%; CLI: --shimmer).</p>
+              <p class="s-help" id="help-tonal_excite_dust">Lets loud sustained notes breathe extra air and vinyl shimmer into the Dust layer (stays silent when Dust Mix = 0%<span class="cli-hint">; CLI: <span class="nowrap">--shimmer</span></span>).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="tonal_nonlinear" data-default="1">
               <div class="s-head">
@@ -888,7 +890,7 @@
                 <button type="button" class="s-val" id="v-tonal_nonlinear" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Body FX Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-tonal_nonlinear" min="0" max="1" step="0.01" value="1" aria-describedby="help-tonal_nonlinear">
-              <p class="s-help" id="help-tonal_nonlinear">Scales Stage 4 squeeze, glitch stepping, and warmth applied to pitched Body tones (CLI: --body-fx / --tonal-nl).</p>
+              <p class="s-help" id="help-tonal_nonlinear">Scales Stage 4 squeeze, glitch stepping, and warmth applied to pitched Body tones<span class="cli-hint"> (CLI: <span class="nowrap">--body-fx</span> / <span class="nowrap">--tonal-nl</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="transient_nonlinear" data-default="1">
               <div class="s-head">
@@ -899,7 +901,7 @@
                 <button type="button" class="s-val" id="v-transient_nonlinear" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits FX Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-transient_nonlinear" min="0" max="1" step="0.01" value="1" aria-describedby="help-transient_nonlinear">
-              <p class="s-help" id="help-transient_nonlinear">Set to 0% to keep raw transient drum attacks completely untouched while saturating Body and Dust (CLI: --hits-fx / --transient-nl).</p>
+              <p class="s-help" id="help-transient_nonlinear">Set to 0% to keep raw transient drum attacks completely untouched while saturating Body and Dust<span class="cli-hint"> (CLI: <span class="nowrap">--hits-fx</span> / <span class="nowrap">--transient-nl</span>)</span>.</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="dust_nonlinear" data-default="1">
               <div class="s-head">
@@ -910,7 +912,7 @@
                 <button type="button" class="s-val" id="v-dust_nonlinear" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Dust FX Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-dust_nonlinear" min="0" max="1" step="0.01" value="1" aria-describedby="help-dust_nonlinear">
-              <p class="s-help" id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed (CLI: --dust-fx / --dust-nl).</p>
+              <p class="s-help" id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed<span class="cli-hint"> (CLI: <span class="nowrap">--dust-fx</span> / <span class="nowrap">--dust-nl</span>)</span>.</p>
             </div>
             <label class="ceiling-check ceiling-check-full" title="Skips dynamic squeeze compression on Hits while still allowing harmonic warmth when Hits FX Mix > 0% (CLI: --bypass-hits-squeeze)">
               <input type="checkbox" id="preserve-transient-crest" aria-describedby="help-preserve-transient-crest">
@@ -930,7 +932,7 @@
                   <button type="button" class="s-val" id="v-body_squeeze" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset to Auto"><span class="sr-only">Edit Body Squeeze Override: </span><span class="s-val-text">Auto</span></button>
                 </div>
                 <input type="range" id="s-body_squeeze" min="0" max="1" step="0.01" value="0" aria-describedby="help-body_squeeze">
-                <p class="s-help" id="help-body_squeeze">Overrides Per-Band Squeeze for pitched Body tones only (Auto = follows Per-Band Squeeze; CLI: --body-squeeze).</p>
+                <p class="s-help" id="help-body_squeeze">Overrides Per-Band Squeeze for pitched Body tones only (Auto = follows Per-Band Squeeze<span class="cli-hint">; CLI: <span class="nowrap">--body-squeeze</span></span>).</p>
               </div>
               <div class="slider-row" data-group="nonlinear" data-param="body_warmth" data-default="0" data-optional="true" data-override-active="false">
                 <div class="s-head">
@@ -941,7 +943,7 @@
                   <button type="button" class="s-val" id="v-body_warmth" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset to Auto"><span class="sr-only">Edit Body Warmth Override: </span><span class="s-val-text">Auto</span></button>
                 </div>
                 <input type="range" id="s-body_warmth" min="0" max="4" step="0.01" value="0" aria-describedby="help-body_warmth">
-                <p class="s-help" id="help-body_warmth">Overrides Harmonic Warmth Drive for pitched Body tones only (Auto = follows Harmonic Warmth Drive; CLI: --body-warmth).</p>
+                <p class="s-help" id="help-body_warmth">Overrides Harmonic Warmth Drive for pitched Body tones only (Auto = follows Harmonic Warmth Drive<span class="cli-hint">; CLI: <span class="nowrap">--body-warmth</span></span>).</p>
               </div>
               <div class="slider-row" data-group="nonlinear" data-param="hits_squeeze" data-default="0" data-optional="true" data-override-active="false">
                 <div class="s-head">
@@ -952,7 +954,7 @@
                   <button type="button" class="s-val" id="v-hits_squeeze" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset to Auto"><span class="sr-only">Edit Hits Squeeze Override: </span><span class="s-val-text">Auto</span></button>
                 </div>
                 <input type="range" id="s-hits_squeeze" min="0" max="1" step="0.01" value="0" aria-describedby="help-hits_squeeze">
-                <p class="s-help" id="help-hits_squeeze">Overrides Per-Band Squeeze for percussive Hits only (Auto = follows Per-Band Squeeze; CLI: --hits-squeeze).</p>
+                <p class="s-help" id="help-hits_squeeze">Overrides Per-Band Squeeze for percussive Hits only (Auto = follows Per-Band Squeeze<span class="cli-hint">; CLI: <span class="nowrap">--hits-squeeze</span></span>).</p>
               </div>
               <div class="slider-row" data-group="nonlinear" data-param="hits_warmth" data-default="0" data-optional="true" data-override-active="false">
                 <div class="s-head">
@@ -963,7 +965,7 @@
                   <button type="button" class="s-val" id="v-hits_warmth" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset to Auto"><span class="sr-only">Edit Hits Warmth Override: </span><span class="s-val-text">Auto</span></button>
                 </div>
                 <input type="range" id="s-hits_warmth" min="0" max="4" step="0.01" value="0" aria-describedby="help-hits_warmth">
-                <p class="s-help" id="help-hits_warmth">Overrides Harmonic Warmth Drive for percussive Hits only (Auto = follows Harmonic Warmth Drive; CLI: --hits-warmth).</p>
+                <p class="s-help" id="help-hits_warmth">Overrides Harmonic Warmth Drive for percussive Hits only (Auto = follows Harmonic Warmth Drive<span class="cli-hint">; CLI: <span class="nowrap">--hits-warmth</span></span>).</p>
               </div>
               <div class="slider-row" data-group="nonlinear" data-param="dust_squeeze" data-default="0" data-optional="true" data-override-active="false">
                 <div class="s-head">
@@ -974,7 +976,7 @@
                   <button type="button" class="s-val" id="v-dust_squeeze" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset to Auto"><span class="sr-only">Edit Dust Squeeze Override: </span><span class="s-val-text">Auto</span></button>
                 </div>
                 <input type="range" id="s-dust_squeeze" min="0" max="1" step="0.01" value="0" aria-describedby="help-dust_squeeze">
-                <p class="s-help" id="help-dust_squeeze">Overrides Per-Band Squeeze for Dust air/texture only (Auto = follows Per-Band Squeeze; CLI: --dust-squeeze).</p>
+                <p class="s-help" id="help-dust_squeeze">Overrides Per-Band Squeeze for Dust air/texture only (Auto = follows Per-Band Squeeze<span class="cli-hint">; CLI: <span class="nowrap">--dust-squeeze</span></span>).</p>
               </div>
               <div class="slider-row" data-group="nonlinear" data-param="dust_warmth" data-default="0" data-optional="true" data-override-active="false">
                 <div class="s-head">
@@ -985,7 +987,7 @@
                   <button type="button" class="s-val" id="v-dust_warmth" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset to Auto"><span class="sr-only">Edit Dust Warmth Override: </span><span class="s-val-text">Auto</span></button>
                 </div>
                 <input type="range" id="s-dust_warmth" min="0" max="4" step="0.01" value="0" aria-describedby="help-dust_warmth">
-                <p class="s-help" id="help-dust_warmth">Overrides Harmonic Warmth Drive for Dust air/texture only (Auto = follows Harmonic Warmth Drive; CLI: --dust-warmth).</p>
+                <p class="s-help" id="help-dust_warmth">Overrides Harmonic Warmth Drive for Dust air/texture only (Auto = follows Harmonic Warmth Drive<span class="cli-hint">; CLI: <span class="nowrap">--dust-warmth</span></span>).</p>
               </div>
             </div>
             <div id="hits-squeeze-warn" class="s-warn" hidden role="status">
@@ -1015,7 +1017,7 @@
                 <button type="button" class="s-val" id="v-output_gain_db" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Master Output Gain: </span><span class="s-val-text">0.0 dB</span></button>
               </div>
               <input type="range" id="s-output_gain_db" min="-24" max="12" step="0.1" value="0" aria-describedby="help-output_gain_db">
-              <p class="s-help" id="help-output_gain_db">Clean volume trim before the safety peak limiter (CLI: --output-gain-db).</p>
+              <p class="s-help" id="help-output_gain_db">Clean volume trim before the safety peak limiter<span class="cli-hint"> (CLI: <span class="nowrap">--output-gain-db</span>)</span>.</p>
             </div>
             <label class="ceiling-check" title="Bypasses safety peak limiter; WebAudio auditions at safe speaker and headphone volume while 32-bit Float export retains >0 dBFS headroom (CLI: --bypass-ceiling)">
               <input type="checkbox" id="bypass-ceiling" aria-describedby="help-bypass-ceiling">
@@ -1058,24 +1060,24 @@
 
     <div id="panel-shortcuts-tab" role="tabpanel" aria-labelledby="tab-shortcuts-btn" hidden>
       <dl class="shortcuts-list">
-        <div><dt><kbd>Space</kbd></dt><dd>Play / Pause audition (loads demo automatically if empty)</dd></div>
-        <div><dt><kbd>A</kbd> / <kbd>B</kbd> / <kbd>N</kbd></dt><dd>Gaplessly switch Dry (Original), Wet (Sculpted), or What Changed (subtracts Original from Sculpted so silence / &ldquo;null&rdquo; = zero change)</dd></div>
-        <div><dt><kbd>L</kbd></dt><dd>Toggle playback loop</dd></div>
-        <div><dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Solo on Body / Hits / Dust layer</dd></div>
-        <div><dt><kbd>Shift+1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Mute on Body / Hits / Dust layer</dd></div>
-        <div><dt><kbd>Shift+M</kbd></dt><dd>Mutate unlocked sculpting sliders by selected intensity</dd></div>
-        <div><dt><kbd>Shift+B</kbd> / <kbd>Shift+D</kbd></dt><dd>Bounce current sculpted mix into Slot A (Host) or Slot B (Donor)</dd></div>
-        <div><dt><kbd>Shift+U</kbd></dt><dd>Undo last bounce on Host or Donor</dd></div>
-        <div><dt><kbd>Shift+S</kbd></dt><dd>Swap Slot A (Host) and Slot B (Donor) in memory</dd></div>
-        <div><dt><kbd>R</kbd> / <kbd>Alt+Click</kbd> / Double-click track</dt><dd>Reset focused or clicked slider to default</dd></div>
-        <div><dt><kbd>Shift+R</kbd></dt><dd>Reset all controls to neutral defaults</dd></div>
-        <div><dt><kbd>Cmd/Ctrl+Z</kbd> / <kbd>Cmd/Ctrl+Shift+Z</kbd></dt><dd>Undo / Redo parameter edit</dd></div>
-        <div><dt><kbd>Shift+Click</kbd> Snap A/B</dt><dd>Overwrite existing Snapshot A or Snapshot B</dd></div>
-        <div><dt><kbd>Shift+Drag</kbd> / <kbd>Shift+Arrow</kbd></dt><dd>Fine 0.1× sub-step slider drag / coarse 10× keyboard step</dd></div>
-        <div><dt><kbd>Alt+Arrow</kbd></dt><dd>Fine 0.1× keyboard step on focused slider</dd></div>
-        <div><dt>Canvas <kbd>←</kbd> / <kbd>→</kbd></dt><dd>Inspect 48 ERB bands or waveform bins via keyboard</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Space</kbd></dt><dd>Play / Pause audition (loads demo automatically if empty)</dd></div>
+        <div><dt class="shortcut-keys"><kbd>A</kbd> / <kbd>B</kbd> / <kbd>N</kbd></dt><dd>Gaplessly switch Dry (Original), Wet (Sculpted), or What Changed (subtracts Original from Sculpted so silence / &ldquo;null&rdquo; = zero change)</dd></div>
+        <div><dt class="shortcut-keys"><kbd>L</kbd></dt><dd>Toggle playback loop</dd></div>
+        <div><dt class="shortcut-keys"><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Solo on Body / Hits / Dust layer</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Shift+1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Mute on Body / Hits / Dust layer</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Shift+M</kbd></dt><dd>Mutate unlocked sculpting sliders by selected intensity</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Shift+B</kbd> / <kbd>Shift+D</kbd></dt><dd>Bounce current sculpted mix into Slot A (Host) or Slot B (Donor)</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Shift+U</kbd></dt><dd>Undo last bounce on Host or Donor</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Shift+S</kbd></dt><dd>Swap Slot A (Host) and Slot B (Donor) in memory</dd></div>
+        <div><dt class="shortcut-keys"><kbd>R</kbd> / <kbd>Alt+Click</kbd> / Double-click track</dt><dd>Reset focused or clicked slider to default</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Shift+R</kbd></dt><dd>Reset all controls to neutral defaults</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Cmd/Ctrl+Z</kbd> / <kbd>Cmd/Ctrl+Shift+Z</kbd></dt><dd>Undo / Redo parameter edit</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Shift+Click</kbd> Snap A/B</dt><dd>Overwrite existing Snapshot A or Snapshot B</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Shift+Drag</kbd> / <kbd>Shift+Arrow</kbd></dt><dd>Fine 0.1× sub-step slider drag / coarse 10× keyboard step</dd></div>
+        <div><dt class="shortcut-keys"><kbd>Alt+Arrow</kbd></dt><dd>Fine 0.1× keyboard step on focused slider</dd></div>
+        <div><dt class="shortcut-keys">Canvas <kbd>←</kbd> / <kbd>→</kbd></dt><dd>Inspect 48 ERB bands or waveform bins via keyboard</dd></div>
         <div><dt>Click numeric readout</dt><dd>Type an exact numeric value inline (Enter confirms, Escape cancels)</dd></div>
-        <div><dt><kbd>?</kbd></dt><dd>Open or close this guide</dd></div>
+        <div><dt class="shortcut-keys"><kbd>?</kbd></dt><dd>Open or close this guide</dd></div>
       </dl>
     </div>
 

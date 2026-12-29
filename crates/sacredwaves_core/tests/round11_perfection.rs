@@ -210,19 +210,19 @@ fn web_ui_and_readme_round11_contracts() {
 
     // Item 2: Stage 4 per-layer FX help text leads with --body-fx / --hits-fx / --dust-fx
     assert!(index_html.contains(
-        r#"id="help-tonal_nonlinear">Scales Stage 4 squeeze, glitch stepping, and warmth applied to pitched Body tones (CLI: --body-fx / --tonal-nl).</p>"#
+        r#"id="help-tonal_nonlinear">Scales Stage 4 squeeze, glitch stepping, and warmth applied to pitched Body tones<span class="cli-hint"> (CLI: <span class="nowrap">--body-fx</span> / <span class="nowrap">--tonal-nl</span>)</span>.</p>"#
     ));
     assert!(index_html.contains(
-        r#"id="help-transient_nonlinear">Set to 0% to keep raw transient drum attacks completely untouched while saturating Body and Dust (CLI: --hits-fx / --transient-nl).</p>"#
+        r#"id="help-transient_nonlinear">Set to 0% to keep raw transient drum attacks completely untouched while saturating Body and Dust<span class="cli-hint"> (CLI: <span class="nowrap">--hits-fx</span> / <span class="nowrap">--transient-nl</span>)</span>.</p>"#
     ));
     assert!(index_html.contains(
-        r#"id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed (CLI: --dust-fx / --dust-nl).</p>"#
+        r#"id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed<span class="cli-hint"> (CLI: <span class="nowrap">--dust-fx</span> / <span class="nowrap">--dust-nl</span>)</span>.</p>"#
     ));
 
     // Item 5: warmth_asymmetry plain-English description in index.html
-    assert!(index_html.contains("Warmth Bias (Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite)"));
+    assert!(index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias</label>"#));
     assert!(index_html.contains(
-        "Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way; CLI: --warmth-bias)."
+        r#"Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite: Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way<span class="cli-hint">; CLI: <span class="nowrap">--warmth-bias</span></span>)."#
     ));
     assert!(!index_html.contains("odd-harmonic") && !index_html.contains("even-order"));
 
@@ -258,11 +258,11 @@ fn web_ui_and_readme_round11_contracts() {
 
     // Item 16: Consistent Sub-Bass Lock CLI citation
     assert!(index_html
-        .contains("(CLI: --sub-lock / --sub-clean · JSON: psycho.sub_clean_strength).</p>"));
+        .contains(r#"<span class="cli-hint"> (CLI: <span class="nowrap">--sub-lock</span> / <span class="nowrap">--sub-clean</span> · JSON: psycho.sub_clean_strength)</span>.</p>"#));
 
     // Item 17: Bell / Glass Dispersion sub-bass lock anchor note
     assert!(index_html.contains(
-        r#"id="help-dispersion_stretch">Stretches or compresses upper harmonic overtone spacing around the lowest tracked note (or lowest note above Sub Cutoff when Sub-Bass Lock is active) into bell or glass tones (CLI: --dispersion).</p>"#
+        r#"id="help-dispersion_stretch">Stretches or compresses upper harmonic overtone spacing around the lowest tracked note (or lowest note above Sub Cutoff when Sub-Bass Lock is active) into bell or glass tones (&gt;1.00x = wider bell/metallic overtones; &lt;1.00x = tighter harmonics<span class="cli-hint">; CLI: <span class="nowrap">--dispersion</span></span>).</p>"#
     ));
 
     // Item 3: Musician-first cents in Pitch Drift telemetry (.textContent) with ERB coordinate in .title
@@ -322,8 +322,8 @@ fn web_ui_and_readme_round11_contracts() {
     assert!(undo_edit_fn.contains("target?.focus();"));
 
     // Item 13: Exact 1.00x neutral grid point on curved sliders in both Standard and Extreme ranges
-    assert!(app_js.contains(r#"time_stretch: { type: "log", uiStep: 0.002, anchor: 1.0 }"#));
-    assert!(app_js.contains(r#"dispersion_stretch: { type: "log", uiStep: 0.002, anchor: 1.0 }"#));
+    assert!(app_js.contains(r#"time_stretch: { type: "log", uiStep: 0.0005, anchor: 1.0 }"#));
+    assert!(app_js.contains(r#"dispersion_stretch: { type: "log", uiStep: 0.0005, anchor: 1.0 }"#));
     assert!(app_js.contains("if (Math.abs(u - 0.5) < 1e-12) return curve.anchor;"));
     assert!(app_js.contains("return Math.abs(uiSteps - Math.round(uiSteps)) > 1e-3;"));
     for (min, max) in [(0.25, 8.0), (0.1, 12.0), (0.25, 3.0), (0.05, 8.0)] {
@@ -331,15 +331,15 @@ fn web_ui_and_readme_round11_contracts() {
         assert!((u_center - 0.5).abs() < 1e-12);
         let m_center = anchored_log_ui_to_model(0.5, min, max, 1.0);
         assert!((m_center - 1.0).abs() < 1e-12);
-        let m_below = anchored_log_ui_to_model(0.498, min, max, 1.0);
-        let m_above = anchored_log_ui_to_model(0.502, min, max, 1.0);
+        let m_below = anchored_log_ui_to_model(0.4995, min, max, 1.0);
+        let m_above = anchored_log_ui_to_model(0.5005, min, max, 1.0);
         assert!(m_below < 1.0 && m_above > 1.0);
-        // Simulate JS toFixed(6) round-trip grid check from setSliderModelValue + isOffGridValue
-        let step_u = 0.002_f64;
-        for k in [0_usize, 1, 125, 249, 250, 251, 500] {
+        // Simulate JS toFixed(8) round-trip grid check from setSliderModelValue + isOffGridValue
+        let step_u = 0.0005_f64;
+        for k in [0_usize, 1, 19, 500, 999, 1000, 1001, 2000] {
             let u_grid = (k as f64) * step_u;
             let model_rounded =
-                (anchored_log_ui_to_model(u_grid, min, max, 1.0) * 1e6).round() / 1e6;
+                (anchored_log_ui_to_model(u_grid, min, max, 1.0) * 1e8).round() / 1e8;
             let u_back = anchored_log_model_to_ui(model_rounded, min, max, 1.0);
             let residual_steps = (u_back / step_u - (u_back / step_u).round()).abs();
             assert!(

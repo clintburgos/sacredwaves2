@@ -320,7 +320,7 @@ fn web_ui_round19_static_and_behavioral_contracts() {
     // Static check: #help-roughness_boost cites (CLI: --grit / --roughness)
     assert!(
         index_html.contains(
-            r#"<p class="s-help" id="help-roughness_boost">Adds rapid 25–65 Hz amplitude flutter onto upper tones and air dust above Sub Cutoff (CLI: --grit / --roughness).</p>"#
+            r#"<p class="s-help" id="help-roughness_boost">Adds rapid 25–65 Hz amplitude flutter onto upper tones and air dust above Sub Cutoff<span class="cli-hint"> (CLI: <span class="nowrap">--grit</span> / <span class="nowrap">--roughness</span>)</span>.</p>"#
         ),
         "#help-roughness_boost must cite (CLI: --grit / --roughness)"
     );

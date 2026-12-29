@@ -133,7 +133,7 @@ fn web_ui_round15_contracts_and_behavioral_harness() {
     ));
     assert!(index_html.contains(r#"<label for="s-clash_unified">Chord Smooth ↔ Clash</label>"#));
     assert!(index_html.contains(
-        "Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity)."
+        r#"Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift<span class="cli-hint"> (Dissonance Gravity · CLI: <span class="nowrap">--dissonance</span> / <span class="nowrap">--blend-clash</span> · JSON: psycho.dissonance_gravity)</span>."#
     ));
     assert!(index_html.contains(
         "via Chord Smooth ↔ Clash (CLI: <code>--dissonance</code> / <code>--blend-clash</code>)"

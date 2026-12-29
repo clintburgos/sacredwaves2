@@ -148,7 +148,7 @@ fn web_ui_round21_static_and_behavioral_harness() {
     // 1. Plain-English #help-pitch_shift_erb and arrow-key canvas readout copy
     assert!(
         index_html.contains(
-            "Semitones keeps chords and melodies in tune; ERB Warp shifts along ear-spaced pitch bands, bending overtones into metallic bell or glass timbres (CLI: --pitch-semitones / --pitch-erb)."
+            r#"Semitones keeps chords and melodies in tune; ERB Warp shifts along ear-spaced pitch bands, bending overtones into metallic bell or glass timbres<span class="cli-hint"> (CLI: <span class="nowrap">--pitch-semitones</span> / <span class="nowrap">--pitch-erb</span>)</span>."#
         ),
         "#help-pitch_shift_erb must contain Round 21 plain-English copy"
     );

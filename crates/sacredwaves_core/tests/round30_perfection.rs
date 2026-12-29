@@ -991,9 +991,9 @@ fn round30_web_html_and_css_contracts() {
     );
     assert!(
         index_html.contains(
-            "Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity"
+            r#"Dissonance Gravity · CLI: <span class="nowrap">--dissonance</span> / <span class="nowrap">--blend-clash</span> · JSON: psycho.dissonance_gravity"#
         ),
-        "#help-clash_unified must retain Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity"
+        "#help-clash_unified must retain Dissonance Gravity"
     );
 
     // 4. CSS contracts: @media (max-width: 1400px), no @media (max-width: 1260px), inline-flex, [hidden]

@@ -904,12 +904,37 @@ fn cli_round8_fx_aliases_preset_order_mirror_notes_and_telemetry_labels() {
     assert!(p7_full.status.success());
     let p7_full_str = String::from_utf8_lossy(&p7_full.stdout);
     assert!(
-        p7_full_str.contains("(mirrored with psycho.sub_clean_strength)"),
+        p7_full_str.contains(
+            "(deprecated v0.1 struct/input mirror of psycho.sub_clean_strength; omitted from canonical JSON)"
+        ),
         "missing sub_lock mirror note in presets --full:\n{p7_full_str}"
     );
     assert!(
-        p7_full_str.contains("(mirrored with psycho.dissonance_gravity)"),
+        p7_full_str.contains(
+            "(deprecated v0.1 struct/input mirror of psycho.dissonance_gravity; omitted from canonical JSON)"
+        ),
         "missing blend_clash mirror note in presets --full:\n{p7_full_str}"
+    );
+
+    let glass_full = Command::new(bin())
+        .args(["presets", "glass_bell", "--full"])
+        .output()
+        .unwrap();
+    assert!(glass_full.status.success());
+    let glass_full_str = String::from_utf8_lossy(&glass_full.stdout);
+    assert!(
+        glass_full_str.contains("macros.sub_lock")
+            && glass_full_str.contains(
+                "(deprecated v0.1 struct/input mirror of psycho.sub_clean_strength; omitted from canonical JSON)"
+            ),
+        "missing sub_lock mirror note in presets glass_bell --full:\n{glass_full_str}"
+    );
+    assert!(
+        glass_full_str.contains("macros.blend_clash")
+            && glass_full_str.contains(
+                "(deprecated v0.1 struct/input mirror of psycho.dissonance_gravity; omitted from canonical JSON)"
+            ),
+        "missing blend_clash mirror note in presets glass_bell --full:\n{glass_full_str}"
     );
 
     // 4. analyze "Body+Hits hold" output, analyze --help --fast description, and unified qualitative labels

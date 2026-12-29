@@ -210,8 +210,8 @@ fn web_ui_and_readme_round8_contracts() {
     assert!(!app_js.contains(r#"clash_unified: "Clash""#));
 
     // 3. Fine 0.0004 tolerance, 3-decimal sub-cent formatting, Dry playback, clipping guard, exclusive active highlight (P02, P17, P18, P19, P21, P22)
-    assert!(app_js.contains(r#"time_stretch: { type: "log", uiStep: 0.002, anchor: 1.0 }"#));
-    assert!(app_js.contains(r#"dispersion_stretch: { type: "log", uiStep: 0.002, anchor: 1.0 }"#));
+    assert!(app_js.contains(r#"time_stretch: { type: "log", uiStep: 0.0005, anchor: 1.0 }"#));
+    assert!(app_js.contains(r#"dispersion_stretch: { type: "log", uiStep: 0.0005, anchor: 1.0 }"#));
     assert!(app_js.contains("cleanZero(rawN, 0.0004)"));
     assert!(app_js.contains("hasSubCentPrecision"));
     assert!(app_js.contains(".toFixed(hasSubCentPrecision(v, d) ? 3 : 2)"));

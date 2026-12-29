@@ -77,7 +77,7 @@ fn round23_static_ui_and_demo_fixture_contracts() {
     );
     assert!(
         index_html.contains(
-            "Tilts tonal Body brightness around 1 kHz (negative = dark/warm, positive = airy/bright) while honoring Sub-Bass Lock (±6.0 dB per ±15 ear-bands around 1 kHz; CLI: --tone-tilt)."
+            r#"Tilts tonal Body brightness around 1 kHz (negative = dark/warm, positive = airy/bright) while honoring Sub-Bass Lock (±6.0 dB per ±15 ear-bands around 1 kHz<span class="cli-hint">; CLI: <span class="nowrap">--tone-tilt</span></span>)."#
         ),
         "#help-tone_body_tilt must document ±6.0 dB per ±15 ear-bands around 1 kHz"
     );
@@ -662,7 +662,8 @@ async function bootFreshApp({ customFetch = null, customDecode = null } = {}) {
 
   // updateSlotUi("host", null) while dismissed keeps dismissed wording
   sw.updateSlotUi('host', makeSlotPayload('host', 'demo:corner1_percussive'));
-  assert(sw.els.hostMeta.textContent.includes('demo:corner1_percussive'));
+  assert(sw.els.hostMeta.textContent.includes('Demo 1 · Boom-Bap Drum & Sub Loop'));
+  assert(sw.els.hostMeta.title.includes('demo:corner1_percussive'));
   sw.updateSlotUi('host', null);
   assert.strictEqual(sw.els.hostMeta.textContent, DISMISSED_HOST_META);
 

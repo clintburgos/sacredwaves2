@@ -476,12 +476,12 @@ fn round27_web_html_and_css_contracts() {
     // 1. Sub-Bass Lock and Chord Smooth <-> Clash help strings
     assert!(
         index_html.contains(
-            r#"id="help-sub_lock_unified">Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid even during heavy chord or lo-fi edits (CLI: --sub-lock / --sub-clean · JSON: psycho.sub_clean_strength).</p>"#
+            r#"id="help-sub_lock_unified">Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid even during heavy chord or lo-fi edits<span class="cli-hint"> (CLI: <span class="nowrap">--sub-lock</span> / <span class="nowrap">--sub-clean</span> · JSON: psycho.sub_clean_strength)</span>.</p>"#
         ),
         "#help-sub_lock_unified must include canonical JSON key psycho.sub_clean_strength"
     );
     assert!(
-        index_html.contains("(Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>"),
+        index_html.contains(r#"<span class="cli-hint"> (Dissonance Gravity · CLI: <span class="nowrap">--dissonance</span> / <span class="nowrap">--blend-clash</span> · JSON: psycho.dissonance_gravity)</span>.</p>"#),
         "#help-clash_unified must include canonical JSON key psycho.dissonance_gravity"
     );
 

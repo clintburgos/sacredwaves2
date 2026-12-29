@@ -313,12 +313,10 @@ fn web_ui_round9_contracts() {
         r#"Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid"#
     ));
     assert!(index_html.contains(r#"<label for="s-clash_unified">Chord Smooth ↔ Clash</label>"#));
-    assert!(index_html.contains("(Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity)"));
-    assert!(
-        index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias (Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite)</label>"#)
-    );
+    assert!(index_html.contains(r#"(Dissonance Gravity · CLI: <span class="nowrap">--dissonance</span> / <span class="nowrap">--blend-clash</span> · JSON: psycho.dissonance_gravity)"#));
+    assert!(index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias</label>"#));
     assert!(index_html.contains(
-        "Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way; CLI: --warmth-bias)."
+        r#"Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite: Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way<span class="cli-hint">; CLI: <span class="nowrap">--warmth-bias</span></span>)."#
     ));
     assert!(!index_html.contains("odd-harmonic") && !index_html.contains("even-order"));
     assert!(index_html.contains("note and overtone pitches"));
@@ -495,7 +493,7 @@ fn web_ui_and_core_round10_contracts() {
         r#"id="export-24-btn" class="btn btn-primary btn-compact""#,
         r#"id="pull-patch-btn" class="btn btn-ghost btn-compact" title="Pull latest patch pushed by an external Python or Max/MSP script">Sync Script Patch</button>"#,
         "Exact sound difference between Wet and Dry (-300 dB = identical) when Time Stretch is 1.00x",
-        "Transfers Donor's natural pitch wobble and vibrato onto Host sustained tones (requires tonal content in both Host and Donor; CLI: --drift).",
+        r#"Transfers Donor's natural pitch wobble and vibrato onto Host sustained tones (requires tonal content in both Host and Donor<span class="cli-hint">; CLI: <span class="nowrap">--drift</span></span>)."#,
         "Sculpt Presets shape Stages 2–5 and preserve Stage 1 blend in Chimera mode",
         "Chimera Recipes load full Stage 1–5 cross-graft patches",
         "Additive Solo Body (Key: 1 — combine multiple [S] buttons, or click Body Only for 1-click exclusive solo)",
@@ -637,7 +635,7 @@ fn web_ui_and_core_round10_contracts() {
     for needle in [
         r#"json.bit_depth === "32f" || json.bit_depth === 32"#,
         r#""32-bit Float""#,
-        "`~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)}`",
+        "`~${inOct.toFixed(1)} octaves · ${spreadTag(p.spectral_spread_erb)}`",
         "const spreadTitleBase = `${spreadTipPrefix} (${p.spectral_spread_erb.toFixed(2)} ERB)`;",
         "return `${stSign}${st.toFixed(decimals)} st (~${erbSign}${erbApprox.toFixed(2)} ear-bands)`;",
         "readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB ear-band shift) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;",

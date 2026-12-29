@@ -45,8 +45,8 @@
     body_warmth: { type: "linquad", linear: 0.25, uiStep: 0.01 },
     hits_warmth: { type: "linquad", linear: 0.25, uiStep: 0.01 },
     dust_warmth: { type: "linquad", linear: 0.25, uiStep: 0.01 },
-    time_stretch: { type: "log", uiStep: 0.002, anchor: 1.0 },
-    dispersion_stretch: { type: "log", uiStep: 0.002, anchor: 1.0 },
+    time_stretch: { type: "log", uiStep: 0.0005, anchor: 1.0 },
+    dispersion_stretch: { type: "log", uiStep: 0.0005, anchor: 1.0 },
     squeeze_ratio: { type: "log" },
   };
   const STAGE_LABELS = {
@@ -161,6 +161,8 @@
     mode: "single",
     demoLoading: false,
     extremePhysics: false,
+    showCliHints: false,
+    pendingClampNotice: null,
     pitchUnit: "st",
     pitchSecondaryVal: 0,
     pitchHasBoth: false,
@@ -352,6 +354,8 @@
     scalePeakBtn: document.getElementById("scale-peak-btn"),
     scaleSharedBtn: document.getElementById("scale-shared-btn"),
     legendSubLabel: document.getElementById("legend-sub-label"),
+    legendHostLabel: document.getElementById("legend-host-label"),
+    legendSculptedLabel: document.getElementById("legend-sculpted-label"),
     legendLayers: document.querySelector(".leg-layers"),
     legendDelta: document.querySelector(".leg-delta"),
     legendHost: document.querySelector(".telemetry-legend .swatch-host")?.parentElement,
@@ -443,11 +447,13 @@
     importPatchBtn: document.getElementById("import-patch-btn"),
     importPatchFile: document.getElementById("import-patch-file"),
     pullPatchBtn: document.getElementById("pull-patch-btn"),
+    toggleCliHintsBtn: document.getElementById("toggle-cli-hints-btn"),
     resetIdentityBtn: document.getElementById("reset-identity-btn"),
 
     chambersGrid: document.getElementById("chambers-grid"),
     pitchUnitToggle: document.getElementById("pitch-unit-toggle"),
     pitchUnitLabel: document.getElementById("pitch-unit-label"),
+    inlineExtremeTimeBtn: document.getElementById("inline-extreme-time-btn"),
     subMonoFold: document.getElementById("sub-mono-fold"),
     subBypassExemptBadge: document.getElementById("sub-bypass-exempt-badge"),
     preserveTransientCrest: document.getElementById("preserve-transient-crest"),
@@ -666,7 +672,7 @@
     if (!input) return;
     const { min, max, step } = getModelBounds(row);
     const clamped = Math.min(max, Math.max(min, modelVal));
-    const exactRounded = Number(clamped.toFixed(6));
+    const exactRounded = Number(clamped.toFixed(CURVED_PARAMS[param] ? 8 : 6));
     const offGrid = isOffGridValue(row, exactRounded);
     if (CURVED_PARAMS[param]) {
       input.min = "0";
@@ -784,6 +790,9 @@
           const stSign = st > 0 ? "+" : "";
           const decimals = Math.abs(st * 10 - Math.round(st * 10)) > 0.02 ? 2 : 1;
           const erbApprox = cleanZero(semitonesToErbDeltaAt1k(st), 0.005);
+          if (Math.abs(erbApprox) < 0.01) {
+            return `${stSign}${st.toFixed(decimals)} st`;
+          }
           const erbSign = erbApprox > 0 ? "+" : "";
           return `${stSign}${st.toFixed(decimals)} st (~${erbSign}${erbApprox.toFixed(2)} ear-bands)`;
         }
@@ -1401,7 +1410,7 @@
         const modelVal = CURVED_PARAMS[param]
           ? uiToModel(param, nextUi, getModelBounds(row).min, getModelBounds(row).max)
           : nextUi;
-        row.dataset.exactModelVal = String(Number(modelVal.toFixed(6)));
+        row.dataset.exactModelVal = String(Number(modelVal.toFixed(CURVED_PARAMS[param] ? 8 : 6)));
         if (isOptionalRow(row)) {
           row.dataset.overrideActive = "true";
         }
@@ -1450,6 +1459,14 @@
           }
           kbSnapBefore = null;
         }
+      };
+      row._clearPendingKbUndo = () => {
+        if (activeFlushKbUndo === flushRowKbUndo) activeFlushKbUndo = null;
+        if (kbUndoTimer) {
+          clearTimeout(kbUndoTimer);
+          kbUndoTimer = null;
+        }
+        kbSnapBefore = null;
       };
 
       input.addEventListener("focus", () => {
@@ -1503,7 +1520,7 @@
             const modelVal = CURVED_PARAMS[param]
               ? uiToModel(param, next, bounds.min, bounds.max)
               : next;
-            row.dataset.exactModelVal = String(Number(modelVal.toFixed(6)));
+            row.dataset.exactModelVal = String(Number(modelVal.toFixed(CURVED_PARAMS[param] ? 8 : 6)));
             if (isOptionalRow(row)) {
               row.dataset.overrideActive = "true";
             }
@@ -1538,6 +1555,8 @@
         if (input.disabled) return;
         ev.preventDefault();
         ev.stopPropagation();
+        row._clearPendingRangeDrag?.();
+        row._clearPendingKbUndo?.();
         const isSameRecentGesture =
           state.lastTrackUndoParam === param &&
           Date.now() - state.lastTrackUndoTime < 500 &&
@@ -1547,6 +1566,7 @@
           state.undoStack.length = Math.min(state.undoStack.length, state.gestureUndoBaseLen);
           const snap = state.gestureStartSnap;
           state.gestureStartSnap = null;
+          state.lastTrackUndoTime = 0;
           resetSingleSliderRow(row, null, snap);
         } else {
           resetSingleSliderRow(row);
@@ -1568,13 +1588,23 @@
       const readout = row.querySelector(".s-val");
       if (readout) {
         readout.addEventListener("keydown", handleRowResetKey);
-        readout.addEventListener("click", () => startInlineEdit(row, input, readout));
+        readout.addEventListener("click", (ev) => {
+          const until = Number(readout.dataset.suppressClickUntil || "0");
+          if (until && Date.now() < until) {
+            delete readout.dataset.suppressClickUntil;
+            ev?.preventDefault?.();
+            ev?.stopPropagation?.();
+            return;
+          }
+          startInlineEdit(row, input, readout);
+        });
       }
     }
   }
 
   function startInlineEdit(row, input, readout) {
     if (input.disabled) return;
+    delete readout.dataset.suppressClickUntil;
     const param = row.dataset.param;
     const isPct = PCT_PARAMS.has(param);
     const isOpt = isOptionalRow(row);
@@ -1717,6 +1747,7 @@
       if (ev.key === "Enter") {
         ev.preventDefault();
         ev.stopPropagation();
+        readout.dataset.suppressClickUntil = String(Date.now() + 200);
         finish(true, true);
       } else if (ev.key === "Escape") {
         ev.preventDefault();
@@ -1762,11 +1793,18 @@
     state.extremePhysics = Boolean(enabled);
     els.extremeCheck.checked = state.extremePhysics;
     els.extremeLabel.classList.toggle("is-extreme", state.extremePhysics);
+    if (els.inlineExtremeTimeBtn) {
+      els.inlineExtremeTimeBtn.hidden = state.extremePhysics;
+    }
     state.serverSculptWarnings = [];
     const clampedLabels = applySliderRanges(state.extremePhysics);
     updateGatedSliderStates();
-    if (notifyClamp && !state.extremePhysics && clampedLabels.length > 0) {
-      setStatus("ok", `Extreme Physics off — clamped to standard limits: ${clampedLabels.join(", ")}`);
+    if (!state.extremePhysics && notifyClamp && clampedLabels.length > 0) {
+      const clampMsg = `Extreme Physics off — clamped to standard limits: ${clampedLabels.join(", ")}`;
+      state.pendingClampNotice = clampMsg;
+      setStatus("ok", clampMsg);
+    } else {
+      state.pendingClampNotice = null;
     }
     return clampedLabels;
   }
@@ -1900,6 +1938,7 @@
 
   function applySculptParams(params, opts = {}) {
     if (!params) return;
+    state.pendingClampNotice = null;
     state.serverSculptWarnings = [];
     state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
     const { stickyExtreme = false } = opts;
@@ -2231,17 +2270,15 @@
 
   function updateLayerButtonStates() {
     if (!els.soloPresetButtons) return;
+    const mask = currentLayerMask();
     for (const btn of els.soloPresetButtons.querySelectorAll(".preset-btn")) {
       const slug = btn.dataset.slug;
       const soloLayer = LAYER_SOLO_PRESETS[slug];
       const baseName = btn.dataset.baseName || btn.textContent;
       const isSoloed =
         Boolean(soloLayer) &&
-        state.solo[soloLayer] === true &&
-        Object.keys(state.solo).every((k) => k === soloLayer || !state.solo[k]) &&
-        !state.mute.tonal &&
-        !state.mute.transients &&
-        !state.mute.dust;
+        Boolean(mask[soloLayer]) &&
+        Object.keys(mask).every((k) => k === soloLayer || !mask[k]);
       btn.classList.toggle("active", isSoloed);
       btn.setAttribute("aria-pressed", String(isSoloed));
       btn.textContent = baseName;
@@ -2251,9 +2288,15 @@
   const DEFAULT_PRESET_SUMMARY =
     "Hover, focus, or select a preset or recipe to read its plain-English description.";
 
+  function stripCliPresetTip(desc) {
+    return String(desc || "")
+      .replace(/\s*Tip:\s*on the CLI,\s*pass\s+--only-[^.]*\.?/i, "")
+      .trim();
+  }
+
   function previewPresetSummary(item) {
     if (!els.presetSummary || !item) return;
-    els.presetSummary.textContent = `Preview — ${item.name}: ${item.description}`;
+    els.presetSummary.textContent = `Preview — ${item.name}: ${stripCliPresetTip(item.description)}`;
     els.presetSummary.hidden = false;
   }
 
@@ -2289,7 +2332,7 @@
           : false;
         btn.classList.add("active");
         btn.textContent = mod ? `${baseName} (modified)` : baseName;
-        if (preset) activeDesc = `${preset.name}: ${preset.description}`;
+        if (preset) activeDesc = `${preset.name}: ${stripCliPresetTip(preset.description)}`;
       } else {
         btn.classList.remove("active");
         btn.textContent = baseName;
@@ -2317,7 +2360,7 @@
           : false;
         btn.classList.add("active");
         if (labelSpan) labelSpan.textContent = mod ? `${baseName} (modified)` : baseName;
-        if (recipe && !activeDesc) activeDesc = `${recipe.name}: ${recipe.description}`;
+        if (recipe && !activeDesc) activeDesc = `${recipe.name}: ${stripCliPresetTip(recipe.description)}`;
       } else {
         btn.classList.remove("active");
         if (labelSpan) labelSpan.textContent = baseName;
@@ -2327,7 +2370,7 @@
     if (!activeDesc && state.activePresetSlug && LAYER_SOLO_PRESETS[state.activePresetSlug]) {
       const soloPreset = state.presets.find((p) => p.slug === state.activePresetSlug);
       if (soloPreset) {
-        activeDesc = `${soloPreset.name}: ${soloPreset.description}`;
+        activeDesc = `${soloPreset.name}: ${stripCliPresetTip(soloPreset.description)}`;
       }
     }
     if (!activeDesc && els.soloPresetButtons) {
@@ -2337,7 +2380,7 @@
       if (activeSoloBtn) {
         const soloPreset = state.presets.find((p) => p.slug === activeSoloBtn.dataset.slug);
         if (soloPreset) {
-          activeDesc = `${soloPreset.name}: ${soloPreset.description}`;
+          activeDesc = `${soloPreset.name}: ${stripCliPresetTip(soloPreset.description)}`;
         }
       }
     }
@@ -2496,6 +2539,15 @@
     return Math.max(0, spreadErb / 3.5);
   }
 
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function renderTelemetry(slotData) {
     if (!slotData || !slotData.profile) return;
     const p = slotData.profile;
@@ -2506,8 +2558,6 @@
     const centroidTag = (hz) =>
       hz < 200 ? "Warm Low" : hz < 600 ? "Low-Mid" : hz < 2000 ? "Mid" : hz < 5000 ? "Presence" : "Air / Bright";
     const roughTag = (v) => (v < 0.05 ? "Smooth" : v < 0.15 ? "Mild" : v < 0.30 ? "Gritty" : "Harsh");
-    const corrTag = (v) =>
-      v >= 0.85 ? "Mono" : v >= 0.35 ? "Centered" : v >= -0.20 ? "Wide" : "Out-of-phase";
 
     const metricTip = (el, fallback) =>
       el?.closest?.(".metric")?.getAttribute?.("title") || fallback;
@@ -2528,12 +2578,14 @@
     const transPct = `${((p.transient_energy_ratio ?? 0) * 100).toFixed(1)}%`;
     const transBase = `${p.transient_density_hz.toFixed(2)} hits/s · ${transPct}`;
     const dustPct = `${(p.dust_energy_ratio * 100).toFixed(1)}%`;
-    const roughBase = `${p.roughness_index.toFixed(4)} (${roughTag(p.roughness_index)})`;
+    const inRoughPct = Math.round(p.roughness_index * 100);
+    const roughBase = `${inRoughPct}% (${roughTag(p.roughness_index)})`;
+    const roughTitleBase = `${p.roughness_index.toFixed(4)} (0..1 scale)`;
     const centroidHz = hzFromErb(p.mean_erb_centroid);
     const centroidBase = `~${Math.round(centroidHz)} Hz · ${centroidTag(centroidHz)}`;
     const centroidTitleBase = `${centroidTipPrefix} (${p.mean_erb_centroid.toFixed(2)} ERB)`;
     const inOct = approxOctaves(p.mean_erb_centroid, p.spectral_spread_erb);
-    const spreadBase = `~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)}`;
+    const spreadBase = `~${inOct.toFixed(1)} octaves · ${spreadTag(p.spectral_spread_erb)}`;
     const spreadTitleBase = `${spreadTipPrefix} (${p.spectral_spread_erb.toFixed(2)} ERB)`;
     const inCents = driftCents(p.mean_erb_centroid, p.drift_volatility);
     const driftBase = `~${inCents}¢ wobble`;
@@ -2543,15 +2595,30 @@
 
     if (r) {
       els.mTonal.textContent = `${tonalPct} → ${(r[0] * 100).toFixed(1)}%`;
+      els.mTonal.innerHTML = `${tonalPct} <span class="nowrap">→ ${(r[0] * 100).toFixed(1)}%</span>`;
+      const inDens = p.transient_density_hz;
       const outDens = sp ? sp.transientDensityHz : p.transient_density_hz;
-      els.mTransient.textContent = `${outDens.toFixed(2)} hits/s · ${transPct} → ${(r[1] * 100).toFixed(1)}%`;
+      const densChanged = Math.abs(inDens - outDens) >= 0.01;
+      const densPlain = densChanged
+        ? `${inDens.toFixed(2)}→${outDens.toFixed(2)} hits/s`
+        : `${outDens.toFixed(2)} hits/s`;
+      const densHtml = densChanged
+        ? `<span class="nowrap">${inDens.toFixed(2)}→${outDens.toFixed(2)} hits/s</span>`
+        : `${outDens.toFixed(2)} hits/s`;
+      els.mTransient.textContent = `${densPlain} · ${transPct} → ${(r[1] * 100).toFixed(1)}%`;
+      els.mTransient.innerHTML = `${densHtml} · ${transPct} <span class="nowrap">→ ${(r[1] * 100).toFixed(1)}%</span>`;
       els.mDust.textContent = `${dustPct} → ${(r[2] * 100).toFixed(1)}%`;
-      els.mRoughness.textContent = `${p.roughness_index.toFixed(4)} → ${r[3].toFixed(4)} (${roughTag(r[3])})`;
+      els.mDust.innerHTML = `${dustPct} <span class="nowrap">→ ${(r[2] * 100).toFixed(1)}%</span>`;
+      const outRoughPct = Math.round(r[3] * 100);
+      els.mRoughness.textContent = `${inRoughPct}% → ${outRoughPct}% (${roughTag(r[3])})`;
+      els.mRoughness.innerHTML = `${inRoughPct}% <span class="nowrap">→ ${outRoughPct}%</span> (${escapeHtml(roughTag(r[3]))})`;
+      els.mRoughness.title = `${p.roughness_index.toFixed(4)} → ${r[3].toFixed(4)} (0..1 scale)`;
     } else {
       els.mTonal.textContent = tonalPct;
       els.mTransient.textContent = transBase;
       els.mDust.textContent = dustPct;
       els.mRoughness.textContent = roughBase;
+      els.mRoughness.title = roughTitleBase;
     }
 
     if (sp) {
@@ -2559,10 +2626,13 @@
       const outOct = approxOctaves(sp.centroidErb, sp.spreadErb);
       const outCents = driftCents(sp.centroidErb, sp.driftVolatility);
       els.mCentroid.textContent = `${Math.round(centroidHz)}→${Math.round(outCentroidHz)} Hz · ${centroidTag(outCentroidHz)}`;
+      els.mCentroid.innerHTML = `<span class="nowrap">${Math.round(centroidHz)}→${Math.round(outCentroidHz)} Hz</span> · ${escapeHtml(centroidTag(outCentroidHz))}`;
       els.mCentroid.title = `${centroidTipPrefix} (${p.mean_erb_centroid.toFixed(2)} → ${sp.centroidErb.toFixed(2)} ERB)`;
-      els.mSpread.textContent = `~${inOct.toFixed(1)}→${outOct.toFixed(1)} oct · ${spreadTag(sp.spreadErb)}`;
+      els.mSpread.textContent = `~${inOct.toFixed(1)}→${outOct.toFixed(1)} octaves · ${spreadTag(sp.spreadErb)}`;
+      els.mSpread.innerHTML = `<span class="nowrap">~${inOct.toFixed(1)}→${outOct.toFixed(1)} octaves</span> · ${escapeHtml(spreadTag(sp.spreadErb))}`;
       els.mSpread.title = `${spreadTipPrefix} (${p.spectral_spread_erb.toFixed(2)} → ${sp.spreadErb.toFixed(2)} ERB)`;
       els.mDrift.textContent = `~${inCents}→${outCents}¢ wobble`;
+      els.mDrift.innerHTML = `<span class="nowrap">~${inCents}→${outCents}¢</span> wobble`;
       els.mDrift.title = `${driftTipPrefix} (${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB)`;
       if (els.mErbCoords) {
         els.mErbCoords.textContent =
@@ -2584,20 +2654,33 @@
     const outSub = computeSubRatioFromHist(state.sculptedHistogram);
     if (outSub !== null && state.sculptedHistogram.length > 0) {
       els.mSub.textContent = `${subBase} → ${(outSub * 100).toFixed(1)}%`;
+      els.mSub.innerHTML = `${escapeHtml(subBase)} <span class="nowrap">→ ${(outSub * 100).toFixed(1)}%</span>`;
     } else {
       els.mSub.textContent = subBase;
     }
 
     if (els.mSubCorr) {
+      const signedTwo = (v) => {
+        const clean = Math.abs(v) < 0.005 ? 0 : v;
+        return `${clean > 0 ? "+" : ""}${clean.toFixed(2)}`;
+      };
+      const corrLabel = (v) => {
+        if (v >= 0.995) return "100% Mono (1.00)";
+        if (v >= 0.85) return `Mono (${signedTwo(v)})`;
+        if (v >= 0.35) return `Centered (${signedTwo(v)})`;
+        if (v >= -0.20) return `Wide Stereo (${signedTwo(v)})`;
+        return `Phase Issue (${signedTwo(v)})`;
+      };
       const spCorr = sp && typeof sp.inputSubLrCorr === "number" ? sp.inputSubLrCorr : null;
       const inCorr = spCorr !== null ? spCorr : computeInputSubLrCorrFromSlot(slotData);
       const outCorr = sp && typeof sp.subLrCorr === "number" ? sp.subLrCorr : null;
       if (slotData.channels === 1) {
-        els.mSubCorr.textContent = "Mono (+1.00)";
+        els.mSubCorr.textContent = "100% Mono (1.00)";
       } else if (inCorr !== null && outCorr !== null) {
-        els.mSubCorr.textContent = `${inCorr.toFixed(2)} → ${outCorr.toFixed(2)} (${corrTag(outCorr)})`;
+        els.mSubCorr.textContent = `${corrLabel(inCorr)} → ${corrLabel(outCorr)}`;
+        els.mSubCorr.innerHTML = `${escapeHtml(corrLabel(inCorr))} <span class="nowrap">→ ${escapeHtml(corrLabel(outCorr))}</span>`;
       } else if (inCorr !== null) {
-        els.mSubCorr.textContent = `${inCorr.toFixed(2)} (${corrTag(inCorr)})`;
+        els.mSubCorr.textContent = corrLabel(inCorr);
       } else {
         els.mSubCorr.textContent = "--";
       }
@@ -2641,6 +2724,20 @@
     }
   }
 
+  function syncExportPrimaryButton() {
+    if (!els.export24Btn || !els.export32Btn) return;
+    const o = state.outputTelemetry;
+    const overCount = o ? (o.over0dbfsSamples || o.ceilingSamples || 0) : 0;
+    const peakDb = o && typeof o.peakDbfs === "number" ? o.peakDbfs : -300;
+    const prefer32 = Boolean(
+      o && isCeilingEffectivelyBypassed() && (overCount > 0 || peakDb > 0)
+    );
+    els.export24Btn.classList.toggle("btn-primary", !prefer32);
+    els.export24Btn.classList.toggle("btn-secondary", prefer32);
+    els.export32Btn.classList.toggle("btn-primary", prefer32);
+    els.export32Btn.classList.toggle("btn-secondary", !prefer32);
+  }
+
   function updateGainStagingStrip(pending = false) {
     if (state.host) {
       els.gsIn.textContent = `${state.host.peak_dbfs.toFixed(2)} / ${state.host.rms_dbfs.toFixed(2)} dBFS`;
@@ -2658,6 +2755,7 @@
     if (els.gainStrip) {
       els.gainStrip.classList.toggle("is-stale", state.gainStripStale);
     }
+    syncExportPrimaryButton();
 
     if (state.outputTelemetry) {
       const o = state.outputTelemetry;
@@ -2809,6 +2907,34 @@
     ctx.fillText(line2, cx, cy + 10, maxLineWidth);
   }
 
+  function drawInputPeakReferenceLine(ctx, padL, padT, w, h, topDb) {
+    const yZero = padT + (Math.min(48, topDb) / 48) * h;
+    ctx.strokeStyle = "rgba(125, 211, 252, 0.85)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(padL, yZero);
+    ctx.lineTo(padL + w, yZero);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const label = "0 dB (Input peak)";
+    const lx = padL + 8;
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    const textW =
+      typeof ctx.measureText === "function" ? ctx.measureText(label).width : label.length * 6.2;
+    const ty =
+      yZero - padT < 16
+        ? Math.min(padT + h - 4, Math.max(padT + 14, yZero + 11))
+        : Math.max(padT + 14, yZero - 4);
+    ctx.fillStyle = "rgba(15, 22, 34, 0.85)";
+    ctx.fillRect(lx - 3, ty - 10, textW + 6, 13);
+    ctx.fillStyle = "#bae6fd";
+    ctx.fillText(label, lx, ty);
+  }
+
   function drawHistogram() {
     const canvas = els.canvas;
     const ctx = canvas.getContext("2d");
@@ -2955,19 +3081,7 @@
     }
 
     if (hasInputHeadroom && topDb < 46) {
-      const yZero = padT + (Math.min(48, topDb) / 48) * h;
-      ctx.strokeStyle = "rgba(125, 211, 252, 0.85)";
-      ctx.lineWidth = 1;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.moveTo(padL, yZero);
-      ctx.lineTo(padL + w, yZero);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = "#bae6fd";
-      ctx.font = "10px ui-monospace, monospace";
-      ctx.textAlign = "left";
-      ctx.fillText("0 dB (Input peak)", padL + 4, Math.max(padT + 9, yZero - 3));
+      drawInputPeakReferenceLine(ctx, padL, padT, w, h, topDb);
     }
 
     drawCanvasBadgesAndHover(ctx, padL, padT, w, h, cssWidth, numBands);
@@ -3093,19 +3207,7 @@
       ctx.setLineDash([]);
 
       if (hasInputHeadroom && topDb < 46) {
-        const yZero = padT + (Math.min(48, topDb) / 48) * h;
-        ctx.strokeStyle = "rgba(125, 211, 252, 0.85)";
-        ctx.lineWidth = 1;
-        ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.moveTo(padL, yZero);
-        ctx.lineTo(padL + w, yZero);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = "#bae6fd";
-        ctx.font = "10px ui-monospace, monospace";
-        ctx.textAlign = "left";
-        ctx.fillText("0 dB (Input peak)", padL + 4, Math.max(padT + 9, yZero - 3));
+        drawInputPeakReferenceLine(ctx, padL, padT, w, h, topDb);
       }
     } else {
       drawCenteredCanvasPlaceholder(
@@ -3565,10 +3667,13 @@
         ? `Input ${inSec.toFixed(2)}s / Sculpted ${outSec.toFixed(2)}s`
         : `${outSec.toFixed(2)}s`;
       const toDb = (a) => (a > 1e-6 ? (20 * Math.log10(a)).toFixed(1) : "-120.0");
-      const inDb = toDb(b.inPeak);
-      const outDb = state.waveformEnvelope.length > 0 ? toDb(b.outPeak) : "--";
+      const inPeakDb = toDb(b.inPeak);
+      const inRmsDb = toDb(b.inRms ?? b.inPeak * 0.55);
+      const hasOut = state.waveformEnvelope.length > 0;
+      const outPeakDb = hasOut ? toDb(b.outPeak) : "--";
+      const outRmsDb = hasOut ? toDb(b.outRms ?? b.outPeak * 0.55) : "--";
       const ceilMark = b.outPeak >= 0.9999 ? " [>=0 dBFS]" : "";
-      els.canvasHoverReadout.textContent = `Bin ${idx + 1}/${bins.length} (${timeTxt}) · Input Peak: ${inDb} dBFS · Sculpted Peak: ${outDb} dBFS${ceilMark}`;
+      els.canvasHoverReadout.textContent = `Bin ${idx + 1}/${bins.length} (${timeTxt}) · In Peak ${inPeakDb} / RMS ${inRmsDb} · Out Peak ${outPeakDb} / RMS ${outRmsDb} dBFS${ceilMark}`;
       els.canvasHoverReadout.title = "";
       return;
     }
@@ -3657,7 +3762,7 @@
   function defaultCanvasReadoutText() {
     if (els.canvasHoverReadout) els.canvasHoverReadout.title = "";
     if (state.canvasView === "waveform") {
-      return "Hover or focus canvas (← / → arrow keys) to inspect time (s) and Input vs Sculpted Peak dBFS.";
+      return "Hover or focus canvas (← / → arrow keys) to inspect time (s) and Input vs Sculpted Peak & RMS dBFS.";
     }
     if (state.canvasView === "layers") {
       return "Hover or focus canvas (← / → arrow keys) to inspect frequency (Hz) and Body / Hits / Dust dB.";
@@ -3822,6 +3927,7 @@
     els.export16Btn.disabled = !readyToRender;
     els.export24Btn.disabled = !readyToRender;
     els.export32Btn.disabled = !readyToRender;
+    syncExportPrimaryButton();
 
     const hostDepth = state.host?.undo_depth ?? (state.host?.can_undo ? 1 : 0);
     const donorDepth = state.donor?.undo_depth ?? (state.donor?.can_undo ? 1 : 0);
@@ -3951,6 +4057,7 @@
       lineage.textContent = "";
       lineage.title = "";
       meta.classList.remove("is-trimmed");
+      meta.title = "";
       meta.textContent = slot === "host"
         ? unloadedHostMetaText()
         : "Optional in Single Sound mode; required for Stage 1 Source Blend (Chimera Graft).";
@@ -3997,6 +4104,15 @@
     }
 
     state[slot] = data;
+    const selectEl = slot === "host" ? els.hostFixture : els.donorFixture;
+    if (
+      selectEl &&
+      typeof data.path === "string" &&
+      data.path !== "" &&
+      Array.from(selectEl.options || []).some((o) => o.value === data.path)
+    ) {
+      selectEl.value = data.path;
+    }
     const badge = slot === "host" ? els.hostBadge : els.donorBadge;
     const meta = slot === "host" ? els.hostMeta : els.donorMeta;
     const lineage = slot === "host" ? els.hostLineage : els.donorLineage;
@@ -4018,12 +4134,36 @@
       lineage.title = data.bounced_from || "";
     }
 
+    const DEMO_DISPLAY_NAMES = {
+      "demo:corner1_percussive": "Demo 1 · Boom-Bap Drum & Sub Loop",
+      "demo:corner1": "Demo 1 · Boom-Bap Drum & Sub Loop",
+      "demo:corner2_polyphonic": "Demo 2 · Warm Electric-Piano Chord Progression",
+      "demo:corner2": "Demo 2 · Warm Electric-Piano Chord Progression",
+      "demo:corner3_microtexture": "Demo 3 · Skittering Creature Granular Foley",
+      "demo:corner3": "Demo 3 · Skittering Creature Granular Foley",
+      "demo:corner4_subbass": "Demo 4 · Deep Sub-Bass & Harmonic Pulse",
+      "demo:corner4": "Demo 4 · Deep Sub-Bass & Harmonic Pulse",
+    };
+    const displayPath = DEMO_DISPLAY_NAMES[data.path] || data.path;
+    const techParts = [
+      data.path,
+      `${data.duration_sec.toFixed(2)}s`,
+      `${data.sample_rate} Hz`,
+      `${data.channels}ch`,
+      `${data.tonal_tracks} tracked tones`,
+      `${data.transient_events} hits`,
+    ];
+    if (data.was_trimmed && typeof data.original_duration_sec === "number") {
+      techParts.push(`trimmed from ${data.original_duration_sec.toFixed(1)}s`);
+    }
+    meta.title = techParts.join(" · ");
+
     if (data.was_trimmed) {
       meta.classList.add("is-trimmed");
       meta.textContent = `Trimmed to ${data.duration_sec.toFixed(1)}s of ${data.original_duration_sec.toFixed(1)}s (set Max Sec = 0 for full clip) · ${data.tonal_tracks} tracked tones, ${data.transient_events} hits`;
     } else {
       meta.classList.remove("is-trimmed");
-      meta.textContent = `${data.path} — ${data.tonal_tracks} tracked tones, ${data.transient_events} hits`;
+      meta.textContent = `${displayPath} — ${data.tonal_tracks} tracked tones, ${data.transient_events} hits`;
     }
 
     if (slot === "donor" && els.donorTelemetrySummary && data.profile) {
@@ -5102,6 +5242,8 @@
           state.previewAbort = null;
           clearInterval(state.renderElapsedTimer);
           els.renderPreviewBtn.classList.remove("is-busy-btn");
+          if (els.cancelPreviewBtn) els.cancelPreviewBtn.hidden = true;
+          if (state.previewTimer !== null) return;
           els.renderMs.textContent = "Render: Cancelled";
           if (hasPriorRenderTelemetry()) {
             markGainStripStale();
@@ -5305,10 +5447,14 @@
         els.renderPreviewBtn.classList.remove("is-busy-btn");
         if (els.cancelPreviewBtn) els.cancelPreviewBtn.hidden = true;
       }
+      const clampNotice = state.pendingClampNotice;
+      state.pendingClampNotice = null;
       setStatus(
         "ok",
         state.serverSculptWarnings.length > 0
           ? `Preview ready — Note: ${state.serverSculptWarnings[0]}`
+          : clampNotice
+          ? `Preview ready — ${clampNotice}`
           : "Preview ready"
       );
     } catch (err) {
@@ -5319,6 +5465,7 @@
       if (els.cancelPreviewBtn) els.cancelPreviewBtn.hidden = true;
       if (err.name === "AbortError") {
         outcome = "cancelled";
+        if (state.previewTimer !== null) return;
         els.renderMs.textContent = "Render: Cancelled";
         if (hasPriorRenderTelemetry()) {
           markGainStripStale();
@@ -6495,6 +6642,9 @@
     triggerBrowserDownload(url, fname);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatus("ok", `Exported ${fname}`);
+    if (els.exportStatus) {
+      els.exportStatus.textContent = "Exported " + fname;
+    }
   }
 
   async function copyJsonPatch() {
@@ -7320,6 +7470,9 @@
         }
       } else {
         setStatus("ok", `Imported ${sourceLabel}`);
+        if (els.exportStatus) {
+          els.exportStatus.textContent = "Loaded " + sourceLabel + " (ready to preview or export)";
+        }
       }
       return true;
     } catch (err) {
@@ -7639,6 +7792,7 @@
         resetAfterBounce: Boolean(els.resetAfterBounce?.checked),
         canvasView: state.canvasView,
         scaleMode: state.scaleMode,
+        showCliHints: Boolean(state.showCliHints),
         onboardingDismissed: els.onboardingBanner.hidden,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -7675,6 +7829,9 @@
       }
       if (saved.scaleMode === "shared" || saved.scaleMode === "peak") {
         setScaleMode(saved.scaleMode, false);
+      }
+      if (typeof saved.showCliHints === "boolean") {
+        setShowCliHints(saved.showCliHints, false);
       }
       if (saved.params) {
         const preferredPitchUnit =
@@ -7740,7 +7897,13 @@
       els.legendDelta.hidden = !isDelta;
     }
     if (els.legendHost) els.legendHost.hidden = isLayers || isDelta;
+    if (els.legendHostLabel) {
+      els.legendHostLabel.textContent = isWave ? "Input Host (outer Peak / inner RMS)" : "Input Host";
+    }
     if (els.legendSculpted) els.legendSculpted.hidden = isLayers || isDelta;
+    if (els.legendSculptedLabel) {
+      els.legendSculptedLabel.textContent = isWave ? "Sculpted Output (outer Peak / inner RMS)" : "Sculpted Output";
+    }
     if (els.legendDonor) els.legendDonor.hidden = isLayers || isDelta || state.mode !== "chimera";
     if (els.legendSub) els.legendSub.hidden = isWave;
   }
@@ -7881,6 +8044,15 @@
     if (persist) saveLocalState();
   }
 
+  function setShowCliHints(enabled, persist = true) {
+    state.showCliHints = Boolean(enabled);
+    document.body?.classList?.toggle("show-cli-hints", state.showCliHints);
+    if (els.toggleCliHintsBtn) {
+      els.toggleCliHintsBtn.setAttribute("aria-pressed", String(state.showCliHints));
+    }
+    if (persist) saveLocalState();
+  }
+
   function syncLockPinsUi() {
     const pins = Array.from(document.querySelectorAll(".lock-pin"));
     let allLocked = pins.length > 0;
@@ -7942,7 +8114,7 @@
     btn.className = "preset-btn";
     btn.textContent = preset.name;
     btn.dataset.baseName = preset.name;
-    btn.title = preset.description;
+    btn.title = stripCliPresetTip(preset.description);
     btn.dataset.slug = preset.slug;
     btn.setAttribute("aria-pressed", "false");
     btn.addEventListener("mouseenter", () => previewPresetSummary(preset));
@@ -8168,7 +8340,7 @@
       btn.type = "button";
       btn.className = "preset-btn";
       btn.dataset.baseName = recipe.name;
-      btn.title = recipe.description;
+      btn.title = stripCliPresetTip(recipe.description);
       btn.dataset.slug = recipe.slug;
       btn.setAttribute("aria-pressed", "false");
 
@@ -8271,7 +8443,7 @@
           const strong = document.createElement("strong");
           strong.textContent = `${item.name}: `;
           li.appendChild(strong);
-          li.appendChild(document.createTextNode(item.description || ""));
+          li.appendChild(document.createTextNode(stripCliPresetTip(item.description || "")));
           ul.appendChild(li);
         }
         sec.appendChild(ul);
@@ -8295,6 +8467,17 @@
     const data = await res.json();
     const fixtures = data.fixtures || [];
     const exportsList = data.exports || [];
+    const isTortureSuite = (item) => {
+      if (!item) return false;
+      const re = /(^|[\/\\:])torture_suite([\/\\:]|$)/i;
+      return (
+        re.test(String(item.path || "")) ||
+        re.test(String(item.group || "")) ||
+        re.test(String(item.label || ""))
+      );
+    };
+    const filteredFixtures = fixtures.filter((f) => !isTortureSuite(f));
+    const filteredExports = exportsList.filter((ex) => !isTortureSuite(ex));
 
     const populateSelect = (selectEl, quickEl, slot) => {
       const prevVal = selectEl.value;
@@ -8308,7 +8491,7 @@
       const extraGroup = document.createElement("optgroup");
       extraGroup.label = "Fixtures Directory";
 
-      for (const f of fixtures) {
+      for (const f of filteredFixtures) {
         const opt = document.createElement("option");
         opt.value = f.path;
         opt.textContent = f.label;
@@ -8344,30 +8527,24 @@
       selectEl.appendChild(builtinGroup);
       if (extraGroup.children.length > 0) selectEl.appendChild(extraGroup);
 
-      if (exportsList.length > 0) {
-        const groups = new Map();
-        for (const ex of exportsList) {
-          const gName = ex.group || "top-level";
-          if (!groups.has(gName)) groups.set(gName, []);
-          groups.get(gName).push(ex);
+      if (filteredExports.length > 0) {
+        const og = document.createElement("optgroup");
+        og.label = "Saved Exports";
+        for (const ex of filteredExports) {
+          const opt = document.createElement("option");
+          opt.value = ex.path;
+          const displayLabel =
+            ex.group && ex.group !== "top-level" ? `${ex.group}/${ex.label}` : ex.label;
+          opt.textContent = `${displayLabel} (${(ex.bytes / 1024).toFixed(0)} KB)`;
+          og.appendChild(opt);
         }
-        for (const [gName, items] of groups.entries()) {
-          const og = document.createElement("optgroup");
-          og.label = gName === "top-level" ? "Exports (Newest First)" : `Exports / ${gName}`;
-          for (const ex of items) {
-            const opt = document.createElement("option");
-            opt.value = ex.path;
-            opt.textContent = `${ex.label} (${(ex.bytes / 1024).toFixed(0)} KB)`;
-            og.appendChild(opt);
-          }
-          selectEl.appendChild(og);
-        }
+        selectEl.appendChild(og);
       }
 
       if (prevVal && Array.from(selectEl.options).some((o) => o.value === prevVal)) {
         selectEl.value = prevVal;
-      } else if (fixtures.length > 0) {
-        selectEl.value = fixtures[0].path;
+      } else if (filteredFixtures.length > 0) {
+        selectEl.value = filteredFixtures[0].path;
       }
     };
 
@@ -8472,6 +8649,7 @@
 
   function updateSoloMuteUi() {
     const mask = currentLayerMask();
+    const anySilenced = !mask.tonal || !mask.transients || !mask.dust;
     for (const btn of document.querySelectorAll(".solo-btn")) {
       const layer = btn.dataset.layer;
       btn.setAttribute("aria-pressed", String(Boolean(state.solo[layer])));
@@ -8482,7 +8660,10 @@
     }
     for (const chip of document.querySelectorAll(".layer-chip")) {
       const layer = chip.dataset.layerChip;
-      if (layer) chip.classList.toggle("is-silenced", !mask[layer]);
+      if (layer) {
+        chip.classList.toggle("is-silenced", !mask[layer]);
+        chip.classList.toggle("is-active-layer", Boolean(mask[layer] && anySilenced));
+      }
     }
     drawHistogram();
   }
@@ -9155,6 +9336,25 @@
     if (els.pullPatchBtn) {
       els.pullPatchBtn.addEventListener("click", () => pullServerPatch({ onlyIfNewer: false, silent: false }));
     }
+    if (els.toggleCliHintsBtn) {
+      els.toggleCliHintsBtn.addEventListener("click", () => {
+        setShowCliHints(!state.showCliHints);
+        setStatus("ok", state.showCliHints ? "CLI / JSON flags shown" : "CLI / JSON flags hidden");
+      });
+    }
+    if (els.inlineExtremeTimeBtn) {
+      els.inlineExtremeTimeBtn.addEventListener("click", () => {
+        pushUndoSnapshot();
+        setExtremePhysics(true);
+        refreshPresetModifiedBadges();
+        markGainStripStale();
+        schedulePatchSync();
+        scheduleAutoPreview();
+        saveLocalState();
+        setStatus("ok", "Extreme Physics enabled — Time Stretch unlocked up to 12.00x");
+        document.getElementById("s-time_stretch")?.focus();
+      });
+    }
     window.addEventListener("focus", () => {
       pullServerPatch({ onlyIfNewer: true, silent: true });
     });
@@ -9277,6 +9477,11 @@
       let downTime = 0;
       let inputCount = 0;
       let wasDragged = false;
+      row._clearPendingRangeDrag = () => {
+        beforeDrag = null;
+        wasDragged = false;
+        inputCount = 0;
+      };
       input.addEventListener("pointerdown", (ev) => {
         if (!ev.shiftKey && !ev.altKey) {
           const now = Date.now();
@@ -9612,6 +9817,10 @@
     setPitchUnit(state.pitchUnit, false);
     setMonitorHpf(state.monitorHpf, false);
     setScaleMode(state.scaleMode, false);
+    setShowCliHints(false, false);
+    if (els.inlineExtremeTimeBtn) {
+      els.inlineExtremeTimeBtn.hidden = state.extremePhysics;
+    }
     syncLockPinsUi();
     setMode("single", { persist: false });
     bindEvents();

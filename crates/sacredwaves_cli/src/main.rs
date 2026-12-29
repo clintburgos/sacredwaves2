@@ -6733,11 +6733,11 @@ fn print_full_sculpt_params(p: &SculptParams) {
         fmt_json_f64(p.macros.dust_mix)
     );
     out_println!(
-        "  macros.sub_lock                 = {} (mirrored with psycho.sub_clean_strength)",
+        "  macros.sub_lock                 = {} (deprecated v0.1 struct/input mirror of psycho.sub_clean_strength; omitted from canonical JSON)",
         fmt_json_f64(p.macros.sub_lock)
     );
     out_println!(
-        "  macros.blend_clash              = {} (mirrored with psycho.dissonance_gravity)",
+        "  macros.blend_clash              = {} (deprecated v0.1 struct/input mirror of psycho.dissonance_gravity; omitted from canonical JSON)",
         fmt_json_f64(p.macros.blend_clash)
     );
     out_println!(
