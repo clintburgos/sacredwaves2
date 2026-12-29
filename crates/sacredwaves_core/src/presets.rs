@@ -664,7 +664,7 @@ pub struct PresetSpec {
 
 /// Returns all 17 built-in sculpting presets.
 pub fn builtin_presets() -> Vec<PresetSpec> {
-    vec![
+    let mut presets = vec![
         PresetSpec {
             slug: "01_unedited_rebuild",
             name: "Unedited Rebuild",
@@ -963,7 +963,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "16_industrial_techno_punch",
             name: "Industrial Techno Punch",
-            description: "Heavy odd-harmonic tape drive, tight kick ducking, mono-folded <90 Hz sub, and crisp hit crest.",
+            description: "Heavy odd-harmonic tape drive, tight kick ducking, mono-folded <90 Hz sub, and crisp drum snap.",
             params: SculptParams {
                 macros: MacroControls {
                     sub_lock: 1.0,
@@ -990,7 +990,12 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
                 ..SculptParams::default()
             },
         },
-    ]
+    ];
+    for p in &mut presets {
+        p.params.base_sub_lock = p.params.psycho.sub_clean_strength;
+        p.params.base_dissonance = p.params.psycho.dissonance_gravity;
+    }
+    presets
 }
 
 /// Resolves a built-in preset by slug, name, or short alias (e.g., `"hits_only"`, `"sp404"`, `"lofi"`).
@@ -1072,7 +1077,7 @@ pub struct ChimeraRecipeSpec {
 
 /// Returns all 7 built-in curated Chimera recipes.
 pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
-    vec![
+    let mut recipes = vec![
         ChimeraRecipeSpec {
             slug: "body_x_drum_hits",
             name: "Body × Drum Hits",
@@ -1270,7 +1275,12 @@ pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
                 ..SculptParams::default()
             },
         },
-    ]
+    ];
+    for r in &mut recipes {
+        r.params.base_sub_lock = r.params.psycho.sub_clean_strength;
+        r.params.base_dissonance = r.params.psycho.dissonance_gravity;
+    }
+    recipes
 }
 
 /// Resolves a built-in Chimera recipe by slug or display name.
@@ -1311,11 +1321,8 @@ impl AnatomyOperator for UnifiedAnatomyOperator {
             return anatomy.clone();
         }
 
-        let effective_sub_clean = params
-            .macros
-            .sub_lock
-            .max(params.psycho.sub_clean_strength)
-            .clamp(0.0, 1.0);
+        let effective_sub_clean = params.effective_sub_lock();
+        let effective_diss = params.effective_dissonance_gravity();
 
         let step1 = crate::macro_lenses::apply_phase1_macros(
             anatomy,
@@ -1325,11 +1332,15 @@ impl AnatomyOperator for UnifiedAnatomyOperator {
             params.extreme_physics,
         );
 
+        let mut effective_psycho = params.psycho.clone();
+        effective_psycho.sub_clean_strength = effective_sub_clean;
+        effective_psycho.dissonance_gravity = effective_diss;
+
         let step2 = crate::psychoacoustics::apply_psychoacoustics(
             &step1,
-            &params.psycho,
-            params.macros.blend_clash,
-            params.macros.sub_lock,
+            &effective_psycho,
+            effective_diss,
+            effective_sub_clean,
             params.extreme_physics,
         );
 
@@ -2351,6 +2362,9 @@ pub fn merge_sculpt_patch_json(
         params.bypass_ceiling = false;
     }
 
+    params.base_sub_lock = params.psycho.sub_clean_strength;
+    params.base_dissonance = params.psycho.dissonance_gravity;
+
     Ok((params, chimera))
 }
 
@@ -2506,7 +2520,10 @@ pub fn validate_and_merge_sculpt_params_json(
             "JSON 'params' field must be an object".into(),
         ));
     };
-    merge_sculpt_obj(base, &map, "params", PARAMS_KEYS, false)
+    let mut out = merge_sculpt_obj(base, &map, "params", PARAMS_KEYS, false)?;
+    out.base_sub_lock = out.psycho.sub_clean_strength;
+    out.base_dissonance = out.psycho.dissonance_gravity;
+    Ok(out)
 }
 
 /// Validates a bare `ChimeraParams` JSON object against `CHIMERA_KEYS` and merges it onto `base`.

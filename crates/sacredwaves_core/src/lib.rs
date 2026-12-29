@@ -46,6 +46,7 @@ pub use demo_fixtures::{demo_corners, load_demo_corner, DemoFixtureSpec};
 pub use dust_bed::DefaultMorphologyDecomposer;
 pub use ear_space::CosineEarFilterbank;
 pub use macro_lenses::DefaultMacroExtractor;
+pub use nonlinear_chamber::collect_sculpt_warnings;
 pub use presets::{
     builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, find_chimera_recipe,
     find_param_range, find_preset, format_chimera_params_json, format_sculpt_params_json,

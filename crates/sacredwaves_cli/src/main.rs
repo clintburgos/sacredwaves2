@@ -707,7 +707,7 @@ STAGE 2: PITCH, TIME & TONE (Design Phase 1 / Macro Lenses):
     --tonal-mix <f64>          Sustained tonal Body gain multiplier (default: 1.0)
     --dust-mix <f64>           Air/breath/vinyl Dust texture gain multiplier (default: 1.0)
 
-STAGE 3: CHORD CLARITY & SUB-BASS LOCK (Chord Clarity & Sub-Bass):
+STAGE 3: CHORD CLARITY & SUB-BASS LOCK (Design Phase 3) (Chord Clarity & Sub-Bass):
     --dissonance <f64>         Sweet chord blend (<0) vs gritty interval clash (>0) (alias: --blend-clash)
     --roughness <f64>          Harmonic buzz & growl boost (default: 0.0)
     --sub-clean-cutoff <hz>    Sub-bass protection frequency cutoff in Hz (default: 100.0)
@@ -715,7 +715,7 @@ STAGE 3: CHORD CLARITY & SUB-BASS LOCK (Chord Clarity & Sub-Bass):
     --sub-mono                 Fold stereo <cutoff Hz sub bass to mono phase alignment
     --missing-fund <f64>       Synthesize upper harmonics so low bass reads on small speakers
 
-STAGE 4: PUNCH, SQUEEZE, WARMTH & GRIT (Punch, Squeeze & Tape/Tube Warmth):
+STAGE 4: PUNCH, SQUEEZE, WARMTH & GRIT (Design Phase 2) (Punch, Squeeze & Tape/Tube Warmth):
     --squeeze <f64>            Per-band dynamic compression punch [0..1] (default: 0.0)
     --squeeze-ratio <f64>      Squeeze compression ratio >=1.0 (default: 2.5; 1.0 disables squeeze)
     --warmth <f64>             Analog tape/tube harmonic saturation drive (default: 0.0)
@@ -724,11 +724,12 @@ STAGE 4: PUNCH, SQUEEZE, WARMTH & GRIT (Punch, Squeeze & Tape/Tube Warmth):
     --duck <f64>               Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
     --duck-release-ms <ms>     Sidechain ducking release time in ms (default: 120.0)
     --shimmer <f64>            Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
-    --tonal-nl <f64>           Body FX mix scale (scales Squeeze/Warmth on Body) [0..1] (default: 1.0)
-    --transient-nl <f64>       Hits FX mix scale (scales Squeeze/Warmth on Hits) [0..1] (default: 1.0)
+    --tonal-nl <f64>           Body FX mix scale (scales Squeeze, Warmth, and Fracture on Body) [0..1] (default: 1.0)
+    --transient-nl <f64>       Hits FX mix scale (scales Squeeze, Warmth, and Fracture on Hits) [0..1] (default: 1.0)
     --bypass-hits-fx           Bypass all Hits nonlinear FX (alias: --preserve-transients)
     --bypass-hits-squeeze      Skip Hits dynamic squeeze while keeping warmth (alias: --preserve-transient-crest)
-    --dust-nl <f64>            Dust FX mix scale (scales Squeeze/Warmth on Dust) [0..1] (default: 1.0)
+    --no-bypass-hits-squeeze   Re-enable Hits dynamic squeeze on presets that bypass it (aliases: --no-preserve-transient-crest, --no-preserve-transients)
+    --dust-nl <f64>            Dust FX mix scale (scales Squeeze, Warmth, and Fracture on Dust) [0..1] (default: 1.0)
     --duck-dust <f64>          Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
     --body-squeeze <0..1>      Override Body-only dynamic squeeze [0..1]
     --hits-squeeze <0..1>      Override Hits-only dynamic squeeze [0..1]
@@ -804,14 +805,17 @@ HOW CHIMERA BLENDING WORKS:
 STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
     --pitch-erb <f64>, --pitch-semitones <st>, --dispersion <f64>, --time-stretch <f64>,
     --tone-tilt <f64>, --micro-drift <f64>, --punch <f64>, --tonal-mix <f64>, --dust-mix <f64>,
-    --sub-lock <f64>, --blend-clash <f64>, --squeeze <f64>, --squeeze-ratio <f64>,
-    --warmth <f64>, --asymmetry <f64>, --warmth-bias <f64>, --fracture <f64>, --duck <f64>,
-    --duck-release-ms <ms>, --shimmer <f64>, --tonal-nl <f64>, --transient-nl <f64>,
-    --bypass-hits-fx (--preserve-transients), --bypass-hits-squeeze (--preserve-transient-crest),
+    --sub-lock <f64> (alias for --sub-clean), --blend-clash <f64> (alias for --dissonance),
+    --squeeze <f64>, --squeeze-ratio <f64>, --warmth <f64>, --asymmetry <f64>, --warmth-bias <f64>,
+    --fracture <f64>, --duck <f64>, --duck-release-ms <ms>, --shimmer <f64>, --tonal-nl <f64>,
+    --transient-nl <f64>, --bypass-hits-fx (--preserve-transients),
+    --bypass-hits-squeeze (--preserve-transient-crest),
+    --no-bypass-hits-squeeze (--no-preserve-transient-crest, --no-preserve-transients),
     --dust-nl <f64>, --duck-dust <f64>, --body-squeeze <0..1>, --hits-squeeze <0..1>,
     --dust-squeeze <0..1>, --body-warmth <f64>, --hits-warmth <f64>, --dust-warmth <f64>,
-    --dissonance <f64>, --roughness <f64>, --sub-clean-cutoff <hz>, --sub-clean <f64>,
-    --sub-mono, --missing-fund <f64>, --output-gain-db <db>, --bypass-ceiling
+    --dissonance <f64> (alias for --blend-clash), --roughness <f64>, --sub-clean-cutoff <hz>,
+    --sub-clean <f64> (alias for --sub-lock), --sub-mono, --missing-fund <f64>,
+    --output-gain-db <db>, --bypass-ceiling
 
 PRECEDENCE:
     default -> --recipe -> --preset -> --params-json (merged) -> CLI flags -> --mutate
@@ -885,6 +889,7 @@ STAGE 2-5 SCULPT FLAGS:
     --sub-clean / --sub-lock, --dissonance / --blend-clash, --duck-release-ms,
     --asymmetry / --warmth-bias, --bypass-hits-fx (--preserve-transients),
     --bypass-hits-squeeze (--preserve-transient-crest),
+    --no-bypass-hits-squeeze (--no-preserve-transient-crest, --no-preserve-transients),
     --body-squeeze, --hits-squeeze, --dust-squeeze, --body-warmth, --hits-warmth, --dust-warmth,
     --sub-mono, --output-gain-db, --bypass-ceiling."
         ),
@@ -929,7 +934,7 @@ OPTIONS:
 USAGE:
     sacredwaves inspect-ir <file.ir> [OPTIONS]
 
-Inspects a saved SWIR0001 3-morphology SoundAnatomy IR cache file produced by
+Inspects a SWIR0001 saved Body, Hits, and Dust analysis cache (.swir) produced by
 'sacredwaves analyze --export-ir' or '--save-ir'.
 
 OPTIONS:
@@ -2365,6 +2370,7 @@ struct SculptOverrides {
     tonal_nl: Option<f64>,
     transient_nl: Option<f64>,
     preserve_transient_crest: Option<bool>,
+    explicit_bypass_hits_squeeze: bool,
     dust_nl: Option<f64>,
     duck_dust: Option<f64>,
     body_squeeze: Option<f64>,
@@ -2424,6 +2430,13 @@ impl SculptOverrides {
             "--preserve-transients" | "--bypass-hits-fx" => self.transient_nl = Some(0.0),
             "--preserve-transient-crest" | "--bypass-hits-squeeze" => {
                 self.preserve_transient_crest = Some(true);
+                self.explicit_bypass_hits_squeeze = true;
+            }
+            "--no-bypass-hits-squeeze"
+            | "--no-preserve-transient-crest"
+            | "--no-preserve-transients" => {
+                self.preserve_transient_crest = Some(false);
+                self.explicit_bypass_hits_squeeze = false;
             }
             "--dust-nl" => self.dust_nl = Some(parse_f64_arg(args, i, flag)?),
             "--duck-dust" => self.duck_dust = Some(parse_f64_arg(args, i, flag)?),
@@ -2590,6 +2603,12 @@ impl SculptOverrides {
         }
         if let Some(v) = self.preserve_transient_crest {
             params.nonlinear.preserve_transient_crest = v;
+        }
+        if self.hits_squeeze.is_some_and(|v| v > 0.0)
+            && !self.explicit_bypass_hits_squeeze
+            && self.preserve_transient_crest.is_none()
+        {
+            params.nonlinear.preserve_transient_crest = false;
         }
         if let Some(v) = self.dust_nl {
             params.nonlinear.dust_nonlinear = v;
@@ -2844,6 +2863,7 @@ fn drift_cents_at_centroid(centroid_erb: f64, drift_erb: f64) -> i64 {
     }
 }
 
+#[cfg(test)]
 fn check_squeeze_ratio_warning(params: &SculptParams) -> Option<String> {
     let n = &params.nonlinear;
     let any_squeeze = n.squeeze_amount > 0.0
@@ -3104,8 +3124,19 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
         tonal_plus_transient_capture_db,
         layer_energies,
         energy_estimator,
+        layer_histograms,
     ) = if fast {
-        (0, None, None, parseval_layer_energies, "parseval_ir_fast")
+        (
+            0,
+            None,
+            None,
+            parseval_layer_energies,
+            "parseval_ir_fast",
+            sacredwaves_core::macro_lenses::compute_ir_layer_histograms(
+                &anatomy,
+                LayerMask::default(),
+            ),
+        )
     } else {
         let synthesizer = PhaseCoherentSynthesizer::new();
         let rebuild: SynthesizeResult = synthesizer
@@ -3130,12 +3161,59 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
                 CliError::runtime("tonal+transient synthesis failed unexpectedly", None)
             })?;
         let capture_db = compute_identity_null_db(&audio, &capture_res.audio);
+        let hists = if json_output {
+            let mut layer_hists: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            for (idx, mask) in [
+                LayerMask {
+                    tonal: true,
+                    transients: false,
+                    dust: false,
+                },
+                LayerMask {
+                    tonal: false,
+                    transients: true,
+                    dust: false,
+                },
+                LayerMask {
+                    tonal: false,
+                    transients: false,
+                    dust: true,
+                },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let layer_res = synthesizer
+                    .synthesize_with_stats(&anatomy, 1.0, 0.0, true, mask, None)
+                    .ok_or_else(|| {
+                        CliError::runtime("layer histogram synthesis failed unexpectedly", None)
+                    })?;
+                layer_hists[idx] =
+                    sacredwaves_core::macro_lenses::compute_pcm_band_energy_histogram(
+                        &audio,
+                        &layer_res.audio,
+                        &anatomy.grid,
+                    );
+            }
+            let combined_sum: f64 = layer_hists.iter().flat_map(|v| v.iter()).sum();
+            if combined_sum > 1e-18 {
+                for h in &mut layer_hists {
+                    for v in h.iter_mut() {
+                        *v /= combined_sum;
+                    }
+                }
+            }
+            layer_hists
+        } else {
+            [Vec::new(), Vec::new(), Vec::new()]
+        };
         (
             rebuild.ceiling_samples,
             Some(id_null),
             Some(capture_db),
             rebuild.layer_energies,
             "time_domain_pcm",
+            hists,
         )
     };
     let layer_percentages = compute_layer_percentages(layer_energies);
@@ -3163,7 +3241,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             String::new()
         };
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"energy_estimator\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"parseval_layer_energies\": [{}],\n  \"parseval_layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {},\n    \"band_energy_histogram\": [{}],\n    \"band_loudness_histogram\": [{}]\n  }}{}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"energy_estimator\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"parseval_layer_energies\": [{}],\n  \"parseval_layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"sub_cutoff_hz\": 100.0,\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {},\n    \"band_energy_histogram\": [{}],\n    \"band_loudness_histogram\": [{}]\n  }}{}\n}}",
             json_str(TOOL_VERSION),
             json_str(&input_label),
             ir_json,
@@ -3200,6 +3278,9 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             format_json_f64_array(&anatomy.grid.band_center_hz),
             format_json_f64_array(&anatomy.grid.band_center_erb),
             format_json_f64_array(&anatomy.grid.band_bandwidth_hz),
+            format_json_f64_array(&layer_histograms[0]),
+            format_json_f64_array(&layer_histograms[1]),
+            format_json_f64_array(&layer_histograms[2]),
             fmt_json_f64(profile.tonal_energy_ratio),
             fmt_json_f64(profile.transient_density_hz),
             fmt_json_f64(profile.transient_energy_ratio),
@@ -3237,7 +3318,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             anatomy.grid.hop_size
         );
         out_println!(
-            "Levels:               RMS {:.2} dBFS, Peak {:.2} dBFS, Crest {:.2} dB",
+            "Levels:               RMS {:.2} dBFS, Peak {:.2} dBFS, Crest {:.2} dB (Peak−RMS punch)",
             metrics.rms_dbfs,
             metrics.peak_dbfs,
             metrics.crest_factor_db
@@ -3444,6 +3525,9 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "--bypass-hits-fx",
         "--preserve-transient-crest",
         "--bypass-hits-squeeze",
+        "--no-bypass-hits-squeeze",
+        "--no-preserve-transient-crest",
+        "--no-preserve-transients",
         "--dust-nl",
         "--duck-dust",
         "--body-squeeze",
@@ -3702,11 +3786,14 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         presets::clamp_sculpt_params(&mut params);
     }
 
-    if let Some(sqz_warn) = check_squeeze_ratio_warning(&params) {
-        if !quiet {
-            eprintln!("{sqz_warn}");
+    for w in sacredwaves_core::collect_sculpt_warnings(&params) {
+        let msg = format!("warning: {w}");
+        if !warnings.contains(&msg) {
+            if !quiet {
+                eprintln!("{msg}");
+            }
+            warnings.push(msg);
         }
-        warnings.push(sqz_warn);
     }
 
     maybe_auto_promote_float32(
@@ -4178,6 +4265,9 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--bypass-hits-fx",
         "--preserve-transient-crest",
         "--bypass-hits-squeeze",
+        "--no-bypass-hits-squeeze",
+        "--no-preserve-transient-crest",
+        "--no-preserve-transients",
         "--dust-nl",
         "--duck-dust",
         "--body-squeeze",
@@ -4493,11 +4583,14 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         clamp_chimera_params(&mut graft);
     }
 
-    if let Some(sqz_warn) = check_squeeze_ratio_warning(&params) {
-        if !quiet {
-            eprintln!("{sqz_warn}");
+    for w in sacredwaves_core::collect_sculpt_warnings(&params) {
+        let msg = format!("warning: {w}");
+        if !warnings.contains(&msg) {
+            if !quiet {
+                eprintln!("{msg}");
+            }
+            warnings.push(msg);
         }
-        warnings.push(sqz_warn);
     }
 
     maybe_auto_promote_float32(
@@ -6042,6 +6135,9 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "--bypass-hits-fx",
         "--preserve-transient-crest",
         "--bypass-hits-squeeze",
+        "--no-bypass-hits-squeeze",
+        "--no-preserve-transient-crest",
+        "--no-preserve-transients",
         "--dust-nl",
         "--duck-dust",
         "--body-squeeze",
@@ -6275,11 +6371,14 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         presets::clamp_sculpt_params(&mut params);
     }
 
-    if let Some(sqz_warn) = check_squeeze_ratio_warning(&params) {
-        if !quiet {
-            eprintln!("{sqz_warn}");
+    for w in sacredwaves_core::collect_sculpt_warnings(&params) {
+        let msg = format!("warning: {w}");
+        if !warnings.contains(&msg) {
+            if !quiet {
+                eprintln!("{msg}");
+            }
+            warnings.push(msg);
         }
-        warnings.push(sqz_warn);
     }
 
     maybe_auto_promote_float32(
@@ -8374,6 +8473,7 @@ mod tests {
             tonal_nl: Some(0.85),
             transient_nl: Some(0.15),
             preserve_transient_crest: Some(true),
+            explicit_bypass_hits_squeeze: true,
             dust_nl: Some(0.75),
             duck_dust: Some(0.5),
             body_squeeze: Some(0.2),

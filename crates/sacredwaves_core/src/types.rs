@@ -512,8 +512,17 @@ impl ChimeraParams {
     }
 }
 
+#[inline]
+fn sanitize_finite(val: f64, default: f64) -> f64 {
+    if val.is_finite() {
+        val
+    } else {
+        default
+    }
+}
+
 /// Complete sculpting configuration across Phase 1 macros, Phase 2 nonlinearities, Phase 3 psychoacoustics, and output trim.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SculptParams {
     /// Phase 1 ERB macro controls and layer mixes.
     pub macros: MacroControls,
@@ -527,9 +536,51 @@ pub struct SculptParams {
     pub output_gain_db: f64,
     /// Bypasses the output soft-ceiling limiter (recommended only for 32-bit float workflows; default `false`).
     pub bypass_ceiling: bool,
+    /// Internal baseline `sub_clean_strength` recorded when loading a preset or merging a patch.
+    #[doc(hidden)]
+    pub base_sub_lock: f64,
+    /// Internal baseline `dissonance_gravity` recorded when loading a preset or merging a patch.
+    #[doc(hidden)]
+    pub base_dissonance: f64,
+}
+
+impl PartialEq for SculptParams {
+    fn eq(&self, other: &Self) -> bool {
+        self.macros == other.macros
+            && self.nonlinear == other.nonlinear
+            && self.psycho == other.psycho
+            && self.extreme_physics == other.extreme_physics
+            && self.output_gain_db == other.output_gain_db
+            && self.bypass_ceiling == other.bypass_ceiling
+    }
 }
 
 impl SculptParams {
+    /// Resolves the effective sub-bass lock strength `[0.0, 1.0]` symmetrically from
+    /// `macros.sub_lock` and `psycho.sub_clean_strength` relative to `base_sub_lock`.
+    pub fn effective_sub_lock(&self) -> f64 {
+        let base = sanitize_finite(self.base_sub_lock, 0.0);
+        let l = sanitize_finite(self.macros.sub_lock, 0.0);
+        let c = sanitize_finite(self.psycho.sub_clean_strength, 0.0);
+        let l_changed = (l - base).abs() > 1e-12;
+        let c_changed = (c - base).abs() > 1e-12;
+        let val = if l_changed && !c_changed { l } else { c };
+        val.clamp(0.0, 1.0)
+    }
+
+    /// Resolves the effective dissonance gravity symmetrically from `macros.blend_clash`
+    /// and `psycho.dissonance_gravity` relative to `base_dissonance`.
+    pub fn effective_dissonance_gravity(&self) -> f64 {
+        let base = sanitize_finite(self.base_dissonance, 0.0);
+        let b = sanitize_finite(self.macros.blend_clash, 0.0);
+        let d = sanitize_finite(self.psycho.dissonance_gravity, 0.0);
+        let b_changed = (b - base).abs() > 1e-12;
+        let d_changed = (d - base).abs() > 1e-12;
+        let val = if b_changed && !d_changed { b } else { d };
+        let max_diss = if self.extreme_physics { 3.0 } else { 1.0 };
+        val.clamp(-max_diss, max_diss)
+    }
+
     /// Looks up a built-in preset by slug or name and returns its `SculptParams`.
     pub fn from_preset(slug_or_name: &str) -> Result<Self, SculptError> {
         crate::presets::find_preset(slug_or_name)

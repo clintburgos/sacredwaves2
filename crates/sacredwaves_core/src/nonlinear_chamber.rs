@@ -1,7 +1,28 @@
 //! Per-layer dynamic squeeze, stepped lattice fracture, cross-layer coupling, and bounded asymmetric warmth.
 
 use crate::ear_space::{erb_from_hz, hz_from_erb};
-use crate::types::{LayerWarmthState, NonlinearParams, SoundAnatomy};
+use crate::types::{LayerWarmthState, NonlinearParams, SculptParams, SoundAnatomy};
+
+/// Collects user-facing parameter-interaction warnings for a `SculptParams` configuration.
+pub fn collect_sculpt_warnings(params: &SculptParams) -> Vec<&'static str> {
+    let mut warnings = Vec::new();
+    let n = &params.nonlinear;
+    let has_squeeze = n.squeeze_amount > 0.0
+        || n.body_squeeze.is_some_and(|v| v > 0.0)
+        || n.hits_squeeze.is_some_and(|v| v > 0.0)
+        || n.dust_squeeze.is_some_and(|v| v > 0.0);
+    if has_squeeze && n.squeeze_ratio <= 1.0 {
+        warnings.push(
+            "squeeze > 0 has no effect when squeeze_ratio is 1.0:1 (pass --squeeze-ratio > 1.0, default 2.5)",
+        );
+    }
+    if n.preserve_transient_crest && n.hits_squeeze.unwrap_or(0.0) > 0.0 {
+        warnings.push(
+            "hits_squeeze override is bypassed while preserve_transient_crest (--bypass-hits-squeeze / Keep Drum Snap) is enabled; pass --no-bypass-hits-squeeze or uncheck Keep Drum Snap",
+        );
+    }
+    warnings
+}
 
 #[inline]
 fn clamp_finite(value: f64, min: f64, max: f64) -> f64 {

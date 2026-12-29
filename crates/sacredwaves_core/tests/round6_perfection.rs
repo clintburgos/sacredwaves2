@@ -278,8 +278,11 @@ fn synced_pairs_invariant_and_four_direction_merge_parity_in_core() {
     let mut full2 = p7.clone();
     full2.macros.sub_lock = 0.0;
     let json2 = format!(
-        r#"{{"macros":{{"sub_lock":0.0,"blend_clash":{}}},"psycho":{{"sub_clean_strength":1.0,"dissonance_gravity":{}}}}}"#,
-        p7.macros.blend_clash, p7.psycho.dissonance_gravity
+        r#"{{"macros":{{"sub_lock":{},"blend_clash":{}}},"psycho":{{"sub_clean_strength":{},"dissonance_gravity":{}}}}}"#,
+        full2.macros.sub_lock,
+        full2.macros.blend_clash,
+        full2.psycho.sub_clean_strength,
+        full2.psycho.dissonance_gravity
     );
     let (m2, _) = merge_sculpt_patch_json(&p7, None, &json2).unwrap();
     assert_eq!(m2.macros.sub_lock, 0.0);
@@ -300,6 +303,81 @@ fn synced_pairs_invariant_and_four_direction_merge_parity_in_core() {
     let (m4, _) = merge_sculpt_patch_json(&p7, None, json4).unwrap();
     assert!((m4.macros.blend_clash - (-0.8)).abs() < 1e-12);
     assert!((m4.psycho.dissonance_gravity - (-0.8)).abs() < 1e-12);
+}
+
+#[test]
+fn rust_struct_single_field_mutation_symmetry_and_partial_eq() {
+    let p7 = SculptParams::from_preset("07_psycho_dissonance_sublock").unwrap();
+
+    // PartialEq ignores internal baseline tracker fields (base_sub_lock, base_dissonance).
+    let mut p7_diff_base = p7.clone();
+    p7_diff_base.base_sub_lock = 0.25;
+    p7_diff_base.base_dissonance = -0.5;
+    assert_eq!(p7, p7_diff_base);
+
+    let dec = DefaultMorphologyDecomposer::new();
+    let op = UnifiedAnatomyOperator::new();
+    let syn = PhaseCoherentSynthesizer::new();
+    let buf = trim_audio_seconds(&load_audio("demo:corner4").unwrap(), Some(0.5));
+    let anat = dec.decompose(&buf).unwrap();
+
+    // Sub-bass lock single-field mutation symmetry:
+    // Mutating ONLY psycho.sub_clean_strength = 0.0 vs ONLY macros.sub_lock = 0.0
+    let mut p_sub_canon = p7.clone();
+    p_sub_canon.psycho.sub_clean_strength = 0.0;
+    let mut p_sub_alias = p7.clone();
+    p_sub_alias.macros.sub_lock = 0.0;
+    assert_eq!(p_sub_canon.effective_sub_lock(), 0.0);
+    assert_eq!(p_sub_alias.effective_sub_lock(), 0.0);
+
+    let audio_sub_canon = syn
+        .synthesize_params(&op.apply(&anat, &p_sub_canon), &p_sub_canon)
+        .audio;
+    let audio_sub_alias = syn
+        .synthesize_params(&op.apply(&anat, &p_sub_alias), &p_sub_alias)
+        .audio;
+    assert!(
+        null_db(&audio_sub_canon, &audio_sub_alias) <= -299.9,
+        "expected bit-exact DSP parity for single-field sub_lock vs sub_clean_strength mutation"
+    );
+
+    // Dissonance gravity single-field mutation symmetry (-0.6):
+    let mut p_diss_alias = p7.clone();
+    p_diss_alias.macros.blend_clash = -0.6;
+    let mut p_diss_canon = p7.clone();
+    p_diss_canon.psycho.dissonance_gravity = -0.6;
+    assert!((p_diss_alias.effective_dissonance_gravity() - (-0.6)).abs() < 1e-12);
+    assert!((p_diss_canon.effective_dissonance_gravity() - (-0.6)).abs() < 1e-12);
+
+    let audio_diss_alias = syn
+        .synthesize_params(&op.apply(&anat, &p_diss_alias), &p_diss_alias)
+        .audio;
+    let audio_diss_canon = syn
+        .synthesize_params(&op.apply(&anat, &p_diss_canon), &p_diss_canon)
+        .audio;
+    assert!(
+        null_db(&audio_diss_alias, &audio_diss_canon) <= -299.9,
+        "expected bit-exact DSP parity for single-field blend_clash vs dissonance_gravity = -0.6"
+    );
+
+    // Dissonance gravity single-field mutation symmetry (0.0):
+    let mut p_zero_canon = p7.clone();
+    p_zero_canon.psycho.dissonance_gravity = 0.0;
+    let mut p_zero_alias = p7.clone();
+    p_zero_alias.macros.blend_clash = 0.0;
+    assert_eq!(p_zero_canon.effective_dissonance_gravity(), 0.0);
+    assert_eq!(p_zero_alias.effective_dissonance_gravity(), 0.0);
+
+    let audio_zero_canon = syn
+        .synthesize_params(&op.apply(&anat, &p_zero_canon), &p_zero_canon)
+        .audio;
+    let audio_zero_alias = syn
+        .synthesize_params(&op.apply(&anat, &p_zero_alias), &p_zero_alias)
+        .audio;
+    assert!(
+        null_db(&audio_zero_canon, &audio_zero_alias) <= -299.9,
+        "expected bit-exact DSP parity for single-field dissonance_gravity vs blend_clash = 0.0"
+    );
 }
 
 #[test]

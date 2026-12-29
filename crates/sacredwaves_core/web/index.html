@@ -43,7 +43,7 @@
         <span aria-hidden="true">→</span>
         <span><strong>Step 2:</strong> Pick a Sculpt Preset or tweak the 5 stages below.</span>
         <span aria-hidden="true">→</span>
-        <span><strong>Step 3:</strong> Audition Dry/Wet/Null, solo layers, bounce, or download WAV.</span>
+        <span><strong>Step 3:</strong> Audition Dry/Wet/Diff (Null), solo layers, bounce, or download WAV.</span>
       </div>
       <div class="onboarding-actions">
         <button type="button" id="load-demo-cta" class="btn btn-primary btn-compact">Load &amp; Play Built-in Demo</button>
@@ -307,11 +307,11 @@
             <details class="studio-diagnostics" id="studio-diagnostics">
               <summary>Technical Audio Check (Lossless Split &amp; Live Wet−Dry Diff)</summary>
               <dl class="diagnostics-grid">
-                <div class="metric" title="Unedited rebuild residual null in dB (lower negative dB = cleaner decomposition)">
+                <div class="metric" title="Difference between original and rebuilt sound (-300 dB = bit-for-bit identical)">
                   <dt>Identity Null · Partials</dt>
                   <dd id="m-identity-null">--</dd>
                 </div>
-                <div class="metric" title="How much signal energy is captured by pitched Body + drum Hits before Dust bed">
+                <div class="metric" title="Share of sound energy carried by sustained Body tones + drum Hits vs Dust texture">
                   <dt>Body+Hits Capture</dt>
                   <dd id="m-tt-capture">--</dd>
                 </div>
@@ -347,7 +347,7 @@
               <button type="button" id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed (Wet minus Dry difference, Key: N)">Diff (Null)</button>
             </div>
             <span class="monitor-trim-readout" id="monitor-trim-readout" title="Live playback gain attenuation applied for loudness matching &amp; DAC safety">Dry 0.0 dB · Wet 0.0 dB</span>
-            <label class="auto-check" title="Attenuate the louder stream using K-weighted perceptual loudness so Dry and Wet play at matched perceived level">
+            <label class="auto-check" title="Matches perceived ear loudness between Dry and Wet so volume jumps don't fool your ears">
               <input type="checkbox" id="rms-level-match" checked>
               <span>Loudness Match</span>
             </label>
@@ -466,7 +466,7 @@
           <button type="button" id="import-patch-btn" class="btn btn-ghost btn-compact" title="Load a .json patch file">Import JSON Patch</button>
           <input type="file" id="import-patch-file" accept=".json,application/json" hidden>
           <button type="button" id="pull-patch-btn" class="btn btn-ghost btn-compact" title="Sync latest external patch from /api/patch">Pull /api/patch</button>
-          <button type="button" id="reset-identity-btn" class="btn btn-ghost btn-compact" title="Reset all sculpting sliders to exact identity (Shift+R)">Reset All</button>
+          <button type="button" id="reset-identity-btn" class="btn btn-ghost btn-compact" title="Reset all controls to neutral defaults (Shift+R)">Reset All</button>
         </div>
 
         <div class="export-status" id="export-status" role="status" aria-live="polite"></div>
@@ -533,7 +533,7 @@
                   <button type="button" class="s-val" id="v-transients_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits from Donor: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-transients_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-transients_from_donor">
-                <p class="s-help" id="help-transients_from_donor">Crossfades (1−t)·Host + t·Donor isolated percussive hits (100% = full Donor replacement; CLI: --transients).</p>
+                <p class="s-help" id="help-transients_from_donor">Blends Host and Donor drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits; CLI: --transients).</p>
               </div>
               <div class="slider-row" data-group="chimera" data-param="dust_from_donor" data-default="0">
                 <div class="s-head">
@@ -544,7 +544,7 @@
                   <button type="button" class="s-val" id="v-dust_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Dust Grit from Donor: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-dust_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-dust_from_donor">
-                <p class="s-help" id="help-dust_from_donor">Crossfades (1−t)·Host + t·Donor air, foley grit, and vinyl texture bed (100% = full Donor replacement; CLI: --dust).</p>
+                <p class="s-help" id="help-dust_from_donor">Blends Host and Donor air/texture (0% = Host texture, 50% = 50/50 mix, 100% = replaces Host texture with Donor texture; CLI: --dust).</p>
               </div>
             </div>
           </div>
@@ -684,7 +684,7 @@
                   <button type="button" class="s-val" id="v-sub_lock_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Sub-Bass Lock: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-sub_lock_unified" min="0" max="1" step="0.01" value="0" aria-describedby="help-sub_lock_unified">
-                <p class="s-help" id="help-sub_lock_unified">Protects deep bass below Sub Cutoff across all stages: freezes pitch, tilt, squeeze, and glitch, trims wobble, and clears nearby clashing tones (JSON: psycho.sub_clean_strength &lt;-&gt; macros.sub_lock; CLI: --sub-clean).</p>
+                <p class="s-help" id="help-sub_lock_unified">Keeps deep bass (&lt;100 Hz) clean, steady, and solid even during heavy chord or lo-fi edits (CLI: --sub-clean).</p>
               </div>
               <div class="slider-row" data-group="psycho" data-param="sub_clean_cutoff_hz" data-default="100" data-locked="true">
                 <div class="s-head">
@@ -712,7 +712,7 @@
                 <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Grit: </span><span class="s-val-text">0.00 Neutral</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Chord Smooth ↔ Grit (Blend / Clash; JSON: psycho.dissonance_gravity &lt;-&gt; macros.blend_clash): negative smooths beating notes into cleaner chords; positive nudges upper notes within critical-band (&lt; 1 ERB) proximity for gritty tension (wide &gt;1 ERB dispersion reduces pairwise shift; CLI: --dissonance).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Grit (+1) adds bell-like shimmer and bite. Works strongest when Bell Dispersion is near 1.00x (CLI: --dissonance).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">
@@ -851,7 +851,7 @@
                 <button type="button" class="s-val" id="v-tonal_excite_dust" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Body to Dust Shimmer: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-tonal_excite_dust" min="0" max="1" step="0.01" value="0" aria-describedby="help-tonal_excite_dust">
-              <p class="s-help" id="help-tonal_excite_dust">Excites air/dust energy across ERB bands with active tonal partials (stays silent when Dust Mix = 0%; CLI: --shimmer).</p>
+              <p class="s-help" id="help-tonal_excite_dust">Lets loud sustained notes breathe extra air and vinyl shimmer into the Dust layer (stays silent when Dust Mix = 0%; CLI: --shimmer).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="tonal_nonlinear" data-default="1">
               <div class="s-head">
@@ -961,6 +961,10 @@
                 <p class="s-help" id="help-dust_warmth">Overrides Harmonic Warmth Drive for Dust air/texture only (Auto = follows Harmonic Warmth Drive; CLI: --dust-warmth).</p>
               </div>
             </div>
+            <div id="hits-squeeze-warn" class="s-warn" hidden role="status">
+              <span>Hits Squeeze Override is ignored while Keep Drum Snap is checked.</span>
+              <button type="button" id="uncheck-keep-drum-snap-btn" class="btn btn-ghost btn-compact">Uncheck Keep Drum Snap</button>
+            </div>
           </details>
         </section>
 
@@ -996,7 +1000,7 @@
 
     <footer class="shortcut-footer" aria-label="Keyboard Shortcuts Summary">
       <span><kbd>Space</kbd> Play/Pause</span>
-      <span><kbd>A</kbd>/<kbd>B</kbd>/<kbd>N</kbd> Dry/Wet/Null</span>
+      <span><kbd>A</kbd>/<kbd>B</kbd>/<kbd>N</kbd> Dry/Wet/Diff (Null)</span>
       <span><kbd>L</kbd> Loop</span>
       <span><kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> Solo</span>
       <span><kbd>Shift+1/2/3</kbd> Mute</span>
@@ -1035,10 +1039,11 @@
         <div><dt><kbd>Shift+U</kbd></dt><dd>Undo last bounce on Host or Donor</dd></div>
         <div><dt><kbd>Shift+S</kbd></dt><dd>Swap Slot A (Host) and Slot B (Donor) in memory</dd></div>
         <div><dt><kbd>R</kbd> / <kbd>Alt+Click</kbd> / Double-click track</dt><dd>Reset focused or clicked slider to default</dd></div>
-        <div><dt><kbd>Shift+R</kbd></dt><dd>Reset all sculpting sliders to identity</dd></div>
+        <div><dt><kbd>Shift+R</kbd></dt><dd>Reset all controls to neutral defaults</dd></div>
         <div><dt><kbd>Cmd/Ctrl+Z</kbd> / <kbd>Cmd/Ctrl+Shift+Z</kbd></dt><dd>Undo / Redo parameter edit</dd></div>
         <div><dt><kbd>Shift+Click</kbd> Snap A/B</dt><dd>Overwrite existing Snapshot A or Snapshot B</dd></div>
         <div><dt><kbd>Shift+Drag</kbd> / <kbd>Shift+Arrow</kbd></dt><dd>Fine 0.1× sub-step slider drag / coarse 10× keyboard step</dd></div>
+        <div><dt><kbd>Alt+Arrow</kbd></dt><dd>Fine 0.1× keyboard step on focused slider</dd></div>
         <div><dt>Canvas <kbd>←</kbd> / <kbd>→</kbd></dt><dd>Inspect 48 ERB bands or waveform bins via keyboard</dd></div>
         <div><dt>Click numeric readout</dt><dd>Type an exact numeric value inline (Enter confirms, Escape cancels)</dd></div>
         <div><dt><kbd>?</kbd></dt><dd>Open or close this guide</dd></div>
@@ -1057,7 +1062,7 @@
         </section>
         <section>
           <h3>3. Stage 1–5 Signal Flow</h3>
-          <p><strong>Stage 1 (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2</strong> adjusts pitch, time, and brightness. <strong>Stage 3</strong> locks deep sub-bass solid and smooths or sharpens chord tension. <strong>Stage 4</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5</strong> sets output trim and 32-bit float headroom.</p>
+          <p>Mapped to the 4 architecture phases in <code>DESIGN_SPEC.md</code>: <strong>Stage 1 [Phase 4] (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2 [Phase 1]</strong> adjusts pitch, time, and brightness. <strong>Stage 3 [Phase 3]</strong> locks deep sub-bass solid and smooths or sharpens chord tension. <strong>Stage 4 [Phase 2]</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5 [Output]</strong> sets output trim and 32-bit float headroom.</p>
         </section>
         <section>
           <h3>4. Sub-Bass Lock &amp; 32-bit Float Headroom</h3>
@@ -1103,6 +1108,7 @@
       <h2 id="paste-patch-title">Paste JSON Patch</h2>
       <button type="button" id="paste-patch-cancel-btn" class="btn btn-ghost btn-compact">Cancel</button>
     </div>
+    <div id="paste-patch-error" class="modal-inline-error" role="alert" hidden></div>
     <label class="dialog-field">
       <span class="lbl">Paste patch JSON (preset, params, chimera, layer_mask, bypassed)</span>
       <textarea id="paste-patch-textarea" rows="10" placeholder='{"preset": "07_psycho_dissonance_sublock", "params": {...}}'></textarea>

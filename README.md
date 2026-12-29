@@ -130,7 +130,7 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 
 **Clipping & Trimming Behavior:** Only `torture-suite` defaults to `--max-seconds 12.0`. `analyze`, `sculpt`, `chimera`, and `stems` default to **untrimmed full clips** (`--max-seconds 0` explicitly enforces untrimmed processing everywhere).
 
-**Piping & Batching:** Pass `-` as input to read audio bytes from `stdin` (cannot combine with `--params-json -`), pass `-o -` to write WAV bytes to `stdout` (cannot combine with `--json`), use `--` to terminate flag parsing before positional filenames starting with `-`, and pass `--out-dir <dir>` with 1+ positional inputs on `sculpt` or `stems` for batch processing (mutually exclusive with `-o`).
+**Piping & Batching:** Pass `-` as input to read audio bytes from `stdin` (cannot combine with `--params-json -`), pass `-o -` to write WAV bytes to `stdout` (cannot combine with `--json`), use `--` to terminate flag parsing before positional filenames starting with `-`, and pass `--out-dir <dir>` with 1+ positional inputs on `sculpt` or `stems`—or with 1+ host inputs and 1 trailing donor on `chimera` (`sacredwaves chimera <host1> [<host2> ...] <donor> --out-dir <dir>`)—for batch processing (mutually exclusive with `-o`).
 
 **Exit Codes:** `0` success (and `BrokenPipe` on closed stdout), `1` runtime/I/O/decode/DSP error, `2` CLI usage, unknown flag/preset/recipe, or JSON patch schema error (`--json` errors emit structured JSON on `stderr`).
 
@@ -143,7 +143,7 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 | **Stage 1 Chimera (`chimera`)** | `--recipe <slug>`, `--align loop\|stretch\|trim`, `--body <0..1>`, `--drift <0..1>`, `--transients <0..1>`, `--dust <0..1>` |
 | **Stage 2 Macro Lenses** | `--pitch-erb <f64>`, `--pitch-semitones <st>`, `--dispersion <f64>`, `--time-stretch <f64>`, `--tone-tilt <f64>`, `--micro-drift <f64>` *(and `--drift` on `sculpt`)*, `--punch <f64>`, `--tonal-mix <f64>`, `--dust-mix <f64>` |
 | **Stage 3 Psychoacoustics** | `--sub-clean <0..1>` *(alias `--sub-lock`)*, `--sub-clean-cutoff <hz>`, `--sub-mono`, `--dissonance <f64>` *(alias `--blend-clash`)*, `--roughness <f64>`, `--missing-fund <f64>` |
-| **Stage 4 Nonlinear Chamber** | `--squeeze <0..1>`, `--squeeze-ratio <f64>` *(default `2.5`; `1.0` disables squeeze)*, `--warmth <f64>`, `--warmth-bias <-1..1>` *(alias `--asymmetry`)*, `--fracture <0..1>`, `--duck <0..1>`, `--duck-dust <0..1>`, `--duck-release-ms <ms>`, `--shimmer <0..1>`, `--tonal-nl <0..1>`, `--transient-nl <0..1>`, `--bypass-hits-fx` *(alias `--preserve-transients`)*, `--bypass-hits-squeeze` *(alias `--preserve-transient-crest`)*, `--dust-nl <0..1>`, `--{body,hits,dust}-squeeze <0..1>`, `--{body,hits,dust}-warmth <f64>` |
+| **Stage 4 Nonlinear Chamber** | `--squeeze <0..1>`, `--squeeze-ratio <f64>` *(default `2.5`; `1.0` disables squeeze)*, `--warmth <f64>`, `--warmth-bias <-1..1>` *(alias `--asymmetry`)*, `--fracture <0..1>`, `--duck <0..1>`, `--duck-dust <0..1>`, `--duck-release-ms <ms>`, `--shimmer <0..1>`, `--tonal-nl <0..1>`, `--transient-nl <0..1>`, `--bypass-hits-fx` *(alias `--preserve-transients`)*, `--bypass-hits-squeeze` *(alias `--preserve-transient-crest`)*, `--no-bypass-hits-squeeze` *(aliases `--no-preserve-transient-crest`, `--no-preserve-transients`)*, `--dust-nl <0..1>`, `--{body,hits,dust}-squeeze <0..1>`, `--{body,hits,dust}-warmth <f64>` |
 | **Stage 5 Output Trim** | `--output-gain-db <db>`, `--bypass-ceiling` *(disables the 0.9999 soft-ceiling limiter; pair with `--bit-depth 32f` for float headroom)* |
 
 Precedence: `SculptParams::default()` -> `--recipe` (`chimera`) -> `--preset` -> `--params-json` (partial merge on top of recipe/preset) -> explicit CLI flags -> `--mutate`.
@@ -161,10 +161,16 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
 
 - `band_energy_histogram`: 48 ERB bins normalized to sum to `1.0` (`hist[b] / sum(hist)` when non-silent; each bin is its fraction of total perceptual energy).
 - `band_loudness_histogram`: 48 ERB bins peak-normalized to `[0, 1]` and μ-law compressed (`ln(1 + 9 * (hist[b] / max(hist))) / ln(10)` via `ear_space::loudness_map(9.0, ...)`).
-- `transient_density_hz`: channel-averaged transient attack rate in hits/sec (`events.len() / num_channels / duration_sec`).
+- `layer_histograms`: `{ "tonal": [...], "transients": [...], "dust": [...] }` 48-band ERB energy spectra normalized by their combined total (`sum(tonal) + sum(transients) + sum(dust) == 1.0` when non-silent), computed from soloed synthesized PCM stems via `compute_pcm_band_energy_histogram` in default mode or via Parseval IR (`compute_ir_layer_histograms`) under `--fast`.
+- `transient_density_hz`: channel-averaged active transient attack rate in hits/sec (`active_events / num_channels / duration_sec`, counting only events with non-zero energy `> 1e-18`).
 - `drift_volatility`: energy-weighted RMS pitch-drift deviation in ERB (`sqrt(sum(amp^2 * erb_drift^2) / sum(amp^2))`, or `0.0` when `sum(amp^2) <= 1e-18`).
+- `sub_cutoff_hz`: sub-bass reference cutoff in Hz (`100.0`) emitted inside `profile`.
+- `sub_bass_ratio`: fraction of normalized spectral energy below `sub_cutoff_hz` (`100.0` Hz): `sum(hist[b] for band_center_hz[b] < 100.0)` clamped to `[0.0, 1.0]` (falling back to `sub_tonal_energy / total_energy`).
+- `sub_lr_correlation`: cosine similarity of stereo L/R sub-band (`< 100.0` Hz) tonal phasors (`dot(L, R) / sqrt(||L||^2 * ||R||^2)` over `(frame, band)` phasors `(amp * cos(inst_phase), amp * sin(inst_phase))` clamped to `[-1.0, 1.0]`, falling back to `< 100.0` Hz dust envelopes, or `1.0` for mono / silent sub).
+- `roughness_index`: energy-weighted pairwise Plomp–Levelt roughness across simultaneous active partials per `(channel, frame)`: `sum(2 * a_i * a_j * plomp_levelt_roughness(|erb_i - erb_j|)) / sum((sum a_i)^2)` clamped to `[0.0, 1.0]` (`0.0` when `< 2` partials are active).
+- `identity_null_db`: relative reconstruction error `max(-300.0, 10 * log10(sum((orig - recon)^2) / max(sum(orig^2), 1e-30)))` in dB; emits `-300.0` (`DBFS_FLOOR`) as the exact lossless sentinel when `err_sq <= 0.0`.
 - `energy_estimator`, `parseval_layer_energies` & `parseval_layer_percentages`: `energy_estimator` reports `"time_domain_pcm"` in default mode (`layer_energies` / `layer_percentages` from synthesized PCM squared sums) or `"parseval_ir_fast"` under `--fast`, while `profile.*_energy_ratio`, `profile.band_energy_histogram`, `parseval_layer_energies`, and `parseval_layer_percentages` in `analyze --json` are always Parseval IR metrics.
-- `POST /api/analyze` parity: `POST /api/analyze` returns `profile.band_energy_histogram` computed via the PCM filterbank (matched to `X-Sculpted-Histogram` for canvas `Boosts/Cuts (dB)` delta) alongside `ir_band_energy_histogram` (Parseval IR).
+- `POST /api/analyze` parity: `POST /api/analyze` returns `profile.band_energy_histogram` computed via the PCM filterbank (matched to `X-Sculpted-Histogram` for canvas `Boosts/Cuts (dB)` delta) alongside `ir_band_energy_histogram` (Parseval IR), `profile.sub_cutoff_hz` (`100`), and `layer_histograms`.
 
 ## HTTP Workbench API
 

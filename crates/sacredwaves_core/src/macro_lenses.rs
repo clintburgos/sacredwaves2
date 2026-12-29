@@ -2,9 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use num_complex::Complex;
+use rustfft::FftPlanner;
+
 use crate::ear_space::{erb_from_hz, hz_from_erb, loudness_map};
 use crate::psychoacoustics::plomp_levelt_roughness;
-use crate::types::{ExtractedMacroProfile, MacroControls, MacroExtractor, SoundAnatomy};
+use crate::types::{
+    AudioBuffer, EarGrid, ExtractedMacroProfile, LayerMask, MacroControls, MacroExtractor,
+    SoundAnatomy,
+};
 
 /// Default perceptual telemetry extractor computing layer ratios, centroid, roughness, sub correlation, and histograms.
 #[derive(Clone, Debug, Default)]
@@ -92,10 +98,14 @@ impl MacroExtractor for DefaultMacroExtractor {
         };
 
         let mut transient_energy = 0.0;
+        let mut active_transient_events = 0usize;
         for ev in &anatomy.transients.events {
             let lw_e: f64 = ev.local_waveform.iter().map(|&s| s * s).sum();
             let be_sum: f64 = ev.band_energies.iter().map(|&x| x.max(0.0)).sum();
             let ev_e = if lw_e > 0.0 { lw_e } else { be_sum };
+            if ev_e > 1e-18 {
+                active_transient_events += 1;
+            }
             transient_energy += ev_e;
 
             if num_bands > 0 && ev.band_energies.len() == num_bands && be_sum > 1e-18 {
@@ -216,8 +226,7 @@ impl MacroExtractor for DefaultMacroExtractor {
 
         let duration_sec = (anatomy.total_samples as f64) / (anatomy.sample_rate.max(1) as f64);
         let transient_density_hz = if duration_sec > 0.0 {
-            (anatomy.transients.events.len() as f64 / anatomy.num_channels.max(1) as f64)
-                / duration_sec
+            (active_transient_events as f64 / anatomy.num_channels.max(1) as f64) / duration_sec
         } else {
             0.0
         };
@@ -357,6 +366,244 @@ pub fn compute_sub_lr_correlation(anatomy: &SoundAnatomy, cutoff_hz: f64) -> f64
     } else {
         1.0
     }
+}
+
+/// Computes an STFT-based ERB band energy histogram of `rendered` normalized to `rendered / dry` mean-square energy.
+pub fn compute_pcm_band_energy_histogram(
+    dry: &AudioBuffer,
+    rendered: &AudioBuffer,
+    grid: &EarGrid,
+) -> Vec<f64> {
+    let num_bands = grid.num_bands.max(1);
+    let mut dry_sum_sq = 0.0_f64;
+    let mut dry_count = 0usize;
+    for ch in &dry.channels {
+        for &s in ch {
+            if s.is_finite() {
+                dry_sum_sq += s * s;
+            }
+            dry_count += 1;
+        }
+    }
+    let dry_ms = if dry_count > 0 {
+        (dry_sum_sq / dry_count as f64).max(1e-18)
+    } else {
+        1e-18
+    };
+
+    let mut out_sum_sq = 0.0_f64;
+    let mut out_count = 0usize;
+    for ch in &rendered.channels {
+        for &s in ch {
+            if s.is_finite() {
+                out_sum_sq += s * s;
+            }
+            out_count += 1;
+        }
+    }
+    let out_ms = if out_count > 0 {
+        out_sum_sq / out_count as f64
+    } else {
+        0.0
+    };
+    if out_ms <= 1e-24 || rendered.channels.is_empty() {
+        return vec![0.0; num_bands];
+    }
+
+    let fft_size = grid.fft_size.max(4);
+    let hop_size = grid.hop_size.clamp(1, fft_size - 1);
+    let num_bins = fft_size / 2 + 1;
+    let half_bins = fft_size / 2;
+    let has_nyquist = fft_size % 2 == 0;
+
+    let window: Vec<f64> = (0..fft_size)
+        .map(|n| 0.5 * (1.0 - (2.0 * std::f64::consts::PI * (n as f64) / (fft_size as f64)).cos()))
+        .collect();
+    let win_sq_sum = window.iter().map(|w| w * w).sum::<f64>().max(1e-12);
+    let norm = 1.0 / (fft_size as f64 * win_sq_sum);
+
+    let mut planner = FftPlanner::<f64>::new();
+    let fft_forward = planner.plan_fft_forward(fft_size);
+    let mut fft_buf = vec![Complex::new(0.0_f64, 0.0_f64); fft_size];
+    let mut band_sums = vec![0.0_f64; num_bands];
+    let has_weights = grid.band_weights.len() == num_bands && !grid.band_weights.is_empty();
+
+    for ch in &rendered.channels {
+        if ch.is_empty() {
+            continue;
+        }
+        let num_frames = ch.len().div_ceil(hop_size);
+        for f in 0..num_frames {
+            let start = f * hop_size;
+            for (n, (slot, &win)) in fft_buf.iter_mut().zip(window.iter()).enumerate() {
+                let s = ch.get(start + n).copied().unwrap_or(0.0);
+                let clean = if s.is_finite() { s } else { 0.0 };
+                *slot = Complex::new(clean * win, 0.0);
+            }
+            fft_forward.process(&mut fft_buf);
+
+            if has_weights {
+                for (b, weights) in grid.band_weights.iter().enumerate() {
+                    let bins = weights.len().min(num_bins);
+                    let mut e = 0.0_f64;
+                    for (k, &w) in weights[..bins].iter().enumerate() {
+                        if w > 0.0 {
+                            let mult = if k == 0 || (has_nyquist && k == half_bins) {
+                                1.0
+                            } else {
+                                2.0
+                            };
+                            e += w * fft_buf[k].norm_sqr() * mult * norm;
+                        }
+                    }
+                    band_sums[b] += e;
+                }
+            } else {
+                let bins_per_band = (num_bins / num_bands).max(1);
+                for (b, slot) in band_sums.iter_mut().enumerate() {
+                    let k0 = b * bins_per_band;
+                    let k1 = ((b + 1) * bins_per_band).min(num_bins);
+                    let mut e = 0.0_f64;
+                    for (k, bin) in fft_buf.iter().enumerate().take(k1).skip(k0) {
+                        let mult = if k == 0 || (has_nyquist && k == half_bins) {
+                            1.0
+                        } else {
+                            2.0
+                        };
+                        e += bin.norm_sqr() * mult * norm;
+                    }
+                    *slot += e;
+                }
+            }
+        }
+    }
+
+    let total_band_e: f64 = band_sums.iter().sum();
+    if total_band_e > 1e-24 {
+        let ratio_scale = (out_ms / dry_ms) / total_band_e;
+        band_sums
+            .into_iter()
+            .map(|v| (v * ratio_scale).max(0.0))
+            .collect()
+    } else {
+        vec![0.0; num_bands]
+    }
+}
+
+/// Computes unnormalized per-layer `[tonal, transients, dust]` ERB band energy histograms from `anatomy` IR data.
+pub fn compute_raw_layer_histograms(anatomy: &SoundAnatomy, mask: LayerMask) -> [Vec<f64>; 3] {
+    let num_bands = anatomy.grid.num_bands.max(1);
+    let hop = anatomy.grid.hop_size.max(1) as f64;
+    let mut tonal_hist = vec![0.0_f64; num_bands];
+    let mut trans_hist = vec![0.0_f64; num_bands];
+    let mut dust_hist = vec![0.0_f64; num_bands];
+
+    if mask.tonal {
+        for track in &anatomy.tonal.tracks {
+            for pt in &track.points {
+                let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+                let erb = (pt.erb_smooth + pt.erb_drift).max(0.0);
+                let e = 0.5 * amp * amp * hop;
+                let b = nearest_band_index(&anatomy.grid.band_center_erb, erb);
+                tonal_hist[b] += e;
+            }
+        }
+    }
+
+    if mask.transients {
+        for ev in &anatomy.transients.events {
+            let lw_e: f64 = ev.local_waveform.iter().map(|&s| s * s).sum();
+            let be_sum: f64 = ev.band_energies.iter().map(|&x| x.max(0.0)).sum();
+            let ev_e = if lw_e > 0.0 { lw_e } else { be_sum };
+            if ev.band_energies.len() == num_bands && be_sum > 1e-18 {
+                let scale = ev_e / be_sum;
+                for (h, &be) in trans_hist.iter_mut().zip(ev.band_energies.iter()) {
+                    *h += be.max(0.0) * scale;
+                }
+            }
+        }
+    }
+
+    if mask.dust {
+        let mut orig_dust_env_energy = 0.0;
+        for ch_bands in &anatomy.dust.orig_band_envelopes {
+            for frames in ch_bands {
+                orig_dust_env_energy += frames
+                    .iter()
+                    .map(|&v| {
+                        let c = v.max(0.0);
+                        c * c * hop
+                    })
+                    .sum::<f64>();
+            }
+        }
+        let mut dust_env_energy = 0.0;
+        for ch_bands in &anatomy.dust.band_envelopes {
+            for (b, frames) in ch_bands.iter().enumerate() {
+                let band_e: f64 = frames.iter().map(|&v| v.max(0.0) * v.max(0.0) * hop).sum();
+                dust_env_energy += band_e;
+                if b < num_bands {
+                    dust_hist[b] += band_e;
+                }
+            }
+        }
+        if !anatomy.dust.raw_residual.is_empty() && orig_dust_env_energy > 1e-18 {
+            let mut raw_dust_energy = 0.0;
+            for ch_res in &anatomy.dust.raw_residual {
+                raw_dust_energy += ch_res.iter().map(|&s| s * s).sum::<f64>();
+            }
+            let target_dust_energy = if dust_env_energy <= 1e-12 {
+                0.0
+            } else {
+                raw_dust_energy * (dust_env_energy / orig_dust_env_energy)
+            };
+            if dust_env_energy > 1e-18 {
+                let scale = target_dust_energy / dust_env_energy;
+                for v in &mut dust_hist {
+                    *v *= scale;
+                }
+            }
+        }
+    }
+
+    [tonal_hist, trans_hist, dust_hist]
+}
+
+/// Computes Parseval-normalized per-layer `[tonal, transients, dust]` ERB band energy histograms summing to `1.0` when non-silent.
+pub fn compute_ir_layer_histograms(anatomy: &SoundAnatomy, mask: LayerMask) -> [Vec<f64>; 3] {
+    let [mut tonal, mut transients, mut dust] = compute_raw_layer_histograms(anatomy, mask);
+    let total_e: f64 =
+        tonal.iter().sum::<f64>() + transients.iter().sum::<f64>() + dust.iter().sum::<f64>();
+    if total_e > 1e-18 {
+        for v in &mut tonal {
+            *v /= total_e;
+        }
+        for v in &mut transients {
+            *v /= total_e;
+        }
+        for v in &mut dust {
+            *v /= total_e;
+        }
+    }
+    [tonal, transients, dust]
+}
+
+/// Scales a raw layer histogram (or `fallback` if `raw` is silent) to sum to `target_sum`.
+pub fn scale_layer_histogram(raw: &[f64], fallback: &[f64], target_sum: f64) -> Vec<f64> {
+    if !target_sum.is_finite() || target_sum <= 1e-24 {
+        return vec![0.0; raw.len().max(fallback.len())];
+    }
+    let raw_sum: f64 = raw.iter().sum();
+    if raw_sum > 1e-18 {
+        let scale = target_sum / raw_sum;
+        return raw.iter().map(|&v| (v * scale).max(0.0)).collect();
+    }
+    let fb_sum: f64 = fallback.iter().sum();
+    if fb_sum > 1e-18 {
+        let scale = target_sum / fb_sum;
+        return fallback.iter().map(|&v| (v * scale).max(0.0)).collect();
+    }
+    vec![0.0; raw.len().max(fallback.len())]
 }
 
 /// Applies Phase 1 macro warps directly inside `SoundAnatomy`.
