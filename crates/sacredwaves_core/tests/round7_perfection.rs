@@ -122,10 +122,10 @@ fn collect_sculpt_warnings_reports_hits_squeeze_bypass_and_squeeze_ratio() {
     p.nonlinear.hits_squeeze = Some(0.8);
     let warns = collect_sculpt_warnings(&p);
     assert!(
-        warns
-            .iter()
-            .any(|w| w.contains("hits_squeeze override is bypassed")
-                && w.contains("--no-bypass-hits-squeeze")),
+        warns.iter().any(
+            |w| w.contains("Hits Squeeze Override (--hits-squeeze) is bypassed")
+                && w.contains("--no-bypass-hits-squeeze")
+        ),
         "expected hits_squeeze bypass warning, got {warns:?}"
     );
 
@@ -140,7 +140,7 @@ fn collect_sculpt_warnings_reports_hits_squeeze_bypass_and_squeeze_ratio() {
     assert!(
         ratio_warns
             .iter()
-            .any(|w| w.contains("squeeze > 0") && w.contains("squeeze_ratio is 1.0:1")),
+            .any(|w| w.contains("Per-Band Squeeze > 0") && w.contains("Squeeze Ratio is 1.0:1")),
         "expected squeeze_ratio warning, got {ratio_warns:?}"
     );
 }

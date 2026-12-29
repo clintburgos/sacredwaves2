@@ -465,7 +465,7 @@ fn cli_round14_bypass_layer_fx_clears_overrides_and_warns_both_orders() {
             order_b_flags: &["--hits-warmth", "2.0", "--bypass-hits-fx"],
             cleared_fields: &["hits_warmth"],
             expected_warnings: &[
-                "hits_warmth override is bypassed because --bypass-hits-fx was passed",
+                "Hits Warmth Override (--hits-warmth) is bypassed because --bypass-hits-fx was passed",
             ],
         },
         BypassCase {
@@ -475,7 +475,7 @@ fn cli_round14_bypass_layer_fx_clears_overrides_and_warns_both_orders() {
             order_b_flags: &["--hits-squeeze", "0.8", "--bypass-hits-fx"],
             cleared_fields: &["hits_squeeze"],
             expected_warnings: &[
-                "hits_squeeze override is bypassed because --bypass-hits-fx was passed",
+                "Hits Squeeze Override (--hits-squeeze) is bypassed because --bypass-hits-fx was passed",
             ],
         },
         BypassCase {
@@ -497,8 +497,8 @@ fn cli_round14_bypass_layer_fx_clears_overrides_and_warns_both_orders() {
             ],
             cleared_fields: &["body_warmth", "body_squeeze"],
             expected_warnings: &[
-                "body_warmth override is bypassed because --bypass-body-fx was passed",
-                "body_squeeze override is bypassed because --bypass-body-fx was passed",
+                "Body Warmth Override (--body-warmth) is bypassed because --bypass-body-fx was passed",
+                "Body Squeeze Override (--body-squeeze) is bypassed because --bypass-body-fx was passed",
             ],
         },
         BypassCase {
@@ -520,8 +520,8 @@ fn cli_round14_bypass_layer_fx_clears_overrides_and_warns_both_orders() {
             ],
             cleared_fields: &["dust_warmth", "dust_squeeze"],
             expected_warnings: &[
-                "dust_warmth override is bypassed because --bypass-dust-fx was passed",
-                "dust_squeeze override is bypassed because --bypass-dust-fx was passed",
+                "Dust Warmth Override (--dust-warmth) is bypassed because --bypass-dust-fx was passed",
+                "Dust Squeeze Override (--dust-squeeze) is bypassed because --bypass-dust-fx was passed",
             ],
         },
     ];

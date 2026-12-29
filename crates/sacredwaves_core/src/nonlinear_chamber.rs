@@ -13,12 +13,12 @@ pub fn collect_sculpt_warnings(params: &SculptParams) -> Vec<&'static str> {
         || n.dust_squeeze.is_some_and(|v| v > 0.0);
     if has_squeeze && n.squeeze_ratio <= 1.0 {
         warnings.push(
-            "squeeze > 0 has no effect when squeeze_ratio is 1.0:1 (pass --squeeze-ratio > 1.0, default 2.5)",
+            "Per-Band Squeeze > 0 has no effect when Squeeze Ratio is 1.0:1 (pass --squeeze-ratio > 1.0, default 2.5)",
         );
     }
     if n.preserve_transient_crest && n.hits_squeeze.unwrap_or(0.0) > 0.0 {
         warnings.push(
-            "hits_squeeze override is bypassed while preserve_transient_crest (--bypass-hits-squeeze / Keep Drum Snap) is enabled; pass --no-bypass-hits-squeeze or uncheck Keep Drum Snap",
+            "Hits Squeeze Override (--hits-squeeze) is bypassed while Keep Drum Snap (--bypass-hits-squeeze) is enabled; pass --no-bypass-hits-squeeze or uncheck Keep Drum Snap",
         );
     }
     if n.preserve_transient_crest
@@ -26,7 +26,7 @@ pub fn collect_sculpt_warnings(params: &SculptParams) -> Vec<&'static str> {
         && n.hits_warmth.unwrap_or(0.0) > 0.0
     {
         warnings.push(
-            "hits_warmth > 0 overrides transient_nonlinear = 0 while preserve_transient_crest is enabled; clear hits_warmth for dry Hits",
+            "Hits Warmth Override (--hits-warmth) > 0 overrides Hits FX Mix (--hits-fx) = 0 while Keep Drum Snap (--bypass-hits-squeeze) is enabled; clear Hits Warmth Override for dry Hits",
         );
     }
     warnings

@@ -384,12 +384,12 @@ fn cli_industrial_hits_squeeze_bypass_and_no_bypass_behavior() {
     assert!(
         bypass_warns.iter().any(|w| {
             w.as_str()
-                .is_some_and(|s| s.contains("hits_squeeze override is bypassed"))
+                .is_some_and(|s| s.contains("Hits Squeeze Override (--hits-squeeze) is bypassed"))
         }),
         "expected hits_squeeze warning in JSON warnings: {bypass_warns:?}"
     );
     assert!(
-        stderr_bypass.contains("hits_squeeze override is bypassed"),
+        stderr_bypass.contains("Hits Squeeze Override (--hits-squeeze) is bypassed"),
         "expected hits_squeeze warning on stderr: {stderr_bypass}"
     );
     let bypass_hits_e = j_bypass
@@ -417,11 +417,11 @@ fn cli_industrial_hits_squeeze_bypass_and_no_bypass_behavior() {
     assert!(
         !auto_warns.iter().any(|w| {
             w.as_str()
-                .is_some_and(|s| s.contains("hits_squeeze override is bypassed"))
+                .is_some_and(|s| s.contains("Hits Squeeze Override (--hits-squeeze) is bypassed"))
         }),
         "unexpected hits_squeeze bypass warning when auto-cleared: {auto_warns:?}"
     );
-    assert!(!stderr_auto.contains("hits_squeeze override is bypassed"));
+    assert!(!stderr_auto.contains("Hits Squeeze Override (--hits-squeeze) is bypassed"));
     let auto_hits_e = j_auto
         .get("layer_energies")
         .and_then(JsonVal::as_arr)
@@ -446,7 +446,7 @@ fn cli_industrial_hits_squeeze_bypass_and_no_bypass_behavior() {
             .and_then(JsonVal::as_bool),
         Some(false)
     );
-    assert!(!stderr_nobypass.contains("hits_squeeze override is bypassed"));
+    assert!(!stderr_nobypass.contains("Hits Squeeze Override (--hits-squeeze) is bypassed"));
     let nobypass_hits_e = j_nobypass
         .get("layer_energies")
         .and_then(JsonVal::as_arr)

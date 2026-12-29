@@ -976,11 +976,12 @@
       const stepBtn = document.querySelector(`.bc-step[data-stage-key="${s.key}"]`);
       const stateEl = document.getElementById(`bc-state-${s.key}`);
       if (!stepBtn || !stateEl) continue;
-      stepBtn.classList.toggle("is-standby", s.standby);
+      stepBtn.classList.toggle("is-standby", s.standby || (!state.host && !s.bypassed && !s.modified));
       stepBtn.classList.toggle("is-bypassed", s.bypassed && !s.standby);
       stepBtn.classList.toggle("is-modified", s.modified && !s.bypassed && !s.standby);
       if (s.standby) stateEl.textContent = "Standby";
       else if (s.bypassed) stateEl.textContent = "Bypassed";
+      else if (!state.host) stateEl.textContent = s.modified ? "Queued" : "Standby";
       else if (s.modified) stateEl.textContent = "Modified";
       else stateEl.textContent = "Active";
     }
@@ -1393,6 +1394,16 @@
     editor.addEventListener("input", () => {
       dirty = true;
       syncUnitVisibility();
+      if (unitEl && typeof INLINE_UNITS[param] === "function") {
+        const trimmed = editor.value.trim();
+        if (trimmed !== "" && trimmed.toLowerCase() !== "auto") {
+          const parsed = Number(trimmed);
+          if (Number.isFinite(parsed)) {
+            const modelVal = isPct ? parsed / 100 : parsed;
+            unitEl.textContent = INLINE_UNITS[param](modelVal);
+          }
+        }
+      }
     });
 
     let unitSuffix = "";
@@ -2705,25 +2716,6 @@
   }
 
   function drawLayersSpectrumView(ctx, padL, padT, w, h, cssWidth, cssHeight) {
-    const dbTicks = [0, -12, -24, -36, -48];
-    ctx.strokeStyle = "#4f6384";
-    ctx.fillStyle = "#a6b7d0";
-    ctx.font = "10px ui-monospace, monospace";
-    ctx.textAlign = "right";
-    ctx.lineWidth = 1;
-    for (let i = 0; i <= 4; i++) {
-      const y = padT + (h * i) / 4;
-      ctx.beginPath();
-      ctx.moveTo(padL, y);
-      ctx.lineTo(padL + w, y);
-      ctx.stroke();
-      ctx.fillText(`${dbTicks[i]}dB`, padL - 5, y + 3);
-    }
-
-    const subWidth = subZoneRatio() * w;
-    ctx.fillStyle = "rgba(16, 185, 129, 0.10)";
-    ctx.fillRect(padL, padT, subWidth, h);
-
     const lh = getActiveLayerHistograms();
     const tonal = lh?.tonal || [];
     const hits = lh?.transients || lh?.hits || [];
@@ -2742,17 +2734,49 @@
       48
     );
 
-    if (tonal.length > 0 || hits.length > 0 || dust.length > 0) {
-      const maxT = tonal.reduce((m, v) => Math.max(m, v), 1e-9);
-      const maxH = hits.reduce((m, v) => Math.max(m, v), 1e-9);
-      const maxD = dust.reduce((m, v) => Math.max(m, v), 1e-9);
-      const inMaxT = inTonal.reduce((m, v) => Math.max(m, v), 1e-9);
-      const inMaxH = inHits.reduce((m, v) => Math.max(m, v), 1e-9);
-      const inMaxD = inDust.reduce((m, v) => Math.max(m, v), 1e-9);
-      const sharedMax = hasInputOverlay
-        ? Math.max(maxT, maxH, maxD, inMaxT, inMaxH, inMaxD, 1e-9)
-        : Math.max(maxT, maxH, maxD, 1e-9);
+    const hasCurves = tonal.length > 0 || hits.length > 0 || dust.length > 0;
+    const maxT = tonal.reduce((m, v) => Math.max(m, v), 1e-9);
+    const maxH = hits.reduce((m, v) => Math.max(m, v), 1e-9);
+    const maxD = dust.reduce((m, v) => Math.max(m, v), 1e-9);
+    const outMax = Math.max(maxT, maxH, maxD, 1e-9);
+    const inMaxT = inTonal.reduce((m, v) => Math.max(m, v), 1e-9);
+    const inMaxH = inHits.reduce((m, v) => Math.max(m, v), 1e-9);
+    const inMaxD = inDust.reduce((m, v) => Math.max(m, v), 1e-9);
+    const inMax = Math.max(inMaxT, inMaxH, inMaxD, 1e-9);
+    const sharedMax = hasInputOverlay ? Math.max(outMax, inMax, 1e-9) : outMax;
 
+    const isShared = state.scaleMode === "shared";
+    const isSharedInputRef = isShared && hasInputOverlay && hasCurves;
+    const topDb = isSharedInputRef && sharedMax > inMax ? 10 * Math.log10(sharedMax / inMax) : 0;
+    const hasInputHeadroom = isSharedInputRef && topDb > 0.05;
+
+    const dbTicks = [0, -12, -24, -36, -48];
+    ctx.strokeStyle = "#4f6384";
+    ctx.fillStyle = "#a6b7d0";
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.textAlign = "right";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + (h * i) / 4;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + w, y);
+      ctx.stroke();
+      let label;
+      if (hasInputHeadroom) {
+        const v = topDb - 12 * i;
+        label = v > 0.05 ? `+${v.toFixed(1)}dB` : Math.abs(v) <= 0.05 ? "0.0dB" : `${v.toFixed(1)}dB`;
+      } else {
+        label = `${dbTicks[i]}dB`;
+      }
+      ctx.fillText(label, padL - 5, y + 3);
+    }
+
+    const subWidth = subZoneRatio() * w;
+    ctx.fillStyle = "rgba(16, 185, 129, 0.10)";
+    ctx.fillRect(padL, padT, subWidth, h);
+
+    if (hasCurves) {
       const drawCurve = (arr, color, refMax, dashed = false) => {
         if (!arr || arr.length === 0) return;
         const step = w / numBands;
@@ -2777,7 +2801,6 @@
           : '<i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust (dashed = Input baseline · render preview for solid Sculpted)';
       }
 
-      const isShared = state.scaleMode === "shared";
       const prePreviewOnly = !state.sculptedLayerHistograms;
       if (hasInputOverlay) {
         drawCurve(inTonal, "rgba(56, 189, 248, 0.45)", isShared ? sharedMax : inMaxT, true);
@@ -2788,6 +2811,22 @@
       drawCurve(hits, "#fbbf24", isShared ? sharedMax : maxH, prePreviewOnly);
       drawCurve(dust, "#34d399", isShared ? sharedMax : maxD, prePreviewOnly);
       ctx.setLineDash([]);
+
+      if (hasInputHeadroom && topDb < 46) {
+        const yZero = padT + (Math.min(48, topDb) / 48) * h;
+        ctx.strokeStyle = "rgba(125, 211, 252, 0.85)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padL, yZero);
+        ctx.lineTo(padL + w, yZero);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#bae6fd";
+        ctx.font = "10px ui-monospace, monospace";
+        ctx.textAlign = "left";
+        ctx.fillText("0 dB (Input peak)", padL + 4, Math.max(padT + 9, yZero - 3));
+      }
     } else {
       drawCenteredCanvasPlaceholder(
         ctx,
@@ -2889,6 +2928,35 @@
         : state.canvasView === "waveform"
         ? "Normalized Envelope Shape (100% = each clip's peak)"
         : "Matched Curve Peak (0dB = peak)";
+
+    const hasPriorRender =
+      (Array.isArray(state.sculptedHistogram) && state.sculptedHistogram.length > 0) ||
+      Boolean(state.sculptedLayerHistograms) ||
+      (Array.isArray(state.waveformEnvelope) && state.waveformEnvelope.length > 0);
+    if (state.gainStripStale && hasPriorRender) {
+      const staleText = "STALE — click Render Preview";
+      const textW =
+        typeof ctx.measureText === "function" ? ctx.measureText(staleText).width : staleText.length * 6.2;
+      const bx = padL + 6;
+      const by = padT + 4;
+      const bw = Math.min(w - 12, textW + 12);
+      const bh = 16;
+      ctx.fillStyle = "rgba(180, 83, 9, 0.90)";
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = "#fbbf24";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + bw, by);
+      ctx.lineTo(bx + bw, by + bh);
+      ctx.lineTo(bx, by + bh);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.fillStyle = "#fef3c7";
+      ctx.font = "10px ui-monospace, monospace";
+      ctx.textAlign = "left";
+      ctx.fillText(staleText, bx + 6, by + 11, Math.max(40, bw - 12));
+    }
 
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "10px ui-monospace, monospace";
@@ -3250,13 +3318,23 @@
       if (isShared && hasBothLayers) {
         shared = Math.max(shared, inMaxT, inMaxH, inMaxD);
       }
-      const tDb = tonal.length > idx ? bandToDb(tonal[idx], isShared ? shared : maxT).toFixed(1) : "--";
-      const hDb = hits.length > idx ? bandToDb(hits[idx], isShared ? shared : maxH).toFixed(1) : "--";
-      const dDb = dust.length > idx ? bandToDb(dust[idx], isShared ? shared : maxD).toFixed(1) : "--";
+      const useInputRef = isShared && hasBothLayers;
+      const inPeakRef = Math.max(inMaxT, inMaxH, inMaxD, 1e-9);
+      const formatLayerDb = (val, ref) => {
+        if (!useInputRef) return bandToDb(val, ref).toFixed(1);
+        if (!val || val <= 0 || !ref || ref <= 0) return (-60).toFixed(1);
+        const ratio = val / ref;
+        const db = ratio <= 1e-6 ? -60 : Math.max(-60, 10 * Math.log10(ratio));
+        if (Math.abs(db) < 0.05) return "0.0";
+        return db > 0.05 ? `+${db.toFixed(1)}` : db.toFixed(1);
+      };
+      const tDb = tonal.length > idx ? formatLayerDb(tonal[idx], useInputRef ? inPeakRef : isShared ? shared : maxT) : "--";
+      const hDb = hits.length > idx ? formatLayerDb(hits[idx], useInputRef ? inPeakRef : isShared ? shared : maxH) : "--";
+      const dDb = dust.length > idx ? formatLayerDb(dust[idx], useInputRef ? inPeakRef : isShared ? shared : maxD) : "--";
       if (hasBothLayers) {
-        const inTDb = inT.length > idx ? bandToDb(inT[idx], isShared ? shared : inMaxT).toFixed(1) : "--";
-        const inHDb = inH.length > idx ? bandToDb(inH[idx], isShared ? shared : inMaxH).toFixed(1) : "--";
-        const inDDb = inD.length > idx ? bandToDb(inD[idx], isShared ? shared : inMaxD).toFixed(1) : "--";
+        const inTDb = inT.length > idx ? formatLayerDb(inT[idx], useInputRef ? inPeakRef : isShared ? shared : inMaxT) : "--";
+        const inHDb = inH.length > idx ? formatLayerDb(inH[idx], useInputRef ? inPeakRef : isShared ? shared : inMaxH) : "--";
+        const inDDb = inD.length > idx ? formatLayerDb(inD[idx], useInputRef ? inPeakRef : isShared ? shared : inMaxD) : "--";
         els.canvasHoverReadout.textContent = `${hzTxt} · Body: ${inTDb}→${tDb} dB · Hits: ${inHDb}→${hDb} dB · Dust: ${inDDb}→${dDb} dB`;
       } else {
         els.canvasHoverReadout.textContent = `${hzTxt} · Body: ${tDb} dB · Hits: ${hDb} dB · Dust: ${dDb} dB`;
@@ -3497,6 +3575,7 @@
         if (els.donorTelemetrySummary) els.donorTelemetrySummary.hidden = true;
       }
       updateActionButtonsState();
+      updateStageBreadcrumb();
       updateGainStagingStrip();
       updateAuditioningDryIndicator(false);
       updatePlayheadUi();
@@ -3600,6 +3679,7 @@
     }
     updateGainStagingStrip();
     updateActionButtonsState();
+    updateStageBreadcrumb();
     updatePlayheadUi();
     drawHistogram();
     return { stoppedStaleWet };
@@ -5500,6 +5580,9 @@
       const stageList = Array.from(bypassedStages).join(", ");
       statusMsg += ` — Note: ${stageList} is Bypassed (un-bypass to hear changes)`;
     }
+    if (!state.host) {
+      statusMsg += " — click Load & Play Built-in Demo or drop a file to hear it";
+    }
     if (anyAudibleChange) {
       markGainStripStale();
       schedulePatchSync();
@@ -6135,14 +6218,17 @@
       btn.type = "button";
       btn.className = "preset-btn";
       btn.textContent = entry.name;
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
+        const p = entry.patch || {};
+        const targetMode = p.mode === "chimera" ? "chimera" : "single";
+        const needsLoad = !state.host || (targetMode === "chimera" && !state.donor);
+        if (needsLoad) unlockAudioContextSync();
         pushUndoSnapshot();
         state.activePresetSlug = null;
         state.activeRecipeSlug = null;
         state.stashedChimeraRecipeSlug = null;
         state.presetBaselineExtreme = false;
         state.stashedChimeraBaselineExtreme = false;
-        const p = entry.patch;
         applyAllBypassUi(p.bypassed || {});
         if (p.params) applySculptParams(p.params, { stickyExtreme: false });
         if (p.layer_mask) {
@@ -6154,11 +6240,40 @@
           updateLayerButtonStates();
         }
         if (p.chimera) applyChimeraParams(p.chimera);
-        setMode(p.mode === "chimera" ? "chimera" : "single");
-        refreshPresetModifiedBadges();
-        markGainStripStale();
-        schedulePatchSync();
-        scheduleAutoPreview();
+        setMode(targetMode);
+
+        let demoToken = null;
+        if (!state.host) {
+          state.userPausedDuringLoad = false;
+          demoToken = ++state.instantDemoToken;
+          startInstantDemoStream("corner1_percussive", demoToken);
+        }
+
+        if (needsLoad) {
+          refreshPresetModifiedBadges();
+          markGainStripStale();
+          schedulePatchSync();
+          if (targetMode === "chimera") {
+            if (!state.host) {
+              await analyzeFixture("host", "demo:corner1_percussive", null, { skipAutoPreview: true, demoToken });
+            }
+            if (!state.donor) {
+              const donorDemo =
+                state.host?.path === "demo:corner2_polyphonic"
+                  ? "demo:corner3_microtexture"
+                  : "demo:corner2_polyphonic";
+              await analyzeFixture("donor", donorDemo, null, { skipAutoPreview: true });
+            }
+            await renderPreview({ autoPlay: true, demoToken });
+          } else {
+            await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true, demoToken });
+          }
+        } else {
+          refreshPresetModifiedBadges();
+          markGainStripStale();
+          schedulePatchSync();
+          scheduleAutoPreview();
+        }
         saveLocalState();
         setStatus("ok", `Loaded user preset '${entry.name}'`);
       });
@@ -6993,7 +7108,12 @@
     saveLocalState();
     schedulePatchSync();
     scheduleAutoPreview();
-    setStatus("ok", `${LAYER_DISPLAY_NAMES[layer] || layer} Solo ${state.solo[layer] ? "On" : "Off"}`);
+    setStatus(
+      "ok",
+      `${LAYER_DISPLAY_NAMES[layer] || layer} Solo ${state.solo[layer] ? "On" : "Off"}${
+        !state.host ? " — click Load & Play Built-in Demo or drop a file to hear it" : ""
+      }`
+    );
   }
 
   function toggleMute(layer) {
@@ -7005,7 +7125,12 @@
     saveLocalState();
     schedulePatchSync();
     scheduleAutoPreview();
-    setStatus("ok", `${LAYER_DISPLAY_NAMES[layer] || layer} Mute ${state.mute[layer] ? "On" : "Off"}`);
+    setStatus(
+      "ok",
+      `${LAYER_DISPLAY_NAMES[layer] || layer} Mute ${state.mute[layer] ? "On" : "Off"}${
+        !state.host ? " — click Load & Play Built-in Demo or drop a file to hear it" : ""
+      }`
+    );
   }
 
   function clearSoloMute() {

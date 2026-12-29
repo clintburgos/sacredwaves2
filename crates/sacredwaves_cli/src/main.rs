@@ -6,8 +6,9 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sacredwaves_core::audio_io;
 use sacredwaves_core::demo_fixtures;
@@ -728,6 +729,43 @@ fn cli_flag_for_param(name: &str) -> &'static str {
     }
 }
 
+fn json_path_for_param(name: &str) -> String {
+    match name {
+        "pitch_shift_erb"
+        | "pitch_shift_semitones"
+        | "dispersion_stretch"
+        | "time_stretch"
+        | "tone_body_tilt"
+        | "micro_drift_scale"
+        | "hit_punch"
+        | "tonal_mix"
+        | "dust_mix" => format!("macros.{name}"),
+        "squeeze_amount"
+        | "squeeze_ratio"
+        | "warmth_drive"
+        | "warmth_asymmetry"
+        | "fracture_steps"
+        | "transient_duck_tonal"
+        | "tonal_excite_dust"
+        | "tonal_nonlinear"
+        | "transient_nonlinear"
+        | "dust_nonlinear"
+        | "duck_dust"
+        | "duck_release_ms"
+        | "body_squeeze"
+        | "hits_squeeze"
+        | "dust_squeeze"
+        | "body_warmth"
+        | "hits_warmth"
+        | "dust_warmth" => format!("nonlinear.{name}"),
+        "roughness_boost" | "sub_clean_cutoff_hz" | "missing_fundamental" => {
+            format!("psycho.{name}")
+        }
+        "output_gain_db" => "output_gain_db".to_string(),
+        _ => name.to_string(),
+    }
+}
+
 fn format_ranges_table() -> String {
     let normal = presets::parameter_ranges(false);
     let extreme = presets::parameter_ranges(true);
@@ -740,7 +778,7 @@ fn format_ranges_table() -> String {
             "sub_clean_strength" => {
                 "(JSON: psycho.sub_clean_strength ↔ macros.sub_lock)".to_string()
             }
-            _ => format!("(JSON: {})", n.name),
+            _ => format!("(JSON: {})", json_path_for_param(n.name)),
         };
         out.push_str(&format!(
             "    {:<27} {:<56} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
@@ -837,7 +875,7 @@ OPTIONS:
     --max-seconds <sec>        Trim input audio (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random parameter perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
-    --seed <seed>              Seed for --mutate
+    --seed <seed>              Deterministic RNG seed for --mutate (default: fresh random seed per run, printed for replay)
     --extreme                  Enable super-physical parameter bounds
     -q, --quiet                Suppress warnings and progress lines
     --json                     Emit schema_version 1 JSON summary
@@ -953,7 +991,7 @@ STAGE 1: CHIMERA SOURCE BLEND OPTIONS (Host x Donor):
     --max-seconds <sec>        Trim host/donor audio (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
-    --seed <seed>              Seed for --mutate
+    --seed <seed>              Deterministic RNG seed for --mutate (default: fresh random seed per run, printed for replay)
     --extreme                  Enable super-physical parameter bounds
     -q, --quiet                Suppress warnings and progress lines
     --json                     Emit schema_version 1 JSON summary
@@ -1047,7 +1085,7 @@ OPTIONS:
     --max-seconds <sec>        Trim input clip before analysis (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
-    --seed <seed>              Seed for --mutate
+    --seed <seed>              Deterministic RNG seed for --mutate (default: fresh random seed per run, printed for replay)
     --extreme                  Enable super-physical parameter bounds
     --json                     Emit schema_version 1 JSON summary
     -q, --quiet                Suppress progress lines
@@ -2309,6 +2347,31 @@ fn mutate_ratio_field(val: &mut f64, name: &str, amount: f64, extreme: bool, rng
     }
 }
 
+static MUTATION_SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn generate_mutation_seed() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let nanos_lo = nanos as u64;
+    let nanos_hi = (nanos >> 64) as u64;
+    let pid = u64::from(process::id());
+    let seq = MUTATION_SEED_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut x = nanos_lo
+        ^ nanos_hi.rotate_left(17)
+        ^ pid.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ seq.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    if x == 0 {
+        0x5AC2_ED01_9E37_79B9
+    } else {
+        x
+    }
+}
+
 fn apply_mutation(
     params: &mut SculptParams,
     chimera: Option<&mut ChimeraParams>,
@@ -2789,13 +2852,13 @@ impl SculptOverrides {
         if self.explicit_bypass_body_fx {
             if self.body_warmth.is_some_and(|v| v > 0.0) {
                 warnings.push(
-                    "body_warmth override is bypassed because --bypass-body-fx was passed"
+                    "Body Warmth Override (--body-warmth) is bypassed because --bypass-body-fx was passed"
                         .to_string(),
                 );
             }
             if self.body_squeeze.is_some_and(|v| v > 0.0) {
                 warnings.push(
-                    "body_squeeze override is bypassed because --bypass-body-fx was passed"
+                    "Body Squeeze Override (--body-squeeze) is bypassed because --bypass-body-fx was passed"
                         .to_string(),
                 );
             }
@@ -2803,13 +2866,13 @@ impl SculptOverrides {
         if self.explicit_bypass_hits_fx {
             if self.hits_warmth.is_some_and(|v| v > 0.0) {
                 warnings.push(
-                    "hits_warmth override is bypassed because --bypass-hits-fx was passed"
+                    "Hits Warmth Override (--hits-warmth) is bypassed because --bypass-hits-fx was passed"
                         .to_string(),
                 );
             }
             if self.hits_squeeze.is_some_and(|v| v > 0.0) {
                 warnings.push(
-                    "hits_squeeze override is bypassed because --bypass-hits-fx was passed"
+                    "Hits Squeeze Override (--hits-squeeze) is bypassed because --bypass-hits-fx was passed"
                         .to_string(),
                 );
             }
@@ -2817,13 +2880,13 @@ impl SculptOverrides {
         if self.explicit_bypass_dust_fx {
             if self.dust_warmth.is_some_and(|v| v > 0.0) {
                 warnings.push(
-                    "dust_warmth override is bypassed because --bypass-dust-fx was passed"
+                    "Dust Warmth Override (--dust-warmth) is bypassed because --bypass-dust-fx was passed"
                         .to_string(),
                 );
             }
             if self.dust_squeeze.is_some_and(|v| v > 0.0) {
                 warnings.push(
-                    "dust_squeeze override is bypassed because --bypass-dust-fx was passed"
+                    "Dust Squeeze Override (--dust-squeeze) is bypassed because --bypass-dust-fx was passed"
                         .to_string(),
                 );
             }
@@ -3197,7 +3260,7 @@ fn check_squeeze_ratio_warning(params: &SculptParams) -> Option<String> {
         || n.dust_squeeze.is_some_and(|v| v > 0.0);
     if any_squeeze && n.squeeze_ratio <= 1.0 {
         Some(
-            "warning: squeeze > 0 has no effect when squeeze_ratio is 1.0:1 (pass --squeeze-ratio > 1.0, default 2.5)"
+            "warning: Per-Band Squeeze > 0 has no effect when Squeeze Ratio is 1.0:1 (pass --squeeze-ratio > 1.0, default 2.5)"
                 .to_string(),
         )
     } else {
@@ -3885,7 +3948,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     let mut max_seconds: Option<f64> = None;
     let mut mutate_amount: Option<f64> = None;
     let mut mutate_all = false;
-    let mut mutate_seed: u64 = 0x5AC2_ED01;
+    let mut explicit_seed: Option<u64> = None;
     let mut quiet = false;
     let mut json_output = false;
     let mut overrides = SculptOverrides::default();
@@ -3972,7 +4035,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 }
                 "--mutate" => mutate_amount = Some(parse_unit_f64_arg(args, &mut i, arg)?),
                 "--mutate-all" => mutate_all = true,
-                "--seed" => mutate_seed = parse_u64_arg(args, &mut i, arg)?,
+                "--seed" => explicit_seed = Some(parse_u64_arg(args, &mut i, arg)?),
                 "-q" | "--quiet" => quiet = true,
                 "--json" => json_output = true,
                 flag => {
@@ -4026,6 +4089,15 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         return Err(CliError::usage(
             "--save-ir is only supported for a single input",
             None,
+        ));
+    }
+    if inputs.len() > 1 && stem_prefix.is_some() && export_stems_dir.is_some() {
+        return Err(CliError::usage(
+            "--stem-prefix is only supported for a single input",
+            Some(
+                "omit --stem-prefix or use --prefix / --suffix with --out-dir for multi-input stem naming"
+                    .to_string(),
+            ),
         ));
     }
     let stdin_audio_count = inputs.iter().filter(|s| s.trim() == "-").count();
@@ -4095,10 +4167,24 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     }
 
     presets::clamp_sculpt_params(&mut params);
-    if let Some(amt) = mutate_amount {
-        apply_mutation(&mut params, None, amt, mutate_seed, mutate_all);
-        presets::clamp_sculpt_params(&mut params);
-    }
+    let active_mutation_seed = if let Some(amt) = mutate_amount {
+        if amt > 0.0 {
+            let effective_seed = explicit_seed.unwrap_or_else(generate_mutation_seed);
+            apply_mutation(&mut params, None, amt, effective_seed, mutate_all);
+            presets::clamp_sculpt_params(&mut params);
+            emit_cli_note(
+                &format!(
+                    "Mutated (seed: {effective_seed} — pass --seed {effective_seed} to replay)"
+                ),
+                quiet,
+            );
+            Some(effective_seed)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     for w in sacredwaves_core::collect_sculpt_warnings(&params) {
         let msg = w.to_string();
@@ -4342,6 +4428,9 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
 
     let warnings_refs: Vec<&str> = warnings.iter().map(|s| s.as_str()).collect();
     let warnings_json = format_json_str_array(&warnings_refs);
+    let mutation_seed_json = active_mutation_seed
+        .map(|s| format!("\n  \"mutation_seed\": {s},"))
+        .unwrap_or_default();
 
     if json_output {
         if results.len() == 1 && out_dir.is_none() {
@@ -4352,11 +4441,12 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 .map(format_stems_json_field)
                 .unwrap_or_default();
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"output_path\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"render_ms\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"pre_ceiling_peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"clipped_samples\": {},\n  \"ceiling_samples\": {},\n  \"limited_samples\": {},\n  \"over_0dbfs_samples\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"params\": {},\n  \"per_channel\": {}{}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"output_path\": {},\n  \"bit_depth\": {},\n  \"preset\": {},{}\n  \"render_ms\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"pre_ceiling_peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"clipped_samples\": {},\n  \"ceiling_samples\": {},\n  \"limited_samples\": {},\n  \"over_0dbfs_samples\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"params\": {},\n  \"per_channel\": {}{}\n}}",
                 json_str(&r.input_label),
                 json_str(&r.output_label),
                 json_str(bit_depth_label(bit_depth)),
                 preset_json,
+                mutation_seed_json,
                 r.elapsed_ms,
                 r.sample_rate,
                 r.channels,
@@ -4420,10 +4510,11 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
             }
             err_arr.push(']');
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"params\": {},\n  \"renders\": {}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},{}\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"params\": {},\n  \"renders\": {}\n}}",
                 json_str(&dir_str),
                 json_str(bit_depth_label(bit_depth)),
                 preset_json,
+                mutation_seed_json,
                 results.len(),
                 batch_errors.len(),
                 format_layer_mask_json(mask),
@@ -4643,7 +4734,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     let mut max_seconds: Option<f64> = None;
     let mut mutate_amount: Option<f64> = None;
     let mut mutate_all = false;
-    let mut mutate_seed: u64 = 0x5AC2_ED01;
+    let mut explicit_seed: Option<u64> = None;
     let mut quiet = false;
     let mut json_output = false;
     let mut chimera_ov = ChimeraOverrides::default();
@@ -4748,7 +4839,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 }
                 "--mutate" => mutate_amount = Some(parse_unit_f64_arg(args, &mut i, arg)?),
                 "--mutate-all" => mutate_all = true,
-                "--seed" => mutate_seed = parse_u64_arg(args, &mut i, arg)?,
+                "--seed" => explicit_seed = Some(parse_u64_arg(args, &mut i, arg)?),
                 "-q" | "--quiet" => quiet = true,
                 "--json" => json_output = true,
                 flag => {
@@ -4908,11 +4999,31 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     presets::clamp_sculpt_params(&mut params);
     clamp_chimera_params(&mut graft);
 
-    if let Some(amt) = mutate_amount {
-        apply_mutation(&mut params, Some(&mut graft), amt, mutate_seed, mutate_all);
-        presets::clamp_sculpt_params(&mut params);
-        clamp_chimera_params(&mut graft);
-    }
+    let active_mutation_seed = if let Some(amt) = mutate_amount {
+        if amt > 0.0 {
+            let effective_seed = explicit_seed.unwrap_or_else(generate_mutation_seed);
+            apply_mutation(
+                &mut params,
+                Some(&mut graft),
+                amt,
+                effective_seed,
+                mutate_all,
+            );
+            presets::clamp_sculpt_params(&mut params);
+            clamp_chimera_params(&mut graft);
+            emit_cli_note(
+                &format!(
+                    "Mutated (seed: {effective_seed} — pass --seed {effective_seed} to replay)"
+                ),
+                quiet,
+            );
+            Some(effective_seed)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     for w in sacredwaves_core::collect_sculpt_warnings(&params) {
         let msg = w.to_string();
@@ -5224,6 +5335,9 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
 
     let warnings_refs: Vec<&str> = warnings.iter().map(|s| s.as_str()).collect();
     let warnings_json = format_json_str_array(&warnings_refs);
+    let mutation_seed_json = active_mutation_seed
+        .map(|s| format!("\n  \"mutation_seed\": {s},"))
+        .unwrap_or_default();
 
     if json_output {
         if results.len() == 1 && out_dir.is_none() {
@@ -5234,13 +5348,14 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 .map(format_stems_json_field)
                 .unwrap_or_default();
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"host_path\": {},\n  \"donor_path\": {},\n  \"output_path\": {},\n  \"bit_depth\": {},\n  \"recipe\": {},\n  \"preset\": {},\n  \"render_ms\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"pre_ceiling_peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"clipped_samples\": {},\n  \"ceiling_samples\": {},\n  \"limited_samples\": {},\n  \"over_0dbfs_samples\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"chimera\": {},\n  \"params\": {},\n  \"per_channel\": {}{}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"host_path\": {},\n  \"donor_path\": {},\n  \"output_path\": {},\n  \"bit_depth\": {},\n  \"recipe\": {},\n  \"preset\": {},{}\n  \"render_ms\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"pre_ceiling_peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"clipped_samples\": {},\n  \"ceiling_samples\": {},\n  \"limited_samples\": {},\n  \"over_0dbfs_samples\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"chimera\": {},\n  \"params\": {},\n  \"per_channel\": {}{}\n}}",
                 json_str(&r.host_label),
                 json_str(&r.donor_label),
                 json_str(&r.output_label),
                 json_str(bit_depth_label(bit_depth)),
                 recipe_json,
                 preset_json,
+                mutation_seed_json,
                 r.elapsed_ms,
                 r.sample_rate,
                 r.channels,
@@ -5306,11 +5421,12 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
             }
             err_arr.push(']');
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"recipe\": {},\n  \"preset\": {},\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"chimera\": {},\n  \"params\": {},\n  \"renders\": {}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"recipe\": {},\n  \"preset\": {},{}\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"chimera\": {},\n  \"params\": {},\n  \"renders\": {}\n}}",
                 json_str(&dir_str),
                 json_str(bit_depth_label(bit_depth)),
                 recipe_json,
                 preset_json,
+                mutation_seed_json,
                 results.len(),
                 batch_errors.len(),
                 format_layer_mask_json(mask),
@@ -6523,7 +6639,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     let mut max_seconds: Option<f64> = None;
     let mut mutate_amount: Option<f64> = None;
     let mut mutate_all = false;
-    let mut mutate_seed: u64 = 0x5AC2_ED01;
+    let mut explicit_seed: Option<u64> = None;
     let mut json_output = false;
     let mut quiet = false;
     let mut overrides = SculptOverrides::default();
@@ -6602,7 +6718,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 }
                 "--mutate" => mutate_amount = Some(parse_unit_f64_arg(args, &mut i, arg)?),
                 "--mutate-all" => mutate_all = true,
-                "--seed" => mutate_seed = parse_u64_arg(args, &mut i, arg)?,
+                "--seed" => explicit_seed = Some(parse_u64_arg(args, &mut i, arg)?),
                 "--json" => json_output = true,
                 "-q" | "--quiet" => quiet = true,
                 flag => {
@@ -6711,10 +6827,24 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     }
 
     presets::clamp_sculpt_params(&mut params);
-    if let Some(amt) = mutate_amount {
-        apply_mutation(&mut params, None, amt, mutate_seed, mutate_all);
-        presets::clamp_sculpt_params(&mut params);
-    }
+    let active_mutation_seed = if let Some(amt) = mutate_amount {
+        if amt > 0.0 {
+            let effective_seed = explicit_seed.unwrap_or_else(generate_mutation_seed);
+            apply_mutation(&mut params, None, amt, effective_seed, mutate_all);
+            presets::clamp_sculpt_params(&mut params);
+            emit_cli_note(
+                &format!(
+                    "Mutated (seed: {effective_seed} — pass --seed {effective_seed} to replay)"
+                ),
+                quiet,
+            );
+            Some(effective_seed)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     for w in sacredwaves_core::collect_sculpt_warnings(&params) {
         let msg = w.to_string();
@@ -6887,6 +7017,9 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
 
     let warnings_refs: Vec<&str> = warnings.iter().map(|s| s.as_str()).collect();
     let warnings_json = format_json_str_array(&warnings_refs);
+    let mutation_seed_json = active_mutation_seed
+        .map(|s| format!("\n  \"mutation_seed\": {s},"))
+        .unwrap_or_default();
 
     if json_output {
         let preset_json = resolved_preset_slug
@@ -6896,11 +7029,12 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         if all_jobs.len() == 1 && batch_errors.is_empty() {
             let job = &all_jobs[0];
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"render_ms\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"stems\": {}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},{}\n  \"render_ms\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"stems\": {}\n}}",
                 json_str(&job.input_label),
                 json_str(&out_dir.to_string_lossy()),
                 json_str(bit_depth_label(bit_depth)),
                 preset_json,
+                mutation_seed_json,
                 job.elapsed_ms,
                 format_layer_mask_json(selection),
                 warnings_json,
@@ -6932,10 +7066,11 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
             }
             err_arr.push(']');
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"items\": {}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},{}\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"items\": {}\n}}",
                 json_str(&out_dir.to_string_lossy()),
                 json_str(bit_depth_label(bit_depth)),
                 preset_json,
+                mutation_seed_json,
                 all_jobs.len(),
                 batch_errors.len(),
                 format_layer_mask_json(selection),
@@ -9154,8 +9289,8 @@ mod tests {
         sqz_noop.nonlinear.squeeze_amount = 0.5;
         sqz_noop.nonlinear.squeeze_ratio = 1.0;
         let warn = check_squeeze_ratio_warning(&sqz_noop).expect("squeeze no-op warning");
-        assert!(warn.contains("squeeze > 0"));
-        assert!(warn.contains("1.0:1"));
+        assert!(warn.contains("Per-Band Squeeze > 0"));
+        assert!(warn.contains("Squeeze Ratio is 1.0:1"));
 
         let mut sqz_layer_noop = SculptParams::default();
         sqz_layer_noop.nonlinear.body_squeeze = Some(0.4);
@@ -9406,11 +9541,11 @@ mod tests {
         let ranges = format_ranges_table();
         assert!(ranges.contains("PARAMETER RANGES (CLI flag | JSON key | nominal -> --extreme):"));
         assert!(ranges.contains("--body-fx / --tonal-nl"));
-        assert!(ranges.contains("(JSON: tonal_nonlinear)"));
+        assert!(ranges.contains("(JSON: nonlinear.tonal_nonlinear)"));
         assert!(ranges.contains("--hits-fx / --transient-nl"));
-        assert!(ranges.contains("(JSON: transient_nonlinear)"));
+        assert!(ranges.contains("(JSON: nonlinear.transient_nonlinear)"));
         assert!(ranges.contains("--dust-fx / --dust-nl"));
-        assert!(ranges.contains("(JSON: dust_nonlinear)"));
+        assert!(ranges.contains("(JSON: nonlinear.dust_nonlinear)"));
 
         let mut p = SculptParams::default();
         p.nonlinear.tonal_nonlinear = 0.6;

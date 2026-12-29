@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/clintburgos/sacredwaves2/actions/workflows/ci.yml/badge.svg)](https://github.com/clintburgos/sacredwaves2/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-orange.svg) ![Lean 4 v4.36.0](https://img.shields.io/badge/Lean%204-v4.36.0-purple.svg)
 
-Split any drum loop, chord, or texture into pitched **Body**, sharp **Hits**, and airy **Dust** in human inner-ear ERB coordinates—then reshape, warm, or cross-breed sounds deterministically with zero AI.
+Split any drum loop, chord, or texture into pitched **Body**, sharp **Hits**, and airy **Dust** in ear-tuned pitch bands [ERB — spaced how human ears hear low-to-high notes]—then reshape, warm, or cross-breed sounds deterministically with zero AI.
 
 ## Zero-Assumption Quickstart
 
@@ -13,6 +13,7 @@ Fastest path (downloads a prebuilt release binary for Linux x86_64, macOS Intel/
 ```sh
 # macOS / Linux:
 curl -fsSL https://raw.githubusercontent.com/clintburgos/sacredwaves2/main/scripts/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"   # if Rust/Cargo isn't installed, the binary installs to ~/.local/bin
 ```
 
 ```powershell
@@ -99,7 +100,7 @@ PCM Audio (.wav, .m4a, .mp4, .flac, .aif, .aiff, .mp3, .caf, .ogg, .opus, .aac, 
 [Stage 2] Macro Lenses             Pitch (ERB/st), Dispersion, Time Stretch, Tilt, Drift, Punch, Layer Mixes
                               │
                               ▼
-[Stage 3] Psychoacoustics          Sub-Bass Lock & Mono-Fold, Plomp–Levelt Blend/Clash, Roughness, Missing Fund.
+[Stage 3] Psychoacoustics          Sub-Bass Lock & Mono-Fold, Chord Smooth/Clash [Plomp–Levelt harmonic blend & tension], Roughness, Missing Fund.
                               │
                               ▼
 [Stage 4] Nonlinear Chamber        Per-Layer Squeeze, Unity-Slope Warmth, Lattice Fracture, Ducking & Shimmer
@@ -160,7 +161,7 @@ Precedence: `SculptParams::default()` -> `--recipe` (`chimera`) -> `--preset` ->
 - Two macro/psycho pairs are strictly synchronized across presets, CLI, HTTP API, and Workbench UI: `psycho.sub_clean_strength` <-> `macros.sub_lock` and `psycho.dissonance_gravity` <-> `macros.blend_clash`.
 - **Canonical keys vs. v0.1 mirror:** `psycho.dissonance_gravity` and `psycho.sub_clean_strength` are canonical, so partial JSON patches and Rust callers only need to set one key (browser patch export emits only the canonical `psycho.*` keys, and `macros.*` exists solely as an auto-synced v0.1 mirror).
 - **Symmetric patch-merge precedence:** When merging a JSON patch against a base patch, if only one key of a pair is present or differs from base, both siblings take that key's value; if both differ from base, canonical `psycho.*` wins.
-- **Critical-band proximity (`< 1 ERB`):** `dissonance_gravity` / `blend_clash` computes pairwise Plomp–Levelt roughness forces between upper partials (`>= sub_clean_cutoff_hz`), which peak near `0.25 ERB` and decay beyond `1 ERB`; wide dispersion (`--dispersion`) spreads partials farther apart in ERB, reducing pairwise critical-band shift.
+- **Critical-band proximity (`< 1 ERB`):** `dissonance_gravity` / `blend_clash` smooths beating chord clash or adds bell-like harmonic tension between upper partials (`>= sub_clean_cutoff_hz`) [Plomp–Levelt curve], which peaks near `0.25 ERB` and decays beyond `1 ERB`; wide dispersion (`--dispersion`) spreads partials farther apart in ERB, reducing pairwise critical-band shift.
 
 Built-in presets (`17` total, inspect any via `sacredwaves presets <slug>`, plus short aliases like `unedited`, `glass_bell`, `hits_only`, `extreme_glass`, `lofi`, `lofi_cassette`, `sp404`, `vhs`, `mpc12`, `industrial`): `01_unedited_rebuild`, `02_inharmonic_glass_bell`, `03_per_layer_squeeze_warmth`, `04_digital_fracture`, `05_body_only`, `06b_hits_only`, `06_dust_only`, `07_psycho_dissonance_sublock`, `08_extreme_glass_fracture`, `09_dusty_lofi_cassette`, `10_clean_sub_phone_bass`, `11_shimmer_chord_polish`, `12_sp404_vinyl_glue`, `13_vhs_wobble_pad`, `14_glacial_ambient_drone`, `15_mpc12_crunch`, `16_industrial_techno_punch`.
 

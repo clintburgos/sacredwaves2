@@ -14,7 +14,7 @@ fn nonlinear_round14_collect_sculpt_warnings_hits_warmth_conflict() {
     let warnings = collect_sculpt_warnings(&conflict);
     assert!(
         warnings.contains(
-            &"hits_warmth > 0 overrides transient_nonlinear = 0 while preserve_transient_crest is enabled; clear hits_warmth for dry Hits"
+            &"Hits Warmth Override (--hits-warmth) > 0 overrides Hits FX Mix (--hits-fx) = 0 while Keep Drum Snap (--bypass-hits-squeeze) is enabled; clear Hits Warmth Override for dry Hits"
         ),
         "expected hits_warmth conflict warning, got: {warnings:?}"
     );
@@ -26,7 +26,7 @@ fn nonlinear_round14_collect_sculpt_warnings_hits_warmth_conflict() {
     let ok_warnings = collect_sculpt_warnings(&allowed);
     assert!(
         !ok_warnings.contains(
-            &"hits_warmth > 0 overrides transient_nonlinear = 0 while preserve_transient_crest is enabled; clear hits_warmth for dry Hits"
+            &"Hits Warmth Override (--hits-warmth) > 0 overrides Hits FX Mix (--hits-fx) = 0 while Keep Drum Snap (--bypass-hits-squeeze) is enabled; clear Hits Warmth Override for dry Hits"
         ),
         "unexpected hits_warmth conflict warning when transient_nonlinear=1.0: {ok_warnings:?}"
     );

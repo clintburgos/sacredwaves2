@@ -2823,6 +2823,18 @@ fn slice_peak_and_rms(
     (peak, rms)
 }
 
+fn resolve_export_preset_tag<'a>(json: &'a JsonValue, mode: &'a str) -> &'a str {
+    json.get("recipe")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            json.get("preset")
+                .and_then(JsonValue::as_str)
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or(mode)
+}
+
 fn handle_post_export(
     stream: &mut TcpStream,
     state: &WorkbenchState,
@@ -2850,12 +2862,7 @@ fn handle_post_export(
         .get("mode")
         .and_then(JsonValue::as_str)
         .unwrap_or("single");
-    let preset_tag = json
-        .get("recipe")
-        .or_else(|| json.get("preset"))
-        .and_then(JsonValue::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(mode);
+    let preset_tag = resolve_export_preset_tag(&json, mode);
     let requested_name = json
         .get("filename")
         .and_then(JsonValue::as_str)
@@ -3012,12 +3019,7 @@ fn handle_post_export_stems(
         .get("mode")
         .and_then(JsonValue::as_str)
         .unwrap_or("single");
-    let preset_tag = json
-        .get("recipe")
-        .or_else(|| json.get("preset"))
-        .and_then(JsonValue::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(mode);
+    let preset_tag = resolve_export_preset_tag(&json, mode);
     let prepared = match compose_and_sculpt(state, &json) {
         Ok(p) => p,
         Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
@@ -3348,12 +3350,7 @@ fn export_stems_zip_from_json(
         .get("mode")
         .and_then(JsonValue::as_str)
         .unwrap_or("single");
-    let preset_tag = json
-        .get("recipe")
-        .or_else(|| json.get("preset"))
-        .and_then(JsonValue::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(mode);
+    let preset_tag = resolve_export_preset_tag(json, mode);
     let prepared = match compose_and_sculpt(state, json) {
         Ok(p) => p,
         Err((code, reason, msg)) => return send_json_error(stream, code, reason, &msg),
@@ -6640,7 +6637,7 @@ mod tests {
         assert!(h_warn_wav.starts_with("HTTP/1.1 200 OK"));
         let w_hdr =
             header_value(&h_warn_wav, "X-Sculpt-Warnings").expect("missing X-Sculpt-Warnings");
-        assert!(w_hdr.contains("squeeze_ratio is 1.0:1"), "got: {w_hdr}");
+        assert!(w_hdr.contains("Squeeze Ratio is 1.0:1"), "got: {w_hdr}");
 
         let (h_warn_tel, b_warn_tel) = post_json(
             addr,
@@ -6654,7 +6651,7 @@ mod tests {
         assert!(warn_arr[0]
             .as_str()
             .unwrap()
-            .contains("squeeze_ratio is 1.0:1"));
+            .contains("Squeeze Ratio is 1.0:1"));
 
         let (h_nowarn, b_nowarn) = post_json(
             addr,
@@ -7598,5 +7595,36 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn resolve_export_preset_tag_falls_back_past_null_or_empty_recipe() {
+        let null_recipe =
+            parse_json(r#"{"mode":"chimera","recipe":null,"preset":"09_dusty_lofi_cassette"}"#)
+                .unwrap();
+        assert_eq!(
+            resolve_export_preset_tag(&null_recipe, "chimera"),
+            "09_dusty_lofi_cassette"
+        );
+
+        let blank_recipe =
+            parse_json(r#"{"mode":"chimera","recipe":"   ","preset":"02_inharmonic_glass_bell"}"#)
+                .unwrap();
+        assert_eq!(
+            resolve_export_preset_tag(&blank_recipe, "chimera"),
+            "02_inharmonic_glass_bell"
+        );
+
+        let both_null = parse_json(r#"{"mode":"chimera","recipe":null,"preset":null}"#).unwrap();
+        assert_eq!(resolve_export_preset_tag(&both_null, "chimera"), "chimera");
+
+        let explicit_recipe = parse_json(
+            r#"{"mode":"chimera","recipe":"body_x_drum_hits","preset":"09_dusty_lofi_cassette"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_export_preset_tag(&explicit_recipe, "chimera"),
+            "body_x_drum_hits"
+        );
     }
 }
