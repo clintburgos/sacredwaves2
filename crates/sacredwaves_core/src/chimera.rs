@@ -9,13 +9,13 @@ use crate::types::{
 pub fn envelope_lerp(a: &[f64], b: &[f64], t: f64) -> Vec<f64> {
     let t = clamp_unit(t);
     let len = a.len().max(b.len());
-    let mut out = Vec::with_capacity(len);
-    for i in 0..len {
-        let va = a.get(i).copied().unwrap_or(0.0);
-        let vb = b.get(i).copied().unwrap_or(0.0);
-        out.push((1.0 - t) * va + t * vb);
-    }
-    out
+    (0..len)
+        .map(|i| {
+            let va = a.get(i).copied().unwrap_or(0.0);
+            let vb = b.get(i).copied().unwrap_or(0.0);
+            (1.0 - t) * va + t * vb
+        })
+        .collect()
 }
 
 /// Continuous quantile vector interpolation `(1 - t) * a[i] + t * b[i]`
@@ -1168,7 +1168,78 @@ fn erb_to_band_index(erb: f64, band_center_erb: &[f64]) -> usize {
     }
 }
 
+fn quantile_contour_fallback(p_host: &[f64], p_donor_norm: &[f64]) -> Vec<f64> {
+    let n = p_host.len().min(p_donor_norm.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    // Lightly smooth donor distribution across neighboring ERB bands so narrow peaks
+    // evaluate to a smooth local spectral contour density.
+    let smoothed_donor: Vec<f64> = (0..n)
+        .map(|k| {
+            let prev = p_donor_norm[k.saturating_sub(1)];
+            let curr = p_donor_norm[k];
+            let next = p_donor_norm[(k + 1).min(n - 1)];
+            0.2 * prev + 0.6 * curr + 0.2 * next
+        })
+        .collect();
+
+    // Build Donor cumulative quantile intervals for active Donor bands.
+    let mut donor_intervals: Vec<(f64, f64, usize)> = Vec::with_capacity(n);
+    let mut d_cum = 0.0_f64;
+    for (k, &mass) in p_donor_norm.iter().take(n).enumerate() {
+        if mass > 1e-18 {
+            donor_intervals.push((d_cum, d_cum + mass, k));
+            d_cum += mass;
+        }
+    }
+
+    let sample_donor_at_quantile = |q: f64| -> f64 {
+        if donor_intervals.is_empty() || d_cum <= 1e-18 {
+            return 1.0;
+        }
+        let q_scaled = q.clamp(0.0, 1.0) * d_cum;
+        let idx = donor_intervals
+            .partition_point(|&(lo, hi, _)| hi < q_scaled && (lo <= hi))
+            .min(donor_intervals.len() - 1);
+        let (lo, hi, band_k) = donor_intervals[idx];
+        let span = (hi - lo).max(1e-18);
+        let local_frac = ((q_scaled - lo) / span).clamp(0.0, 1.0);
+        let band_pos = ((band_k as f64) + local_frac - 0.5).clamp(0.0, (n - 1) as f64);
+        let lo_b = (band_pos.floor() as usize).min(n - 1);
+        let hi_b = (lo_b + 1).min(n - 1);
+        let alpha = band_pos - (lo_b as f64);
+        (1.0 - alpha) * smoothed_donor[lo_b] + alpha * smoothed_donor[hi_b]
+    };
+
+    let mut m_quantile = vec![0.0; p_host.len()];
+    let mut h_cum = 0.0_f64;
+    let mut q_sum = 0.0_f64;
+    for (slot, &h_mass) in m_quantile.iter_mut().zip(p_host.iter()).take(n) {
+        if h_mass > 1e-18 {
+            let q_mid = h_cum + 0.5 * h_mass;
+            h_cum += h_mass;
+            let density = sample_donor_at_quantile(q_mid).max(1e-12);
+            let val = h_mass * density;
+            *slot = val;
+            q_sum += val;
+        }
+    }
+
+    if q_sum > 1e-18 {
+        for slot in &mut m_quantile {
+            *slot /= q_sum;
+        }
+    } else {
+        m_quantile.copy_from_slice(p_host);
+    }
+    m_quantile
+}
+
 fn apply_body_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_body: f64, max_ratio: f64) {
+    if t_body <= 0.0 || host.grid.num_bands == 0 {
+        return;
+    }
     let num_channels = host.num_channels;
     let num_bands = host.grid.num_bands;
     let num_frames = host.dust.num_frames.max(1);
@@ -1187,27 +1258,30 @@ fn apply_body_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_body: f64, 
         }
     }
 
-    // Pre-accumulate donor tonal band distributions per (ch, frame).
+    // Pre-accumulate donor tonal band distributions and tonal frame energy per (ch, frame).
     let mut donor_tonal_dist = vec![vec![vec![0.0; num_bands]; num_frames]; num_channels];
+    let mut donor_tonal_energy = vec![vec![0.0; num_frames]; num_channels];
     for tr in &donor.tonal.tracks {
         if tr.channel < num_channels {
             for pt in &tr.points {
                 if pt.frame < num_frames {
                     let b = erb_to_band_index(pt.erb_smooth, band_centers);
-                    donor_tonal_dist[tr.channel][pt.frame][b] += pt.amp_smooth.max(0.0);
+                    let amp = pt.amp_smooth.max(0.0);
+                    donor_tonal_dist[tr.channel][pt.frame][b] += amp;
+                    donor_tonal_energy[tr.channel][pt.frame] += amp * amp;
                 }
             }
         }
     }
 
-    for (ch, (host_ch_frames, donor_ch_frames)) in host_at_frame
+    for (ch, (host_ch_frames, (donor_ch_frames, donor_ch_energies))) in host_at_frame
         .iter()
-        .zip(donor_tonal_dist.iter_mut())
+        .zip(donor_tonal_dist.iter_mut().zip(donor_tonal_energy.iter()))
         .enumerate()
     {
-        for (f, (refs, donor_dist)) in host_ch_frames
+        for (f, (refs, (donor_dist, &donor_tonal_e))) in host_ch_frames
             .iter()
-            .zip(donor_ch_frames.iter_mut())
+            .zip(donor_ch_frames.iter_mut().zip(donor_ch_energies.iter()))
             .enumerate()
         {
             if refs.is_empty() {
@@ -1216,10 +1290,14 @@ fn apply_body_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_body: f64, 
 
             let mut p_host = vec![0.0; num_bands];
             let mut host_sum = 0.0;
+            let mut e_host = 0.0;
+            let mut orig_partials = Vec::with_capacity(refs.len());
             for &(ti, pi) in refs {
                 let pt = &host.tonal.tracks[ti].points[pi];
                 let b = erb_to_band_index(pt.erb_smooth, band_centers);
                 let amp = pt.amp_smooth.max(0.0);
+                orig_partials.push((amp, pt.amp_drift));
+                e_host += amp * amp;
                 p_host[b] += amp;
                 host_sum += amp;
             }
@@ -1232,6 +1310,11 @@ fn apply_body_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_body: f64, 
 
             let mut p_donor = donor_dist.clone();
             let donor_tonal_sum: f64 = p_donor.iter().sum();
+            let e_donor_tonal = if donor_tonal_sum > 1e-12 {
+                donor_tonal_e
+            } else {
+                e_host
+            };
             if donor_tonal_sum <= 1e-12 {
                 // Fallback to donor dust band envelope at (ch, f) when donor has no tonal partials here.
                 for (b, slot) in p_donor.iter_mut().enumerate() {
@@ -1251,17 +1334,64 @@ fn apply_body_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_body: f64, 
                 continue;
             }
 
-            let m = transport_distribution(&p_host, &p_donor, t_body);
-            for &(ti, pi) in refs {
+            let p_donor_norm = normalize_distribution(&p_donor, num_bands);
+            let overlap: f64 = p_host
+                .iter()
+                .zip(p_donor_norm.iter())
+                .map(|(&a, &b)| a.min(b))
+                .sum();
+
+            let m_ot = transport_distribution(&p_host, &p_donor, t_body);
+            let mut m_eff = m_ot;
+            if overlap < 0.15 {
+                let m_quantile = quantile_contour_fallback(&p_host, &p_donor_norm);
+                let q_blend = ((0.15 - overlap) / 0.15).clamp(0.0, 1.0) * t_body;
+                for (me, &mq) in m_eff.iter_mut().zip(m_quantile.iter()) {
+                    *me = (1.0 - q_blend) * *me + q_blend * mq;
+                }
+                let m_sum: f64 = m_eff.iter().sum();
+                if m_sum > 1e-18 {
+                    for me in &mut m_eff {
+                        *me = (*me / m_sum).max(0.0);
+                    }
+                } else {
+                    m_eff = p_host.clone();
+                }
+            }
+
+            let mut e_after = 0.0;
+            for (&(ti, pi), &(orig_smooth, orig_drift)) in refs.iter().zip(orig_partials.iter()) {
                 let pt = &mut host.tonal.tracks[ti].points[pi];
                 let b = erb_to_band_index(pt.erb_smooth, band_centers);
-                let ratio = if p_host[b] > 1e-12 {
-                    (m[b] / p_host[b]).clamp(0.0, max_ratio)
+                let r_raw = if p_host[b] > 1e-12 {
+                    (m_eff[b] / p_host[b]).clamp(0.0, max_ratio)
                 } else {
                     1.0
                 };
-                pt.amp_smooth *= ratio;
-                pt.amp_drift *= ratio;
+                let new_smooth = (orig_smooth * r_raw).max(0.0);
+                pt.amp_smooth = new_smooth;
+                pt.amp_drift = orig_drift * r_raw;
+                e_after += new_smooth * new_smooth;
+            }
+
+            let e_target =
+                (1.0 - t_body) * e_host + t_body * e_donor_tonal.clamp(0.25 * e_host, 4.0 * e_host);
+            if e_host > 1e-18 && e_after > 1e-18 {
+                let norm_scale = (e_target / e_after).sqrt();
+                for (&(ti, pi), &(orig_smooth, orig_drift)) in refs.iter().zip(orig_partials.iter())
+                {
+                    let pt = &mut host.tonal.tracks[ti].points[pi];
+                    if orig_smooth > 1e-18 {
+                        let total_gain =
+                            ((pt.amp_smooth * norm_scale) / orig_smooth).clamp(0.0, max_ratio);
+                        pt.amp_smooth = orig_smooth * total_gain;
+                        pt.amp_drift = orig_drift * total_gain;
+                    } else {
+                        pt.amp_smooth = 0.0;
+                        pt.amp_drift = (pt.amp_drift * norm_scale)
+                            .clamp(-max_ratio * orig_drift.abs(), max_ratio * orig_drift.abs());
+                    }
+                }
             }
         }
     }
@@ -1717,5 +1847,74 @@ mod tests {
             .unwrap();
         assert!((out.tonal.tracks[0].points[0].erb_drift - 0.12).abs() < 1e-12);
         assert!((out.tonal.tracks[0].points[0].amp_drift - 0.03).abs() < 1e-12);
+    }
+
+    #[test]
+    fn disjoint_register_body_graft_preserves_body_energy_and_zero_identity() {
+        use crate::types::{CoherentSynthesizer, MorphologyDecomposer};
+
+        let dec = crate::DefaultMorphologyDecomposer::new();
+        let syn = crate::PhaseCoherentSynthesizer::new();
+        let composer = DefaultChimeraComposer::new();
+
+        let host_audio = crate::load_demo_corner("demo:corner3_microtexture").unwrap();
+        let donor_audio = crate::load_demo_corner("demo:corner2_polyphonic").unwrap();
+        let host = dec.decompose(&host_audio).unwrap();
+        let donor = dec.decompose(&donor_audio).unwrap();
+
+        let tonal_energy = |anat: &SoundAnatomy| -> f64 {
+            anat.tonal
+                .tracks
+                .iter()
+                .flat_map(|tr| tr.points.iter())
+                .map(|pt| {
+                    let a = pt.amp_smooth.max(0.0);
+                    a * a
+                })
+                .sum()
+        };
+
+        // t_body == 0.0 preserves exact -300 dB identity.
+        let id_anat = composer
+            .compose(&host, &donor, &ChimeraParams::default())
+            .unwrap();
+        let host_wav = syn.synthesize(&host, 1.0);
+        let id_wav = syn.synthesize(&id_anat, 1.0);
+        let mut sig = 0.0;
+        let mut err = 0.0;
+        for (a, b) in host_wav.channels.iter().zip(id_wav.channels.iter()) {
+            for (&sa, &sb) in a.iter().zip(b.iter()) {
+                sig += sa * sa;
+                let d = sa - sb;
+                err += d * d;
+            }
+        }
+        let null_db = if err <= 0.0 {
+            -300.0
+        } else {
+            10.0 * (err / sig.max(1e-30)).log10()
+        };
+        assert!(
+            null_db <= -299.0,
+            "expected -300 dB identity, got {null_db} dB"
+        );
+
+        // Disjoint-register body_from_donor == 1.0 preserves >= 25% of Host Body energy.
+        let host_body_e = tonal_energy(&host);
+        let grafted = composer
+            .compose(
+                &host,
+                &donor,
+                &ChimeraParams {
+                    body_from_donor: 1.0,
+                    ..ChimeraParams::default()
+                },
+            )
+            .unwrap();
+        let grafted_body_e = tonal_energy(&grafted);
+        assert!(
+            host_body_e > 0.0 && grafted_body_e >= 0.25 * host_body_e,
+            "disjoint body graft collapsed energy: host={host_body_e:.3}, grafted={grafted_body_e:.3}"
+        );
     }
 }

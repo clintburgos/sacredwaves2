@@ -1464,8 +1464,8 @@ fn regression_macros_psycho_sync_and_merge_patch() {
             spec.slug
         );
         assert_eq!(
-            spec.params.macros.blend_clash, 0.0,
-            "preset {} macros.blend_clash must be normalized to 0.0",
+            spec.params.macros.blend_clash, spec.params.psycho.dissonance_gravity,
+            "preset {} macros.blend_clash != psycho.dissonance_gravity",
             spec.slug
         );
     }
@@ -1474,33 +1474,71 @@ fn regression_macros_psycho_sync_and_merge_patch() {
     assert!((p7.macros.sub_lock - 1.0).abs() < 1e-12);
     assert!((p7.psycho.sub_clean_strength - 1.0).abs() < 1e-12);
     assert!((p7.psycho.dissonance_gravity - 0.75).abs() < 1e-12);
-    assert_eq!(p7.macros.blend_clash, 0.0);
+    assert!((p7.macros.blend_clash - 0.75).abs() < 1e-12);
 
-    // Editing macros.blend_clash or macros.sub_lock when psycho.* siblings are untouched
+    // 1. Editing only macros.blend_clash updates both siblings symmetrically.
     let (merged_clash, _) =
         merge_sculpt_patch_json(&p7, None, r#"{"macros":{"blend_clash":-0.5}}"#).unwrap();
     assert!((merged_clash.psycho.dissonance_gravity - (-0.5)).abs() < 1e-12);
-    assert_eq!(merged_clash.macros.blend_clash, 0.0);
+    assert!((merged_clash.macros.blend_clash - (-0.5)).abs() < 1e-12);
     assert!((merged_clash.macros.sub_lock - 1.0).abs() < 1e-12);
     assert!((merged_clash.psycho.sub_clean_strength - 1.0).abs() < 1e-12);
 
+    // 2. Editing only macros.sub_lock updates both siblings symmetrically.
     let (merged_sub, _) =
         merge_sculpt_patch_json(&p7, None, r#"{"macros":{"sub_lock":0.35}}"#).unwrap();
     assert!((merged_sub.macros.sub_lock - 0.35).abs() < 1e-12);
     assert!((merged_sub.psycho.sub_clean_strength - 0.35).abs() < 1e-12);
     assert!((merged_sub.psycho.dissonance_gravity - 0.75).abs() < 1e-12);
+    assert!((merged_sub.macros.blend_clash - 0.75).abs() < 1e-12);
 
-    // Editing macros.blend_clash / macros.sub_lock when psycho.* siblings are unchanged at 0.0
-    let (merged_unchanged, _) = merge_sculpt_patch_json(
-        &SculptParams::default(),
+    // 3. Editing only psycho.* updates both siblings symmetrically.
+    let (merged_psycho_only, _) = merge_sculpt_patch_json(
+        &p7,
         None,
-        r#"{"macros":{"blend_clash":0.6,"sub_lock":0.8},"psycho":{"dissonance_gravity":0.0,"sub_clean_strength":0.0}}"#,
+        r#"{"psycho":{"dissonance_gravity":-0.25,"sub_clean_strength":0.4}}"#,
     )
     .unwrap();
-    assert!((merged_unchanged.psycho.dissonance_gravity - 0.6).abs() < 1e-12);
-    assert_eq!(merged_unchanged.macros.blend_clash, 0.0);
-    assert!((merged_unchanged.macros.sub_lock - 0.8).abs() < 1e-12);
-    assert!((merged_unchanged.psycho.sub_clean_strength - 0.8).abs() < 1e-12);
+    assert!((merged_psycho_only.psycho.dissonance_gravity - (-0.25)).abs() < 1e-12);
+    assert!((merged_psycho_only.macros.blend_clash - (-0.25)).abs() < 1e-12);
+    assert!((merged_psycho_only.psycho.sub_clean_strength - 0.4).abs() < 1e-12);
+    assert!((merged_psycho_only.macros.sub_lock - 0.4).abs() < 1e-12);
+
+    // 4a. Both present, only macros.* changed relative to base -> macros.* wins.
+    let (merged_macros_changed, _) = merge_sculpt_patch_json(
+        &p7,
+        None,
+        r#"{"macros":{"blend_clash":0.15,"sub_lock":0.2},"psycho":{"dissonance_gravity":0.75,"sub_clean_strength":1.0}}"#,
+    )
+    .unwrap();
+    assert!((merged_macros_changed.psycho.dissonance_gravity - 0.15).abs() < 1e-12);
+    assert!((merged_macros_changed.macros.blend_clash - 0.15).abs() < 1e-12);
+    assert!((merged_macros_changed.macros.sub_lock - 0.2).abs() < 1e-12);
+    assert!((merged_macros_changed.psycho.sub_clean_strength - 0.2).abs() < 1e-12);
+
+    // 4b. Both present, only psycho.* changed relative to base -> psycho.* wins.
+    let (merged_psycho_changed, _) = merge_sculpt_patch_json(
+        &p7,
+        None,
+        r#"{"macros":{"blend_clash":0.75,"sub_lock":1.0},"psycho":{"dissonance_gravity":0.0,"sub_clean_strength":0.0}}"#,
+    )
+    .unwrap();
+    assert_eq!(merged_psycho_changed.psycho.dissonance_gravity, 0.0);
+    assert_eq!(merged_psycho_changed.macros.blend_clash, 0.0);
+    assert_eq!(merged_psycho_changed.macros.sub_lock, 0.0);
+    assert_eq!(merged_psycho_changed.psycho.sub_clean_strength, 0.0);
+
+    // 4c. Both present and both changed relative to base -> canonical psycho.* wins.
+    let (merged_both_changed, _) = merge_sculpt_patch_json(
+        &p7,
+        None,
+        r#"{"macros":{"blend_clash":-0.5,"sub_lock":0.2},"psycho":{"dissonance_gravity":0.25,"sub_clean_strength":0.6}}"#,
+    )
+    .unwrap();
+    assert!((merged_both_changed.psycho.dissonance_gravity - 0.25).abs() < 1e-12);
+    assert!((merged_both_changed.macros.blend_clash - 0.25).abs() < 1e-12);
+    assert!((merged_both_changed.macros.sub_lock - 0.6).abs() < 1e-12);
+    assert!((merged_both_changed.psycho.sub_clean_strength - 0.6).abs() < 1e-12);
 }
 
 #[cfg(feature = "workbench")]

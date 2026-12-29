@@ -71,6 +71,13 @@
     "06_dust_only": "dust",
     "06b_hits_only": "transients",
   };
+  const CHAMBER_NAMES = {
+    chimera: "Stage 1 (Source Blend)",
+    macros: "Stage 2 (Pitch, Time & Tone)",
+    psycho: "Stage 3 (Bass & Chord Polish)",
+    nonlinear: "Stage 4 (Warmth, Squeeze & Glitch)",
+    output: "Stage 5 (Output Trim & Ceiling)",
+  };
   const PRESET_VIBE_GROUPS = [
     { label: "Reference", slugs: ["01_unedited_rebuild"] },
     {
@@ -200,7 +207,7 @@
     gestureStartSnap: null,
     snapshots: { A: null, B: null },
     lastFailedAction: null,
-    pendingClipExportDepth: null,
+    pendingClipExportAction: null,
     isScrubbingPlayhead: false,
     audioCtx: null,
     wetAudioBuffer: null,
@@ -245,6 +252,12 @@
     clipWarn32fBtn: document.getElementById("clip-warn-32f-btn"),
     clipWarnProceedBtn: document.getElementById("clip-warn-proceed-btn"),
     clipWarnCancelBtn: document.getElementById("clip-warn-cancel-btn"),
+
+    pastePatchBtn: document.getElementById("paste-patch-btn"),
+    pastePatchDialog: document.getElementById("paste-patch-dialog"),
+    pastePatchTextarea: document.getElementById("paste-patch-textarea"),
+    pastePatchLoadBtn: document.getElementById("paste-patch-load-btn"),
+    pastePatchCancelBtn: document.getElementById("paste-patch-cancel-btn"),
 
     statusPill: document.getElementById("status-pill"),
     statusDot: document.getElementById("status-dot"),
@@ -311,6 +324,7 @@
     scaleSharedBtn: document.getElementById("scale-shared-btn"),
     legendSubLabel: document.getElementById("legend-sub-label"),
     legendLayers: document.querySelector(".leg-layers"),
+    legendDelta: document.querySelector(".leg-delta"),
     legendHost: document.querySelector(".telemetry-legend .swatch-host")?.parentElement,
     legendSculpted: document.querySelector(".telemetry-legend .swatch-sculpted")?.parentElement,
     legendDonor: document.querySelector(".telemetry-legend .swatch-donor")?.parentElement,
@@ -327,6 +341,7 @@
     mRoughness: document.getElementById("m-roughness"),
     mSubLabel: document.getElementById("m-sub-label"),
     mSub: document.getElementById("m-sub"),
+    mSubCorrLabel: document.getElementById("m-sub-corr-label"),
     mSubCorr: document.getElementById("m-sub-corr"),
     mIdentityNull: document.getElementById("m-identity-null"),
     mTtCapture: document.getElementById("m-tt-capture"),
@@ -448,6 +463,32 @@
     return Array.from(document.querySelectorAll(".slider-row"));
   }
 
+  function isCeilingEffectivelyBypassed() {
+    return !state.bypassed.output && Boolean(els.bypassCeiling?.checked);
+  }
+
+  function resolveSyncedPair(baseLegacy, baseCanon, inLegacy, inCanon) {
+    const hasL = typeof inLegacy === "number" && Number.isFinite(inLegacy);
+    const hasC = typeof inCanon === "number" && Number.isFinite(inCanon);
+    if (hasL && hasC) {
+      const lChanged = Math.abs(inLegacy - baseLegacy) > 1e-12;
+      const cChanged = Math.abs(inCanon - baseCanon) > 1e-12;
+      if (lChanged && !cChanged) return inLegacy;
+      if (cChanged && !lChanged) return inCanon;
+      return inCanon;
+    }
+    if (hasL) return inLegacy;
+    if (hasC) return inCanon;
+    return baseCanon;
+  }
+
+  function isOffGridValue(row, val) {
+    const { min, step } = getModelBounds(row);
+    if (!Number.isFinite(step) || step <= 0) return false;
+    const steps = (val - min) / step;
+    return Math.abs(steps - Math.round(steps)) > 1e-4;
+  }
+
   function rangeKeyForParam(param) {
     if (param === "pitch_shift_erb") {
       return state.pitchUnit === "st" ? "pitch_shift_semitones" : "pitch_shift_erb";
@@ -538,18 +579,20 @@
     if (!input) return;
     const { min, max, step } = getModelBounds(row);
     const clamped = Math.min(max, Math.max(min, modelVal));
+    const exactRounded = Number(clamped.toFixed(6));
+    const offGrid = isOffGridValue(row, exactRounded);
     if (CURVED_PARAMS[param]) {
       input.min = "0";
       input.max = "1";
-      input.step = finePrecision ? "any" : "0.001";
-      input.value = String(Number(modelToUi(param, clamped, min, max).toFixed(6)));
-      row.dataset.exactModelVal = String(Number(clamped.toFixed(6)));
+      input.step = finePrecision || offGrid ? "any" : "0.001";
+      input.value = String(Number(modelToUi(param, exactRounded, min, max).toFixed(6)));
+      row.dataset.exactModelVal = String(exactRounded);
     } else {
       input.min = String(min);
       input.max = String(max);
-      input.step = finePrecision ? "any" : String(step);
-      input.value = String(Number(clamped.toFixed(6)));
-      delete row.dataset.exactModelVal;
+      input.step = finePrecision || offGrid ? "any" : String(step);
+      input.value = String(exactRounded);
+      row.dataset.exactModelVal = String(exactRounded);
     }
   }
 
@@ -559,14 +602,14 @@
     switch (param) {
       case "pitch_shift_erb": {
         if (state.pitchUnit === "st") {
-          const st = cleanZero(rawN, 0.005);
+          const st = cleanZero(rawN, 0.003);
           const erbApprox = cleanZero(semitonesToErbDeltaAt1k(st), 0.005);
           const stSign = st > 0 ? "+" : "";
           const erbSign = erbApprox > 0 ? "+" : "";
           const decimals = Math.abs(st * 10 - Math.round(st * 10)) > 0.02 ? 2 : 1;
           return `${stSign}${st.toFixed(decimals)} st (${erbSign}${erbApprox.toFixed(2)} ERB)`;
         }
-        const erb = cleanZero(rawN, 0.005);
+        const erb = cleanZero(rawN, 0.003);
         const stApprox = cleanZero(erbDeltaToSemitonesAt1k(erb), 0.05);
         const erbSign = erb > 0 ? "+" : "";
         const stSign = stApprox > 0 ? "+" : "";
@@ -593,11 +636,10 @@
         return `${sign}${g.toFixed(1)} dB`;
       }
       case "warmth_drive":
-        return `${cleanZero(rawN, 0.005).toFixed(2)}x Drive`;
       case "body_warmth":
       case "hits_warmth":
       case "dust_warmth":
-        return `${cleanZero(rawN, 0.005).toFixed(2)}x`;
+        return `${cleanZero(rawN, 0.005).toFixed(2)}x Drive`;
       case "roughness_boost":
         return `${cleanZero(rawN, 0.005).toFixed(2)}x Buzz`;
       case "tone_body_tilt": {
@@ -674,6 +716,7 @@
       transient_nonlinear: !anyNonlinear,
       dust_nonlinear: !anyNonlinear,
       sub_clean_cutoff_hz: !subAny && !els.subMonoFold?.checked,
+      hits_squeeze: Boolean(els.preserveTransientCrest?.checked),
     };
 
     for (const row of sliderRows()) {
@@ -707,7 +750,7 @@
     }
 
     let tol;
-    if (param === "pitch_shift_erb") tol = state.pitchUnit === "st" ? 0.05 : 0.005;
+    if (param === "pitch_shift_erb") tol = 0.004;
     else if (param === "squeeze_ratio" || param === "output_gain_db") tol = 0.05;
     else if (param === "sub_clean_cutoff_hz" || param === "duck_release_ms") tol = 0.5;
     else if (PCT_PARAMS.has(param)) tol = 0.0005;
@@ -842,10 +885,14 @@
   }
 
   function updateSubTelemetryLabel() {
-    if (!els.mSubLabel) return;
     const row = document.querySelector('.slider-row[data-param="sub_clean_cutoff_hz"]');
     const hz = row ? Math.round(getSliderModelValue(row)) : 100;
-    els.mSubLabel.textContent = `Sub-Bass (<${hz} Hz)`;
+    if (els.mSubLabel) {
+      els.mSubLabel.textContent = `Sub-Bass (<${hz} Hz)`;
+    }
+    if (els.mSubCorrLabel) {
+      els.mSubCorrLabel.textContent = `Sub-Bass Stereo Match (<${hz} Hz)`;
+    }
   }
 
   function resetSingleSliderRow(row, labelOverride = null, explicitUndoBefore = null) {
@@ -898,9 +945,19 @@
 
       // Shift+Drag fine control (with input.step = "any" so sub-step precision is preserved)
       let shiftDragState = null;
+      let handledAltPointerDown = false;
       input.addEventListener("pointerdown", (ev) => {
         if (input.disabled) return;
-        if (ev.altKey) return;
+        if (ev.altKey) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          handledAltPointerDown = true;
+          setTimeout(() => {
+            handledAltPointerDown = false;
+          }, 0);
+          resetSingleSliderRow(row);
+          return;
+        }
         if (ev.shiftKey) {
           ev.preventDefault();
           input.step = "any";
@@ -916,6 +973,7 @@
             beforeSnap: JSON.stringify(collectRawState()),
           };
         } else {
+          delete row.dataset.exactModelVal;
           input.step = CURVED_PARAMS[param] ? "0.001" : row.dataset.modelStep || baseStep;
         }
       });
@@ -925,14 +983,14 @@
         const uiMin = Number(input.min);
         const uiMax = Number(input.max);
         const width = Math.max(120, input.clientWidth);
-        const delta = ((ev.clientX - shiftDragState.startX) / width) * (uiMax - uiMin) * 0.15;
+        const delta = ((ev.clientX - shiftDragState.startX) / width) * (uiMax - uiMin) * 0.10;
         const nextUi = Math.min(uiMax, Math.max(uiMin, shiftDragState.startUiVal + delta));
         input.step = "any";
         input.value = String(Number(nextUi.toFixed(6)));
-        if (CURVED_PARAMS[param]) {
-          const { min, max } = getModelBounds(row);
-          row.dataset.exactModelVal = String(Number(uiToModel(param, nextUi, min, max).toFixed(6)));
-        }
+        const modelVal = CURVED_PARAMS[param]
+          ? uiToModel(param, nextUi, getModelBounds(row).min, getModelBounds(row).max)
+          : nextUi;
+        row.dataset.exactModelVal = String(Number(modelVal.toFixed(6)));
         if (isOptionalRow(row)) {
           row.dataset.overrideActive = "true";
         }
@@ -948,7 +1006,15 @@
           // Ignore.
         }
         shiftDragState = null;
-        input.step = CURVED_PARAMS[param] ? "0.001" : row.dataset.modelStep || baseStep;
+        const exactVal = row.dataset.exactModelVal !== undefined
+          ? Number(row.dataset.exactModelVal)
+          : getSliderModelValue(row);
+        const keepAny = Number.isFinite(exactVal) && isOffGridValue(row, exactVal);
+        input.step = keepAny
+          ? "any"
+          : CURVED_PARAMS[param]
+          ? "0.001"
+          : row.dataset.modelStep || baseStep;
         if (prev && prev !== JSON.stringify(collectRawState())) {
           pushUndoSnapshot(prev);
         }
@@ -977,7 +1043,13 @@
         kbSnapBefore = JSON.stringify(collectRawState());
       });
       input.addEventListener("blur", () => {
-        input.step = CURVED_PARAMS[param] ? "0.001" : row.dataset.modelStep || baseStep;
+        const exactVal = row.dataset.exactModelVal !== undefined ? Number(row.dataset.exactModelVal) : null;
+        const keepAny = exactVal !== null && Number.isFinite(exactVal) && isOffGridValue(row, exactVal);
+        input.step = keepAny
+          ? "any"
+          : CURVED_PARAMS[param]
+          ? "0.001"
+          : row.dataset.modelStep || baseStep;
         flushKbUndo();
       });
 
@@ -996,21 +1068,23 @@
           }
           if (ev.shiftKey) {
             ev.preventDefault();
+            input.step = "any";
             const uiMin = Number(input.min);
             const uiMax = Number(input.max);
             const step = CURVED_PARAMS[param] ? 0.01 : (Number(row.dataset.modelStep) || 0.01) * 10;
             const dir = ev.key === "ArrowRight" || ev.key === "ArrowUp" || ev.key === "PageUp" ? 1 : -1;
             const next = ev.key === "Home" ? uiMin : ev.key === "End" ? uiMax : Math.min(uiMax, Math.max(uiMin, Number(input.value) + dir * step));
             input.value = String(Number(next.toFixed(6)));
-            if (CURVED_PARAMS[param]) {
-              const { min, max } = getModelBounds(row);
-              row.dataset.exactModelVal = String(Number(uiToModel(param, next, min, max).toFixed(6)));
-            }
+            const modelVal = CURVED_PARAMS[param]
+              ? uiToModel(param, next, getModelBounds(row).min, getModelBounds(row).max)
+              : next;
+            row.dataset.exactModelVal = String(Number(modelVal.toFixed(6)));
             if (isOptionalRow(row)) {
               row.dataset.overrideActive = "true";
             }
             syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
           } else {
+            delete row.dataset.exactModelVal;
             input.step = CURVED_PARAMS[param] ? "0.001" : row.dataset.modelStep || baseStep;
           }
           clearTimeout(kbUndoTimer);
@@ -1018,8 +1092,14 @@
         }
       });
 
-      // Alt+Click reset on .range-wrap
+      // Alt+Click reset on .range-wrap (for synthetic clicks; pointer Alt+Click is handled in pointerdown)
       wrap.addEventListener("click", (ev) => {
+        if (handledAltPointerDown) {
+          handledAltPointerDown = false;
+          ev.preventDefault();
+          ev.stopPropagation();
+          return;
+        }
         if (input.disabled || !ev.altKey) return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -1274,7 +1354,7 @@
 
   function syncStemDepthWithCeiling() {
     if (!els.stemBitDepth) return;
-    if (els.bypassCeiling.checked) {
+    if (isCeilingEffectivelyBypassed()) {
       els.stemBitDepth.value = "32";
     }
   }
@@ -1303,12 +1383,12 @@
       state.pitchSecondaryVal = state.pitchHasBoth ? erbVal : 0;
     }
 
-    const subUnified = Math.max(macros.sub_lock ?? 0, psycho.sub_clean_strength ?? 0);
-    const clashUnified =
-      typeof psycho.dissonance_gravity === "number" &&
-      (psycho.dissonance_gravity !== 0 || (macros.blend_clash ?? 0) === 0)
-        ? psycho.dissonance_gravity
-        : macros.blend_clash ?? 0;
+    const defSubL = state.defaults?.macros?.sub_lock ?? 0;
+    const defSubC = state.defaults?.psycho?.sub_clean_strength ?? 0;
+    const subUnified = resolveSyncedPair(defSubL, defSubC, macros.sub_lock, psycho.sub_clean_strength);
+    const defClashL = state.defaults?.macros?.blend_clash ?? 0;
+    const defClashC = state.defaults?.psycho?.dissonance_gravity ?? 0;
+    const clashUnified = resolveSyncedPair(defClashL, defClashC, macros.blend_clash, psycho.dissonance_gravity);
 
     els.bypassCeiling.checked = Boolean(params.bypass_ceiling);
     syncStemDepthWithCeiling();
@@ -1433,7 +1513,7 @@
         params.psycho.sub_clean_strength = val;
       } else if (param === "clash_unified") {
         params.psycho.dissonance_gravity = val;
-        params.macros.blend_clash = 0;
+        params.macros.blend_clash = val;
       } else if (params[group]) {
         params[group][param] = val;
       }
@@ -1463,7 +1543,7 @@
     const params = {
       extreme_physics: state.extremePhysics,
       output_gain_db: state.bypassed.output ? 0 : raw.params.output_gain_db,
-      bypass_ceiling: state.bypassed.output ? false : raw.params.bypass_ceiling,
+      bypass_ceiling: isCeilingEffectivelyBypassed(),
       macros: state.bypassed.macros && def.macros ? { ...def.macros } : { ...raw.params.macros },
       nonlinear:
         state.bypassed.nonlinear && def.nonlinear ? { ...def.nonlinear } : { ...raw.params.nonlinear },
@@ -1481,8 +1561,8 @@
       params.psycho.roughness_boost = 0;
       params.psycho.missing_fundamental = 0;
       params.macros.blend_clash = 0;
-    } else if (state.bypassed.macros) {
-      params.macros.blend_clash = 0;
+    } else {
+      params.macros.blend_clash = params.psycho.dissonance_gravity;
     }
 
     const chimera = state.bypassed.chimera ? { ...cDef } : { ...raw.chimera };
@@ -1528,16 +1608,13 @@
     if (Math.abs((a.output_gain_db ?? 0) - (b.output_gain_db ?? 0)) > 0.05) return true;
     if (Boolean(a.bypass_ceiling) !== Boolean(b.bypass_ceiling)) return true;
 
-    const subA = Math.max(a.macros?.sub_lock ?? 0, a.psycho?.sub_clean_strength ?? 0);
-    const subB = Math.max(b.macros?.sub_lock ?? 0, b.psycho?.sub_clean_strength ?? 0);
+    const subA = resolveSyncedPair(0, 0, a.macros?.sub_lock, a.psycho?.sub_clean_strength);
+    const subB = resolveSyncedPair(0, 0, b.macros?.sub_lock, b.psycho?.sub_clean_strength);
     if (Math.abs(subA - subB) > 0.015) return true;
 
-    const resolveClash = (p) => {
-      const dg = p.psycho?.dissonance_gravity;
-      const bc = p.macros?.blend_clash ?? 0;
-      return typeof dg === "number" && (dg !== 0 || bc === 0) ? dg : bc;
-    };
-    if (Math.abs(resolveClash(a) - resolveClash(b)) > 0.015) return true;
+    const clashA = resolveSyncedPair(0, 0, a.macros?.blend_clash, a.psycho?.dissonance_gravity);
+    const clashB = resolveSyncedPair(0, 0, b.macros?.blend_clash, b.psycho?.dissonance_gravity);
+    if (Math.abs(clashA - clashB) > 0.015) return true;
 
     if (Boolean(a.nonlinear?.preserve_transient_crest) !== Boolean(b.nonlinear?.preserve_transient_crest)) {
       return true;
@@ -1834,8 +1911,8 @@
         ? `${slotData.identity_null_db.toFixed(1)} dB`
         : "<-50 dB";
       const sigPartials = typeof slotData.significant_partial_count === "number"
-        ? `${slotData.significant_partial_count} sig / ${slotData.tonal_tracks}`
-        : `${slotData.tonal_tracks} tracks`;
+        ? `${slotData.significant_partial_count} main / ${slotData.tonal_tracks} tones`
+        : `${slotData.tonal_tracks} tones`;
       els.mIdentityNull.textContent = `${nullDb} · ${sigPartials}`;
     }
 
@@ -1903,7 +1980,7 @@
         return;
       }
 
-      if (els.bypassCeiling.checked) {
+      if (isCeilingEffectivelyBypassed()) {
         if (o.peakDbfs > 0.0 || o.over0dbfsSamples > 0) {
           const overs = o.over0dbfsSamples || o.ceilingSamples || 0;
           els.gsCeiling.textContent = `OVER 0 dBFS (+${Math.max(0, o.peakDbfs).toFixed(1)} dB · ${overs} overs — use 32-bit Float)`;
@@ -1917,7 +1994,8 @@
         if (limCount > 0) {
           const prePeak = typeof o.preCeilingPeakDbfs === "number" ? o.preCeilingPeakDbfs : o.peakDbfs;
           const grDb = Math.max(0, prePeak - o.peakDbfs);
-          els.gsCeiling.textContent = `Soft-Limited (${limCount} peaks · -${grDb.toFixed(1)} dB GR)`;
+          const grTxt = grDb < 0.05 ? "<0.1 dB GR" : `-${grDb.toFixed(1)} dB GR`;
+          els.gsCeiling.textContent = `Soft-Limited (${limCount} samples · ${grTxt})`;
           els.gsCeiling.className = "gs-badge is-limiting";
         } else {
           els.gsCeiling.textContent = "Clean Headroom";
@@ -2197,7 +2275,7 @@
       ctx.textAlign = "center";
       ctx.fillText(
         state.host
-          ? "3-Layer Split histogram awaiting telemetry render..."
+          ? "3-Layer Split spectrum awaiting telemetry render..."
           : "Load audio to inspect Body, Hits, and Dust frequency shapes simultaneously",
         padL + w / 2,
         padT + h / 2
@@ -2282,7 +2360,12 @@
     if (mask.transients) activeLayers.push("Hits");
     if (mask.dust) activeLayers.push("Dust");
     const layerTag = activeLayers.length === 3 ? "" : `Layers: ${activeLayers.join("+") || "None (Muted)"}`;
-    const scaleTag = state.scaleMode === "shared" ? "True Level Scale" : "Matched Curve Peak (0dB = peak)";
+    const scaleTag =
+      state.scaleMode === "shared"
+        ? "True Level Scale"
+        : state.canvasView === "waveform"
+        ? "Normalized Envelope Shape (100% = each clip's peak)"
+        : "Matched Curve Peak (0dB = peak)";
 
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "10px ui-monospace, monospace";
@@ -2382,13 +2465,22 @@
     const refOut = state.scaleMode === "shared" ? shared : Math.max(maxOut, state.waveformEnvelope.length ? 1e-6 : maxIn);
     const axisRef = state.waveformEnvelope.length > 0 ? refOut : refIn;
 
-    const yTicks = [
-      { norm: 0, label: `+${axisRef.toFixed(axisRef > 1.05 ? 2 : 1)}` },
-      { norm: 0.25, label: `+${(axisRef * 0.5).toFixed(2)}` },
-      { norm: 0.5, label: "0.0" },
-      { norm: 0.75, label: `-${(axisRef * 0.5).toFixed(2)}` },
-      { norm: 1, label: `-${axisRef.toFixed(axisRef > 1.05 ? 2 : 1)}` },
-    ];
+    const isPeakScale = state.scaleMode === "peak";
+    const yTicks = isPeakScale
+      ? [
+          { norm: 0, label: "100%" },
+          { norm: 0.25, label: "50%" },
+          { norm: 0.5, label: "0%" },
+          { norm: 0.75, label: "-50%" },
+          { norm: 1, label: "-100%" },
+        ]
+      : [
+          { norm: 0, label: `+${axisRef.toFixed(axisRef > 1.05 ? 2 : 1)}` },
+          { norm: 0.25, label: `+${(axisRef * 0.5).toFixed(2)}` },
+          { norm: 0.5, label: "0.0" },
+          { norm: 0.75, label: `-${(axisRef * 0.5).toFixed(2)}` },
+          { norm: 1, label: `-${axisRef.toFixed(axisRef > 1.05 ? 2 : 1)}` },
+        ];
     ctx.fillStyle = "#a6b7d0";
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "right";
@@ -2415,8 +2507,8 @@
     const step = w / bins.length;
     const barW = Math.max(1.5, step - 1.5);
 
-    // 0 dBFS threshold line when refOut > 1.0 (e.g. 32-bit Float headroom > 0 dBFS)
-    if (axisRef > 1.005) {
+    // 0 dBFS threshold line when shared scale and refOut > 1.0 (e.g. 32-bit Float headroom > 0 dBFS)
+    if (!isPeakScale && axisRef > 1.005) {
       const thrFrac = 1.0 / axisRef;
       const yHi = midY - thrFrac * (h * 0.48);
       const yLo = midY + thrFrac * (h * 0.48);
@@ -2530,12 +2622,20 @@
 
     drawCanvasBadgesAndHover(ctx, padL, padT, w, h, cssWidth, bins.length);
 
-    const totalSec = state.outputTelemetry?.durationSec || state.host?.duration_sec || 0;
+    const inDur = state.host?.duration_sec || 0;
+    const totalSec = state.outputTelemetry?.durationSec || inDur;
+    const hasStretch = Boolean(state.host && state.outputTelemetry && Math.abs(inDur - totalSec) > 0.02);
     ctx.fillStyle = "#a6b7d0";
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "center";
     ctx.fillText("0.00s", padL + 16, cssHeight - 7);
-    ctx.fillText(`${(totalSec * 0.5).toFixed(2)}s`, padL + w * 0.5, cssHeight - 7);
+    ctx.fillText(
+      hasStretch
+        ? `Proportional Timeline: Input ${inDur.toFixed(2)}s ↔ Sculpted ${totalSec.toFixed(2)}s`
+        : `${(totalSec * 0.5).toFixed(2)}s`,
+      padL + w * 0.5,
+      cssHeight - 7
+    );
     ctx.fillText(`${totalSec.toFixed(2)}s`, cssWidth - 22, cssHeight - 7);
   }
 
@@ -2547,13 +2647,20 @@
           : buildDryEnvelopeFromBuffer(state.dryAudioBuffer, 128);
       if (bins.length === 0 || idx >= bins.length) return;
       const b = bins[idx];
-      const dur = state.outputTelemetry?.durationSec || state.host?.duration_sec || 0;
-      const tSec = ((idx + 0.5) / bins.length) * dur;
+      const inDur = state.host?.duration_sec || 0;
+      const dur = state.outputTelemetry?.durationSec || inDur;
+      const hasStretch = Boolean(state.host && state.outputTelemetry && Math.abs(inDur - dur) > 0.02);
+      const frac = (idx + 0.5) / bins.length;
+      const outSec = frac * dur;
+      const inSec = frac * inDur;
+      const timeTxt = hasStretch
+        ? `Input ${inSec.toFixed(2)}s / Sculpted ${outSec.toFixed(2)}s`
+        : `${outSec.toFixed(2)}s`;
       const toDb = (a) => (a > 1e-6 ? (20 * Math.log10(a)).toFixed(1) : "-120.0");
       const inDb = toDb(b.inPeak);
       const outDb = state.waveformEnvelope.length > 0 ? toDb(b.outPeak) : "--";
       const ceilMark = b.outPeak >= 0.9999 ? " [>=0 dBFS]" : "";
-      els.canvasHoverReadout.textContent = `Bin ${idx + 1}/${bins.length} (${tSec.toFixed(2)}s) · Input Peak: ${inDb} dBFS · Sculpted Peak: ${outDb} dBFS${ceilMark}`;
+      els.canvasHoverReadout.textContent = `Bin ${idx + 1}/${bins.length} (${timeTxt}) · Input Peak: ${inDb} dBFS · Sculpted Peak: ${outDb} dBFS${ceilMark}`;
       return;
     }
 
@@ -2705,10 +2812,21 @@
 
     const hostDepth = state.host?.undo_depth ?? (state.host?.can_undo ? 1 : 0);
     const donorDepth = state.donor?.undo_depth ?? (state.donor?.can_undo ? 1 : 0);
-    els.undoBounceBtn.disabled = !(hostDepth > 0 || donorDepth > 0);
-    els.undoBounceBtn.textContent = hostDepth > 0
+    let topUndoSlot = null;
+    for (let i = state.bounceOrderStack.length - 1; i >= 0; i--) {
+      const s = state.bounceOrderStack[i];
+      if ((s === "host" && hostDepth > 0) || (s === "donor" && donorDepth > 0)) {
+        topUndoSlot = s;
+        break;
+      }
+    }
+    if (!topUndoSlot) {
+      topUndoSlot = hostDepth > 0 ? "host" : donorDepth > 0 ? "donor" : null;
+    }
+    els.undoBounceBtn.disabled = !topUndoSlot;
+    els.undoBounceBtn.textContent = topUndoSlot === "host"
       ? `Undo Host (${hostDepth}/3)`
-      : donorDepth > 0
+      : topUndoSlot === "donor"
       ? `Undo Donor (${donorDepth}/3)`
       : "Undo Bounce";
 
@@ -2802,10 +2920,10 @@
 
     if (data.was_trimmed) {
       meta.classList.add("is-trimmed");
-      meta.textContent = `Trimmed to ${data.duration_sec.toFixed(1)}s of ${data.original_duration_sec.toFixed(1)}s (set Max Sec = 0 for full clip) · ${data.tonal_tracks} partials, ${data.transient_events} hits`;
+      meta.textContent = `Trimmed to ${data.duration_sec.toFixed(1)}s of ${data.original_duration_sec.toFixed(1)}s (set Max Sec = 0 for full clip) · ${data.tonal_tracks} tracked tones, ${data.transient_events} hits`;
     } else {
       meta.classList.remove("is-trimmed");
-      meta.textContent = `${data.path} — ${data.tonal_tracks} tonal tracks, ${data.transient_events} hits`;
+      meta.textContent = `${data.path} — ${data.tonal_tracks} tracked tones, ${data.transient_events} hits`;
     }
 
     if (slot === "donor" && els.donorTelemetrySummary && data.profile) {
@@ -2838,6 +2956,7 @@
         if (decoded) {
           drawHistogram();
           updatePlayheadUi();
+          applyPlaybackGainMatch();
           if (state.abMode === "dry" && state.isPlaying) {
             startWebAudioPlayback(0);
           }
@@ -3137,13 +3256,75 @@
     }
   }
 
+  function computeBufferRms(audioBuffer) {
+    if (!audioBuffer || typeof audioBuffer.numberOfChannels !== "number" || !audioBuffer.length) {
+      return -300;
+    }
+    if (typeof audioBuffer._kWeightedDbfs === "number" && Number.isFinite(audioBuffer._kWeightedDbfs)) {
+      return audioBuffer._kWeightedDbfs;
+    }
+    const fs = Math.max(8000, Number(audioBuffer.sampleRate) || 44100);
+    // Stage 1: ITU-R BS.1770 high-shelf pre-filter (+4 dB @ ~1.5 kHz)
+    const db1 = 3.999843853973347;
+    const f1 = 1681.974450955533;
+    const q1 = 0.7071752369554196;
+    const k1 = Math.tan((Math.PI * f1) / fs);
+    const vh = Math.pow(10, db1 / 20);
+    const vb = Math.pow(vh, 0.4996667741545416);
+    const d1 = 1 + k1 / q1 + k1 * k1;
+    const b10 = (vh + (vb * k1) / q1 + k1 * k1) / d1;
+    const b11 = (2 * (k1 * k1 - vh)) / d1;
+    const b12 = (vh - (vb * k1) / q1 + k1 * k1) / d1;
+    const a11 = (2 * (k1 * k1 - 1)) / d1;
+    const a12 = (1 - k1 / q1 + k1 * k1) / d1;
+
+    // Stage 2: 2nd-order Butterworth 60 Hz high-pass
+    const f2 = 60.0;
+    const q2 = Math.SQRT1_2;
+    const k2 = Math.tan((Math.PI * f2) / fs);
+    const d2 = 1 + k2 / q2 + k2 * k2;
+    const b20 = 1 / d2;
+    const b21 = -2 / d2;
+    const b22 = 1 / d2;
+    const a21 = (2 * (k2 * k2 - 1)) / d2;
+    const a22 = (1 - k2 / q2 + k2 * k2) / d2;
+
+    const numCh = audioBuffer.numberOfChannels;
+    const len = audioBuffer.length;
+    let totalMeanSq = 0;
+    for (let c = 0; c < numCh; c++) {
+      const ch = audioBuffer.getChannelData(c);
+      let z1a = 0;
+      let z1b = 0;
+      let z2a = 0;
+      let z2b = 0;
+      let sumSq = 0;
+      for (let i = 0; i < len; i++) {
+        const x = ch[i];
+        const y1 = b10 * x + z1a;
+        z1a = b11 * x - a11 * y1 + z1b;
+        z1b = b12 * x - a12 * y1;
+
+        const y2 = b20 * y1 + z2a;
+        z2a = b21 * y1 - a21 * y2 + z2b;
+        z2b = b22 * y1 - a22 * y2;
+        sumSq += y2 * y2;
+      }
+      totalMeanSq += sumSq / len;
+    }
+    const avgMeanSq = totalMeanSq / Math.max(1, numCh);
+    const dbfs = avgMeanSq > 1e-18 ? 10 * Math.log10(avgMeanSq) : -300;
+    audioBuffer._kWeightedDbfs = dbfs;
+    return dbfs;
+  }
+
   function computeAttenuatingGains() {
     const prePeakDbfs =
       state.outputTelemetry?.preCeilingPeakDbfs ??
       state.outputTelemetry?.peakDbfs ??
       0;
     const preCeilingPeak = prePeakDbfs > -299 ? Math.pow(10, prePeakDbfs / 20) : 0;
-    const wetHeadroomGain = els.bypassCeiling.checked ? 1.0 / Math.max(1.0, preCeilingPeak) : 1.0;
+    const wetHeadroomGain = isCeilingEffectivelyBypassed() ? 1.0 / Math.max(1.0, preCeilingPeak) : 1.0;
     const dryPeakDbfs = state.host?.peak_dbfs ?? 0;
     const dryPeak = dryPeakDbfs > -299 ? Math.pow(10, dryPeakDbfs / 20) : 0;
     const dryHeadroomGain = 1.0 / Math.max(1.0, dryPeak);
@@ -3161,8 +3342,14 @@
     let wetMatch = 1.0;
     let dryMatch = 1.0;
     if (els.rmsLevelMatch.checked && state.host && state.outputTelemetry) {
-      const dryEffDb = state.host.rms_dbfs + 20 * Math.log10(Math.max(1e-6, dryHeadroomGain));
-      const wetEffDb = state.outputTelemetry.rmsDbfs + 20 * Math.log10(Math.max(1e-6, wetHeadroomGain));
+      const rawDryDb = state.dryAudioBuffer
+        ? computeBufferRms(state.dryAudioBuffer)
+        : state.host.rms_dbfs;
+      const rawWetDb = state.wetAudioBuffer
+        ? computeBufferRms(state.wetAudioBuffer)
+        : state.outputTelemetry.rmsDbfs;
+      const dryEffDb = rawDryDb + 20 * Math.log10(Math.max(1e-6, dryHeadroomGain));
+      const wetEffDb = rawWetDb + 20 * Math.log10(Math.max(1e-6, wetHeadroomGain));
       if (dryEffDb > -250 && wetEffDb > -250) {
         if (dryEffDb > wetEffDb) {
           dryMatch = Math.max(0.05, Math.min(1.0, Math.pow(10, (wetEffDb - dryEffDb) / 20)));
@@ -3212,7 +3399,7 @@
         state.dryGainNode.gain.setTargetAtTime(0.0, now, 0.008);
       }
       state.masterGainNode.gain.setTargetAtTime(1.0, now, 0.008);
-    } else if (!els.bypassCeiling.checked) {
+    } else if (!isCeilingEffectivelyBypassed()) {
       els.previewAudio.volume = Math.min(1.0, mode === "dry" ? gains.dryAbs : gains.wetAbs);
     }
   }
@@ -3464,7 +3651,7 @@
   }
 
   function syncFallbackAudioElement(url) {
-    if (!url || els.bypassCeiling.checked || url.includes("bit_depth=32")) {
+    if (!url || isCeilingEffectivelyBypassed() || url.includes("bit_depth=32")) {
       els.previewAudio.removeAttribute("src");
       els.previewAudio.load();
       return;
@@ -3535,7 +3722,7 @@
     }
 
     const targetUrl = isDry ? state.dryPlayUrl : state.previewBlobUrl;
-    if (targetUrl && !els.bypassCeiling.checked && !targetUrl.includes("bit_depth=32") && !targetUrl.startsWith("webaudio:")) {
+    if (targetUrl && !isCeilingEffectivelyBypassed() && !targetUrl.includes("bit_depth=32") && !targetUrl.startsWith("webaudio:")) {
       const wasPlaying = !els.previewAudio.paused;
       const prevDur = Math.max(1e-6, Number.isFinite(els.previewAudio.duration) ? els.previewAudio.duration : 1);
       const frac = Math.min(1, Math.max(0, (els.previewAudio.currentTime || 0) / prevDur));
@@ -3617,7 +3804,7 @@
 
     let outcome = "ok";
     try {
-      const bitDepth = els.bypassCeiling.checked ? 32 : 16;
+      const bitDepth = isCeilingEffectivelyBypassed() ? 32 : 16;
       const payload = collectPayload({ bit_depth: bitDepth });
       const res = await fetch("/api/preview", {
         method: "POST",
@@ -3854,20 +4041,20 @@
       return;
     }
 
-    if (!bypassGuard && (bitDepth === 16 || bitDepth === 24) && els.bypassCeiling.checked && state.gainStripStale) {
+    if (bypassGuard !== true && (bitDepth === 16 || bitDepth === 24) && isCeilingEffectivelyBypassed() && state.gainStripStale) {
       await renderPreview();
     }
 
     const overCount = state.outputTelemetry?.over0dbfsSamples || 0;
     const peakDb = state.outputTelemetry?.peakDbfs ?? -300;
     if (
-      !bypassGuard &&
+      bypassGuard !== true &&
       (bitDepth === 16 || bitDepth === 24) &&
-      els.bypassCeiling.checked &&
+      isCeilingEffectivelyBypassed() &&
       (overCount > 0 || peakDb > 0) &&
       els.clipWarnDialog
     ) {
-      state.pendingClipExportDepth = bitDepth;
+      state.pendingClipExportAction = { kind: "wav", depth: bitDepth };
       els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} samples over 0 dBFS). Exporting ${bitDepth}-bit integer PCM will hard-clip those peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
       els.clipWarnDialog.showModal();
       return;
@@ -3941,10 +4128,23 @@
     }
   }
 
-  async function exportThreeStems() {
+  async function exportThreeStems(bypassGuard = false, depthOverride = null) {
     if (!state.host) return;
     clearError();
-    const depth = Number(els.stemBitDepth?.value) || (els.bypassCeiling.checked ? 32 : 24);
+    const depth = depthOverride || Number(els.stemBitDepth?.value) || (isCeilingEffectivelyBypassed() ? 32 : 24);
+    if (bypassGuard !== true && (depth === 16 || depth === 24) && isCeilingEffectivelyBypassed()) {
+      if (state.gainStripStale) {
+        await renderPreview();
+      }
+      const overCount = state.outputTelemetry?.over0dbfsSamples || 0;
+      const peakDb = state.outputTelemetry?.peakDbfs ?? -300;
+      if ((overCount > 0 || peakDb > 0) && els.clipWarnDialog) {
+        state.pendingClipExportAction = { kind: "stems", depth };
+        els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} samples over 0 dBFS). Exporting ${depth}-bit integer PCM stems may hard-clip hot peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
+        els.clipWarnDialog.showModal();
+        return;
+      }
+    }
     els.exportStemsBtn.disabled = true;
     els.exportStemsBtn.classList.add("is-busy-btn");
     setStatus("busy", `Exporting 3 ${depth}-bit stems (Body, Hits, Dust)...`);
@@ -3961,7 +4161,7 @@
       });
       const json = await res.json();
       if (!res.ok) {
-        const retry = res.status >= 500 ? exportThreeStems : null;
+        const retry = res.status >= 500 ? () => exportThreeStems(true, depth) : null;
         showError(`Stem export failed: ${json.error || `HTTP ${res.status}`}`, retry);
         return;
       }
@@ -3987,17 +4187,30 @@
       setStatus("ok", "Exported 3 stems (links ready below)");
       loadFixtures().catch(() => {});
     } catch (err) {
-      showError(`Stem export failed: ${err.message}`, exportThreeStems);
+      showError(`Stem export failed: ${err.message}`, () => exportThreeStems(true, depth));
     } finally {
       els.exportStemsBtn.classList.remove("is-busy-btn");
       updateActionButtonsState();
     }
   }
 
-  async function exportThreeStemsZip() {
+  async function exportThreeStemsZip(bypassGuard = false, depthOverride = null) {
     if (!state.host) return;
     clearError();
-    const depth = Number(els.stemBitDepth?.value) || (els.bypassCeiling.checked ? 32 : 24);
+    const depth = depthOverride || Number(els.stemBitDepth?.value) || (isCeilingEffectivelyBypassed() ? 32 : 24);
+    if (bypassGuard !== true && (depth === 16 || depth === 24) && isCeilingEffectivelyBypassed()) {
+      if (state.gainStripStale) {
+        await renderPreview();
+      }
+      const overCount = state.outputTelemetry?.over0dbfsSamples || 0;
+      const peakDb = state.outputTelemetry?.peakDbfs ?? -300;
+      if ((overCount > 0 || peakDb > 0) && els.clipWarnDialog) {
+        state.pendingClipExportAction = { kind: "stems-zip", depth };
+        els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} samples over 0 dBFS). Exporting ${depth}-bit integer PCM stems (.zip) may hard-clip hot peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
+        els.clipWarnDialog.showModal();
+        return;
+      }
+    }
     els.exportStemsZipBtn.disabled = true;
     els.exportStemsZipBtn.classList.add("is-busy-btn");
     setStatus("busy", `Bundling 3 ${depth}-bit stems into .zip...`);
@@ -4014,7 +4227,7 @@
       });
       const json = await res.json();
       if (!res.ok) {
-        const retry = res.status >= 500 ? exportThreeStemsZip : null;
+        const retry = res.status >= 500 ? () => exportThreeStemsZip(true, depth) : null;
         showError(`Stems ZIP export failed: ${json.error || `HTTP ${res.status}`}`, retry);
         return;
       }
@@ -4036,7 +4249,7 @@
       appendCopyDiskPathButton(els.exportStatus, json.exported_path || json.zip_path);
       setStatus("ok", `Exported ${json.filename}`);
     } catch (err) {
-      showError(`Stems ZIP export failed: ${err.message}`, exportThreeStemsZip);
+      showError(`Stems ZIP export failed: ${err.message}`, () => exportThreeStemsZip(true, depth));
     } finally {
       els.exportStemsZipBtn.classList.remove("is-busy-btn");
       updateActionButtonsState();
@@ -4198,14 +4411,7 @@
     drawHistogram();
     scheduleAutoPreview();
     saveLocalState();
-    const chamberNames = {
-      chimera: "Stage 1 (Source Blend)",
-      macros: "Stage 2 (Pitch, Time & Tone)",
-      psycho: "Stage 3 (Bass & Chord Polish)",
-      nonlinear: "Stage 4 (Warmth, Squeeze & Glitch)",
-      output: "Stage 5 (Output Trim & Ceiling)",
-    };
-    setStatus("ok", `Reset ${chamberNames[chamber] || chamber}`);
+    setStatus("ok", `Reset ${CHAMBER_NAMES[chamber] || chamber}`);
   }
 
   function resetAllParameters(recordUndo = true, opts = {}) {
@@ -4252,12 +4458,27 @@
 
   function mutateParameters(chamberScope = null) {
     const rawSeed = els.mutateSeedInput?.value.trim() || "";
-    const parsedSeed = rawSeed !== "" && /^\d+$/.test(rawSeed) ? Number(rawSeed) >>> 0 : null;
-    const seed = parsedSeed !== null ? parsedSeed : (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+    let seed;
+    let seedLabel;
+    if (rawSeed !== "" && /^\d+$/.test(rawSeed)) {
+      seed = Number(rawSeed) >>> 0;
+      seedLabel = `Seed: ${seed}`;
+    } else if (rawSeed !== "") {
+      let hash = 0x811c9dc5;
+      for (const ch of rawSeed) {
+        hash ^= ch.codePointAt(0);
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+      }
+      seed = hash >>> 0;
+      seedLabel = `Seed '${rawSeed}' -> ${seed}`;
+    } else {
+      seed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+      seedLabel = `Seed: ${seed}`;
+    }
     const rng = seededRandom(seed);
     state.lastMutateSeed = seed;
     if (els.lastSeedBadge) {
-      els.lastSeedBadge.textContent = `Seed: ${seed}`;
+      els.lastSeedBadge.textContent = seedLabel;
       els.lastSeedBadge.hidden = false;
     }
     const intensity = Math.max(0.01, Math.min(1, Number(els.mutateIntensity?.value) || 0.1));
@@ -4269,6 +4490,7 @@
       if (chamberScope && grp !== chamberScope) continue;
       if (grp === "chimera" && state.mode !== "chimera") continue;
       if (param === "output_gain_db") continue;
+      if (isOptionalRow(row) && !isOptionalActive(row)) continue;
       if (state.locks[param]) continue;
       const input = row.querySelector('input[type="range"]');
       if (!input || input.disabled) continue;
@@ -4283,9 +4505,6 @@
         const jitter = (rng() * 2 - 1) * intensity * (max - min);
         next = Math.min(max, Math.max(min, Math.round((cur + jitter) / step) * step));
       }
-      if (isOptionalRow(row)) {
-        row.dataset.overrideActive = "true";
-      }
       setSliderModelValue(row, next, false);
     }
     const after = JSON.stringify(collectRawState());
@@ -4298,7 +4517,7 @@
     drawHistogram();
     scheduleAutoPreview();
     saveLocalState();
-    setStatus("ok", `Mutated ±${Math.round(intensity * 100)}% (seed ${seed}) · Cmd/Ctrl+Z to undo`);
+    setStatus("ok", `Mutated ±${Math.round(intensity * 100)}% (${seedLabel}) · Cmd/Ctrl+Z to undo`);
   }
 
   function handleSnapshot(slotKey, btn) {
@@ -4340,8 +4559,10 @@
     const n = p.nonlinear;
     const y = p.psycho;
 
-    const hostPath = state.host?.cli_path || sanitizeSlotFilenameHint(state.host?.path, "<path/to/host.wav>");
-    const donorPath = state.donor?.cli_path || sanitizeSlotFilenameHint(state.donor?.path, "<path/to/donor.wav>");
+    const hostNeedsExport = Boolean(state.host && !state.host.cli_path);
+    const donorNeedsExport = Boolean(state.mode === "chimera" && state.donor && !state.donor.cli_path);
+    const hostPath = state.host?.cli_path || (hostNeedsExport ? "<exported_host.wav>" : "<path/to/host.wav>");
+    const donorPath = state.donor?.cli_path || (donorNeedsExport ? "<exported_donor.wav>" : "<path/to/donor.wav>");
     const parts = ["sacredwaves"];
     if (state.mode === "chimera") {
       parts.push("chimera", shellQuote(hostPath), shellQuote(donorPath));
@@ -4376,7 +4597,7 @@
     if (Math.abs(m.tonal_mix - 1) > 1e-4) parts.push("--tonal-mix", String(Number(m.tonal_mix.toFixed(6))));
     if (Math.abs(m.dust_mix - 1) > 1e-4) parts.push("--dust-mix", String(Number(m.dust_mix.toFixed(6))));
 
-    const subStr = Math.max(m.sub_lock ?? 0, y.sub_clean_strength ?? 0);
+    const subStr = resolveSyncedPair(0, 0, m.sub_lock, y.sub_clean_strength);
     if (subStr > 1e-4) {
       parts.push("--sub-clean", String(Number(subStr.toFixed(6))));
     }
@@ -4408,7 +4629,7 @@
     if (typeof n.hits_warmth === "number") parts.push("--hits-warmth", String(Number(n.hits_warmth.toFixed(6))));
     if (typeof n.dust_warmth === "number") parts.push("--dust-warmth", String(Number(n.dust_warmth.toFixed(6))));
     if (n.warmth_drive > 1e-4 || anyLayerWarm) {
-      parts.push("--asymmetry", String(Number(n.warmth_asymmetry.toFixed(6))));
+      parts.push("--warmth-bias", String(Number(n.warmth_asymmetry.toFixed(6))));
     }
 
     if (n.fracture_steps > 1e-4) parts.push("--fracture", String(Number(n.fracture_steps.toFixed(6))));
@@ -4455,7 +4676,10 @@
       : "24";
     parts.push("--bit-depth", chosenDepth);
 
-    return parts.join(" ");
+    const cmd = parts.join(" ");
+    return hostNeedsExport || donorNeedsExport
+      ? `# Export bounced/uploaded Slot WAV first:\n${cmd}`
+      : cmd;
   }
 
   async function copyCliCommand() {
@@ -4515,6 +4739,7 @@
       dust: mask.dust === false,
     };
     updateSoloMuteUi();
+    updateLayerButtonStates();
   }
 
   function cloneDeep(obj) {
@@ -4553,14 +4778,37 @@
         out[grp] = { ...(out[grp] || {}), ...overlay[grp] };
       }
     }
+    out.macros = out.macros || {};
+    out.psycho = out.psycho || {};
+
+    const baseSubL = typeof base?.macros?.sub_lock === "number" ? base.macros.sub_lock : 0;
+    const baseSubC = typeof base?.psycho?.sub_clean_strength === "number" ? base.psycho.sub_clean_strength : baseSubL;
+    const chosenSub = resolveSyncedPair(
+      baseSubL,
+      baseSubC,
+      overlay?.macros?.sub_lock,
+      overlay?.psycho?.sub_clean_strength
+    );
+    out.macros.sub_lock = chosenSub;
+    out.psycho.sub_clean_strength = chosenSub;
+
+    const baseClashL = typeof base?.macros?.blend_clash === "number" ? base.macros.blend_clash : 0;
+    const baseClashC = typeof base?.psycho?.dissonance_gravity === "number" ? base.psycho.dissonance_gravity : baseClashL;
+    const chosenClash = resolveSyncedPair(
+      baseClashL,
+      baseClashC,
+      overlay?.macros?.blend_clash,
+      overlay?.psycho?.dissonance_gravity
+    );
+    out.macros.blend_clash = chosenClash;
+    out.psycho.dissonance_gravity = chosenClash;
+
     return out;
   }
 
-  async function importJsonPatchFile(file) {
-    if (!file) return;
+  function importJsonPatchText(txt, sourceLabel = "JSON patch") {
     clearError();
     try {
-      const txt = await file.text();
       const parsed = JSON.parse(txt);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("Patch must be a JSON object");
@@ -4641,7 +4889,19 @@
       markGainStripStale();
       scheduleAutoPreview();
       saveLocalState();
-      setStatus("ok", `Imported ${file.name}`);
+      setStatus("ok", `Imported ${sourceLabel}`);
+      return true;
+    } catch (err) {
+      showError(`Invalid JSON patch: ${err.message}`);
+      return false;
+    }
+  }
+
+  async function importJsonPatchFile(file) {
+    if (!file) return;
+    try {
+      const txt = await file.text();
+      importJsonPatchText(txt, file.name);
     } catch (err) {
       showError(`Invalid JSON patch: ${err.message}`);
     }
@@ -4670,15 +4930,23 @@
 
       pushUndoSnapshot();
       state.activePresetSlug = null;
+      state.activeRecipeSlug = null;
+      applyAllBypassUi({});
+      if (parsed.layer_mask && typeof parsed.layer_mask === "object") {
+        applyLayerMaskFromPatch(parsed.layer_mask);
+      } else {
+        state.solo = { tonal: false, transients: false, dust: false };
+        state.mute = { tonal: false, transients: false, dust: false };
+        updateSoloMuteUi();
+        updateLayerButtonStates();
+      }
       if (parsed.chimera && typeof parsed.chimera === "object") {
         applySculptParams(parsed);
         applyChimeraParams(parsed.chimera);
         setMode("chimera");
       } else {
         applySculptParams(parsed);
-        if (state.mode === "chimera") {
-          setMode("single");
-        }
+        setMode("single");
       }
       refreshPresetModifiedBadges();
       markGainStripStale();
@@ -4761,6 +5029,7 @@
           state.solo = { tonal: false, transients: false, dust: false };
           state.mute = { tonal: false, transients: false, dust: false };
           updateSoloMuteUi();
+          updateLayerButtonStates();
         }
         if (p.chimera) applyChimeraParams(p.chimera);
         setMode(p.mode === "chimera" ? "chimera" : "single");
@@ -4882,6 +5151,9 @@
     if (els.legendLayers) {
       els.legendLayers.hidden = !isLayers;
     }
+    if (els.legendDelta) {
+      els.legendDelta.hidden = !isDelta;
+    }
     if (els.legendHost) els.legendHost.hidden = isLayers || isDelta;
     if (els.legendSculpted) els.legendSculpted.hidden = isLayers || isDelta;
     if (els.legendDonor) els.legendDonor.hidden = isLayers || isDelta;
@@ -4992,6 +5264,10 @@
       els.loadDemoCta.textContent = "Loading Demo...";
       els.loadDemoCta.classList.add("is-busy-btn");
     }
+    if (els.renderPreviewBtn) {
+      els.renderPreviewBtn.disabled = true;
+      els.renderPreviewBtn.classList.add("is-busy-btn");
+    }
     try {
       if (state.mode !== "single") setMode("single");
       startInstantDemoStream("corner1_percussive", token);
@@ -5003,6 +5279,10 @@
         els.loadDemoCta.textContent = "Load & Play Built-in Demo";
         els.loadDemoCta.classList.remove("is-busy-btn");
       }
+      if (els.renderPreviewBtn) {
+        els.renderPreviewBtn.classList.remove("is-busy-btn");
+      }
+      updateActionButtonsState();
     }
   }
 
@@ -5016,9 +5296,10 @@
     btn.dataset.slug = preset.slug;
     btn.setAttribute("aria-pressed", "false");
     btn.addEventListener("click", async () => {
-      const needsLoad = !state.host;
+      const needsLoad = !state.host || (state.mode === "chimera" && !state.donor);
       if (needsLoad) unlockAudioContextSync();
       pushUndoSnapshot();
+      applyAllBypassUi({ macros: false, nonlinear: false, psycho: false, chimera: false, output: false });
 
       const soloLayer = LAYER_SOLO_PRESETS[preset.slug];
       if (soloLayer) {
@@ -5055,7 +5336,9 @@
         updateStageBreadcrumb();
       } else {
         state.activePresetSlug = preset.slug;
-        state.activeRecipeSlug = null;
+        if (state.mode !== "chimera") {
+          state.activeRecipeSlug = null;
+        }
         state.solo = { tonal: false, transients: false, dust: false };
         state.mute = { tonal: false, transients: false, dust: false };
         updateSoloMuteUi();
@@ -5064,7 +5347,21 @@
       }
 
       if (needsLoad) {
-        await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true });
+        if (state.mode === "chimera") {
+          if (!state.host) {
+            await analyzeFixture("host", "demo:corner1_percussive", null, { skipAutoPreview: true });
+          }
+          if (!state.donor) {
+            const donorDemo =
+              state.host?.path === "demo:corner2_polyphonic"
+                ? "demo:corner3_microtexture"
+                : "demo:corner2_polyphonic";
+            await analyzeFixture("donor", donorDemo, null, { skipAutoPreview: true });
+          }
+          await renderPreview({ autoPlay: true });
+        } else {
+          await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true });
+        }
       } else {
         markGainStripStale();
         scheduleAutoPreview();
@@ -5165,6 +5462,7 @@
         const needsLoad = !state.host || !state.donor;
         if (needsLoad) unlockAudioContextSync();
         pushUndoSnapshot();
+        applyAllBypassUi({ macros: false, nonlinear: false, psycho: false, chimera: false, output: false });
         state.activeRecipeSlug = recipe.slug;
         state.activePresetSlug = null;
         state.solo = { tonal: false, transients: false, dust: false };
@@ -5345,7 +5643,7 @@
 
     if (ctx && (state.wetAudioBuffer || state.dryAudioBuffer)) {
       await startWebAudioPlayback(state.playbackOffsetSec);
-    } else if (!els.bypassCeiling.checked && els.previewAudio.src) {
+    } else if (!isCeilingEffectivelyBypassed() && els.previewAudio.src) {
       applyPlaybackGainMatch();
       els.previewAudio.play().catch((err) => showError(`Playback failed: ${err.message}`));
     }
@@ -5527,7 +5825,7 @@
       }
       if (state.dryAudioBuffer) {
         await startWebAudioPlayback(0);
-      } else if (!els.bypassCeiling.checked && state.dryPlayUrl) {
+      } else if (!isCeilingEffectivelyBypassed() && state.dryPlayUrl) {
         syncFallbackAudioElement(state.dryPlayUrl);
         els.previewAudio.play().catch((err) => showError(`Playback failed: ${err.message}`));
       }
@@ -5589,6 +5887,11 @@
       els.canvasHoverReadout.textContent = defaultCanvasReadoutText();
       drawHistogram();
     });
+    els.canvas.addEventListener("blur", () => {
+      state.hoverIndex = null;
+      els.canvasHoverReadout.textContent = defaultCanvasReadoutText();
+      drawHistogram();
+    });
     els.canvas.addEventListener("keydown", (ev) => {
       if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
       ev.preventDefault();
@@ -5605,9 +5908,12 @@
               48
             );
       if (count <= 0) return;
-      const cur = state.hoverIndex === null ? 0 : state.hoverIndex;
-      const dir = ev.key === "ArrowRight" ? 1 : -1;
-      state.hoverIndex = (cur + dir + count) % count;
+      if (state.hoverIndex === null) {
+        state.hoverIndex = ev.key === "ArrowRight" ? 0 : count - 1;
+      } else {
+        const dir = ev.key === "ArrowRight" ? 1 : -1;
+        state.hoverIndex = (state.hoverIndex + dir + count) % count;
+      }
       updateReadoutForIndex(state.hoverIndex);
       drawHistogram();
     });
@@ -5747,9 +6053,9 @@
       els.clearSmBtn.addEventListener("click", clearSoloMute);
     }
 
-    els.exportStemsBtn.addEventListener("click", exportThreeStems);
+    els.exportStemsBtn.addEventListener("click", () => exportThreeStems());
     if (els.exportStemsZipBtn) {
-      els.exportStemsZipBtn.addEventListener("click", exportThreeStemsZip);
+      els.exportStemsZipBtn.addEventListener("click", () => exportThreeStemsZip());
     }
     els.bounceHostBtn.addEventListener("click", () => bounceToSlot("host"));
     els.bounceDonorBtn.addEventListener("click", () => bounceToSlot("donor"));
@@ -5767,23 +6073,38 @@
 
     if (els.clipWarnCancelBtn) {
       els.clipWarnCancelBtn.addEventListener("click", () => {
-        state.pendingClipExportDepth = null;
+        state.pendingClipExportAction = null;
         els.clipWarnDialog.close();
       });
     }
     if (els.clipWarn32fBtn) {
       els.clipWarn32fBtn.addEventListener("click", () => {
-        state.pendingClipExportDepth = null;
+        const action = state.pendingClipExportAction || { kind: "wav", depth: 32 };
+        state.pendingClipExportAction = null;
         els.clipWarnDialog.close();
-        exportWav(32, true);
+        if (action.kind === "stems") {
+          if (els.stemBitDepth) els.stemBitDepth.value = "32";
+          exportThreeStems(true, 32);
+        } else if (action.kind === "stems-zip") {
+          if (els.stemBitDepth) els.stemBitDepth.value = "32";
+          exportThreeStemsZip(true, 32);
+        } else {
+          exportWav(32, true);
+        }
       });
     }
     if (els.clipWarnProceedBtn) {
       els.clipWarnProceedBtn.addEventListener("click", () => {
-        const d = state.pendingClipExportDepth || 24;
-        state.pendingClipExportDepth = null;
+        const action = state.pendingClipExportAction || { kind: "wav", depth: 24 };
+        state.pendingClipExportAction = null;
         els.clipWarnDialog.close();
-        exportWav(d, true);
+        if (action.kind === "stems") {
+          exportThreeStems(true, action.depth || 24);
+        } else if (action.kind === "stems-zip") {
+          exportThreeStemsZip(true, action.depth || 24);
+        } else {
+          exportWav(action.depth || 24, true);
+        }
       });
     }
 
@@ -5859,6 +6180,24 @@
     if (els.copyJsonPatchBtn) {
       els.copyJsonPatchBtn.addEventListener("click", copyJsonPatch);
     }
+    if (els.pastePatchBtn && els.pastePatchDialog) {
+      els.pastePatchBtn.addEventListener("click", () => {
+        if (els.pastePatchTextarea) els.pastePatchTextarea.value = "";
+        els.pastePatchDialog.showModal();
+        els.pastePatchTextarea?.focus();
+      });
+    }
+    if (els.pastePatchCancelBtn && els.pastePatchDialog) {
+      els.pastePatchCancelBtn.addEventListener("click", () => els.pastePatchDialog.close());
+    }
+    if (els.pastePatchLoadBtn && els.pastePatchDialog) {
+      els.pastePatchLoadBtn.addEventListener("click", () => {
+        const txt = els.pastePatchTextarea?.value || "";
+        if (importJsonPatchText(txt, "pasted JSON patch")) {
+          els.pastePatchDialog.close();
+        }
+      });
+    }
     els.exportPatchBtn.addEventListener("click", exportJsonPatch);
     els.importPatchBtn.addEventListener("click", () => els.importPatchFile.click());
     els.importPatchFile.addEventListener("change", (ev) => {
@@ -5879,11 +6218,15 @@
         const ch = btn.dataset.chamber;
         pushUndoSnapshot();
         applyChamberBypassUi(ch, !state.bypassed[ch]);
+        if (ch === "output") {
+          updateGainStagingStrip(false);
+          applyPlaybackGainMatch();
+        }
         refreshPresetModifiedBadges();
         markGainStripStale();
         scheduleAutoPreview();
         saveLocalState();
-        setStatus("ok", `${ch} ${state.bypassed[ch] ? "Bypassed" : "Active"}`);
+        setStatus("ok", `${CHAMBER_NAMES[ch] || ch} ${state.bypassed[ch] ? "Bypassed" : "Active"}`);
       });
     }
     for (const btn of document.querySelectorAll(".chamber-reset")) {
@@ -5914,6 +6257,7 @@
     if (els.preserveTransientCrest) {
       els.preserveTransientCrest.addEventListener("change", () => {
         pushUndoSnapshot();
+        updateGatedSliderStates();
         refreshPresetModifiedBadges();
         markGainStripStale();
         updateStageBreadcrumb();
@@ -5936,7 +6280,7 @@
 
       let beforeDrag = null;
       input.addEventListener("pointerdown", (ev) => {
-        if (!ev.shiftKey) {
+        if (!ev.shiftKey && !ev.altKey) {
           const now = Date.now();
           if (state.lastTrackUndoParam !== row.dataset.param || now - state.lastTrackUndoTime > 500) {
             state.gestureUndoBaseLen = state.undoStack.length;
@@ -6006,7 +6350,7 @@
         }
         return;
       }
-      if (els.userPresetDialog?.open || els.clipWarnDialog?.open) {
+      if (els.userPresetDialog?.open || els.clipWarnDialog?.open || els.pastePatchDialog?.open) {
         return;
       }
 

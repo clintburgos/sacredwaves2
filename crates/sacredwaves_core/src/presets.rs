@@ -769,12 +769,12 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         },
         PresetSpec {
             slug: "07_psycho_dissonance_sublock",
-            name: "Psycho Dissonance + Sub Lock (Chord Grit & Clean Bass)",
+            name: "Chord Smooth/Grit + Sub-Bass Lock",
             description: "Adds gritty upper-chord tension and upper bass harmonics while locking <100 Hz sub solid.",
             params: SculptParams {
                 macros: MacroControls {
                     sub_lock: 1.0,
-                    blend_clash: 0.0,
+                    blend_clash: 0.75,
                     ..MacroControls::default()
                 },
                 psycho: PsychoParams {
@@ -859,7 +859,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
             params: SculptParams {
                 macros: MacroControls {
                     tone_body_tilt: 0.30,
-                    blend_clash: 0.0,
+                    blend_clash: -0.35,
                     ..MacroControls::default()
                 },
                 nonlinear: NonlinearParams {
@@ -1007,6 +1007,13 @@ pub fn find_preset(slug_or_name: &str) -> Option<PresetSpec> {
             || stripped.eq_ignore_ascii_case(query)
     }) {
         return Some(found.clone());
+    }
+    if query.eq_ignore_ascii_case("Psycho Dissonance + Sub Lock")
+        || query.eq_ignore_ascii_case("Psycho Dissonance + Sub Lock (Chord Grit & Clean Bass)")
+    {
+        return presets
+            .into_iter()
+            .find(|p| p.slug == "07_psycho_dissonance_sublock");
     }
     let normalized = query.to_ascii_lowercase().replace('-', "_");
     let alias_slug = match normalized.as_str() {
@@ -1248,6 +1255,7 @@ pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
             params: SculptParams {
                 macros: MacroControls {
                     micro_drift_scale: 1.35,
+                    blend_clash: -0.25,
                     ..MacroControls::default()
                 },
                 nonlinear: NonlinearParams {
@@ -1666,6 +1674,19 @@ const ROOT_READONLY_KEYS: &[&str] = &[
     "warnings",
     "recommended_host_demo",
     "recommended_donor_demo",
+    "clipped_samples",
+    "quantized_peak_dbfs",
+    "quantized_rms_dbfs",
+    "effective_bit_depth",
+    "parseval_layer_energies",
+    "parseval_layer_percentages",
+    "energy_estimator",
+    "stems",
+    "out_dir",
+    "count",
+    "failed_count",
+    "errors",
+    "renders",
 ];
 
 const ROOT_WRAPPED_KEYS: &[&str] = &[
@@ -2045,10 +2066,11 @@ fn merge_sculpt_obj(
             let s_changed = (s - base.psycho.sub_clean_strength).abs() > 1e-12;
             let chosen = if l_changed && !s_changed {
                 l
-            } else if (s_changed && !l_changed) || s != 0.0 || l == 0.0 {
+            } else if s_changed && !l_changed {
                 s
             } else {
-                l
+                // When both changed or neither changed, canonical psycho.* wins / matches base.
+                s
             };
             out.macros.sub_lock = chosen;
             out.psycho.sub_clean_strength = chosen;
@@ -2070,21 +2092,22 @@ fn merge_sculpt_obj(
             let d_changed = (d - base.psycho.dissonance_gravity).abs() > 1e-12;
             let chosen = if b_changed && !d_changed {
                 b
-            } else if (d_changed && !b_changed) || d != 0.0 || b == 0.0 {
+            } else if d_changed && !b_changed {
                 d
             } else {
-                b
+                // When both changed or neither changed, canonical psycho.* wins / matches base.
+                d
             };
             out.psycho.dissonance_gravity = chosen;
-            out.macros.blend_clash = 0.0;
+            out.macros.blend_clash = chosen;
         }
         (Some(b), None) => {
             out.psycho.dissonance_gravity = b;
-            out.macros.blend_clash = 0.0;
+            out.macros.blend_clash = b;
         }
         (None, Some(d)) => {
             out.psycho.dissonance_gravity = d;
-            out.macros.blend_clash = 0.0;
+            out.macros.blend_clash = d;
         }
         (None, None) => {}
     }
@@ -2273,12 +2296,14 @@ pub fn merge_sculpt_patch_json(
             validate_object_keys(&root_map, &root_allowed, "root", true)?;
             merge_sculpt_obj(&resolved_base, p_map, "params", PARAMS_KEYS, false)?
         }
+        None | Some(PatchJson::Null) => {
+            merge_sculpt_obj(&resolved_base, &root_map, "root", ROOT_BARE_KEYS, true)?
+        }
         Some(_) => {
             return Err(SculptError::InvalidParameter(
-                "JSON patch 'params' field must be an object".into(),
+                "JSON patch 'params' field must be an object or null".into(),
             ));
         }
-        None => merge_sculpt_obj(&resolved_base, &root_map, "root", ROOT_BARE_KEYS, true)?,
     };
 
     let mut chimera = match root_map.get("chimera") {
@@ -2299,8 +2324,10 @@ pub fn merge_sculpt_patch_json(
     // Apply Web UI "bypassed" chamber resets (matching `app.js` `collectEffectiveState`).
     if bp_macros {
         let keep_sub_lock = params.macros.sub_lock;
+        let keep_blend_clash = params.macros.blend_clash;
         params.macros = MacroControls {
             sub_lock: keep_sub_lock,
+            blend_clash: keep_blend_clash,
             ..MacroControls::default()
         };
     }
@@ -2468,6 +2495,85 @@ pub fn parse_sculpt_patch_json(
     merge_sculpt_patch_json(&SculptParams::default(), None, json)
 }
 
+/// Validates a bare `SculptParams` JSON object against `PARAMS_KEYS` and merges it onto `base`.
+pub fn validate_and_merge_sculpt_params_json(
+    base: &SculptParams,
+    json: &str,
+) -> Result<SculptParams, SculptError> {
+    let root = PatchJsonParser::new(json).parse_root()?;
+    let PatchJson::Obj(map) = root else {
+        return Err(SculptError::InvalidParameter(
+            "JSON 'params' field must be an object".into(),
+        ));
+    };
+    merge_sculpt_obj(base, &map, "params", PARAMS_KEYS, false)
+}
+
+/// Validates a bare `ChimeraParams` JSON object against `CHIMERA_KEYS` and merges it onto `base`.
+pub fn validate_and_merge_chimera_json(
+    base: Option<&ChimeraParams>,
+    extreme_fallback: bool,
+    json: &str,
+) -> Result<ChimeraParams, SculptError> {
+    let root = PatchJsonParser::new(json).parse_root()?;
+    let PatchJson::Obj(map) = root else {
+        return Err(SculptError::InvalidParameter(
+            "JSON 'chimera' field must be an object".into(),
+        ));
+    };
+    merge_chimera_obj(base, &map, extreme_fallback)
+}
+
+/// Validates top-level keys and nested `layer_mask`/`bypassed` objects on an HTTP JSON patch
+/// against `ROOT_WRAPPED_KEYS`, `ROOT_READONLY_KEYS`, and `extra_allowed` while allowing JSON
+/// `null` on optional top-level HTTP keys.
+pub fn validate_http_patch_root_keys(
+    json: &str,
+    extra_allowed: &[&str],
+) -> Result<(), SculptError> {
+    let root = PatchJsonParser::new(json).parse_root()?;
+    let PatchJson::Obj(root_map) = root else {
+        return Err(SculptError::InvalidParameter(
+            "HTTP JSON body root must be an object".into(),
+        ));
+    };
+    let mut allowed: Vec<&str> = Vec::with_capacity(
+        ROOT_WRAPPED_KEYS.len() + ROOT_READONLY_KEYS.len() + extra_allowed.len(),
+    );
+    allowed.extend_from_slice(ROOT_WRAPPED_KEYS);
+    allowed.extend_from_slice(ROOT_READONLY_KEYS);
+    allowed.extend_from_slice(extra_allowed);
+    validate_object_keys(&root_map, &allowed, "root", true)?;
+    validate_optional_metadata(&root_map)?;
+
+    for obj_key in ["params", "chimera"] {
+        if let Some(val) = root_map.get(obj_key) {
+            if !matches!(val, PatchJson::Null | PatchJson::Obj(_)) {
+                return Err(SculptError::InvalidParameter(format!(
+                    "JSON field '{obj_key}' must be an object or null"
+                )));
+            }
+        }
+    }
+    for str_key in ["preset", "recipe", "mode", "filename", "base_name", "label"] {
+        if let Some(val) = root_map.get(str_key) {
+            if !matches!(val, PatchJson::Null | PatchJson::Str(_)) {
+                return Err(SculptError::InvalidParameter(format!(
+                    "JSON field '{str_key}' must be a string or null"
+                )));
+            }
+        }
+    }
+    if let Some(val) = root_map.get("bit_depth") {
+        if !matches!(val, PatchJson::Null | PatchJson::Num(_) | PatchJson::Str(_)) {
+            return Err(SculptError::InvalidParameter(
+                "JSON field 'bit_depth' must be a number, string, or null".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2496,13 +2602,27 @@ mod tests {
             "16_industrial_techno_punch",
         ] {
             let spec = find_preset(slug).unwrap_or_else(|| panic!("missing preset {slug}"));
-            // Canonical unified sub_lock & dissonance_gravity representation
+            // Synchronized sub_lock <-> sub_clean_strength & blend_clash <-> dissonance_gravity
             assert_eq!(
                 spec.params.macros.sub_lock,
                 spec.params.psycho.sub_clean_strength
             );
-            assert_eq!(spec.params.macros.blend_clash, 0.0);
+            assert_eq!(
+                spec.params.macros.blend_clash,
+                spec.params.psycho.dissonance_gravity
+            );
         }
+        let p7 = find_preset("07_psycho_dissonance_sublock").unwrap();
+        assert_eq!(p7.name, "Chord Smooth/Grit + Sub-Bass Lock");
+        assert!((p7.params.macros.blend_clash - 0.75).abs() < 1e-12);
+        assert!((p7.params.psycho.dissonance_gravity - 0.75).abs() < 1e-12);
+        assert!((p7.params.macros.sub_lock - 1.0).abs() < 1e-12);
+        assert!((p7.params.psycho.sub_clean_strength - 1.0).abs() < 1e-12);
+
+        let p11 = find_preset("11_shimmer_chord_polish").unwrap();
+        assert!((p11.params.macros.blend_clash - (-0.35)).abs() < 1e-12);
+        assert!((p11.params.psycho.dissonance_gravity - (-0.35)).abs() < 1e-12);
+
         assert_eq!(
             find_preset("01_unedited_rebuild").unwrap().params,
             SculptParams::default()
@@ -2544,6 +2664,12 @@ mod tests {
                 .unwrap()
                 .slug,
             "02_inharmonic_glass_bell"
+        );
+        assert_eq!(
+            find_preset("Chord Smooth/Grit + Sub-Bass Lock")
+                .unwrap()
+                .slug,
+            "07_psycho_dissonance_sublock"
         );
         assert_eq!(
             find_preset("Psycho Dissonance + Sub Lock").unwrap().slug,
@@ -2588,8 +2714,14 @@ mod tests {
                 rec.params.macros.sub_lock,
                 rec.params.psycho.sub_clean_strength
             );
-            assert_eq!(rec.params.macros.blend_clash, 0.0);
+            assert_eq!(
+                rec.params.macros.blend_clash,
+                rec.params.psycho.dissonance_gravity
+            );
         }
+        let choir = find_chimera_recipe("formant_choir_doubler").unwrap();
+        assert!((choir.params.macros.blend_clash - (-0.25)).abs() < 1e-12);
+        assert!((choir.params.psycho.dissonance_gravity - (-0.25)).abs() < 1e-12);
     }
 
     #[test]
@@ -2694,7 +2826,7 @@ mod tests {
         let (sweet, _) =
             merge_sculpt_patch_json(&diss_p, None, r#"{"macros":{"blend_clash":-0.5}}"#).unwrap();
         assert!((sweet.psycho.dissonance_gravity - (-0.5)).abs() < 1e-12);
-        assert_eq!(sweet.macros.blend_clash, 0.0);
+        assert!((sweet.macros.blend_clash - (-0.5)).abs() < 1e-12);
 
         // Editing macros.blend_clash or macros.sub_lock in an exported full patch (with preset/base)
         // overrides unchanged psycho.* siblings and syncs both cleanly.
@@ -2709,7 +2841,7 @@ mod tests {
         assert!((edited_p.macros.sub_lock - 0.25).abs() < 1e-12);
         assert!((edited_p.psycho.sub_clean_strength - 0.25).abs() < 1e-12);
         assert!((edited_p.psycho.dissonance_gravity - (-0.4)).abs() < 1e-12);
-        assert_eq!(edited_p.macros.blend_clash, 0.0);
+        assert!((edited_p.macros.blend_clash - (-0.4)).abs() < 1e-12);
 
         // Unknown / mistyped keys fail with Levenshtein or nesting hints
         let err_typo =
@@ -2771,7 +2903,8 @@ mod tests {
             "params": {
                 "output_gain_db": -6.5,
                 "bypass_ceiling": true,
-                "macros": { "pitch_shift_semitones": 7.0, "sub_lock": 0.9 }
+                "macros": { "pitch_shift_semitones": 7.0, "sub_lock": 0.9, "blend_clash": 0.6 },
+                "psycho": { "dissonance_gravity": 0.6 }
             }
         }"#;
         let (bp_out_p, _) = parse_sculpt_patch_json(bp_out_patch).unwrap();
@@ -2779,6 +2912,188 @@ mod tests {
         assert!(!bp_out_p.bypass_ceiling);
         assert_eq!(bp_out_p.macros.pitch_shift_semitones, 0.0);
         assert!((bp_out_p.macros.sub_lock - 0.9).abs() < 1e-12);
+        assert!((bp_out_p.macros.blend_clash - 0.6).abs() < 1e-12);
+        assert!((bp_out_p.psycho.dissonance_gravity - 0.6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn symmetric_four_case_merge_for_both_synchronized_pairs() {
+        let base = find_preset("07_psycho_dissonance_sublock").unwrap().params;
+        assert!((base.macros.sub_lock - 1.0).abs() < 1e-12);
+        assert!((base.psycho.sub_clean_strength - 1.0).abs() < 1e-12);
+        assert!((base.macros.blend_clash - 0.75).abs() < 1e-12);
+        assert!((base.psycho.dissonance_gravity - 0.75).abs() < 1e-12);
+
+        // Case 1a: (Some, Some) with only macros.* changed -> macros.* wins and syncs both
+        let (c1a, _) = merge_sculpt_patch_json(
+            &base,
+            None,
+            r#"{"macros":{"sub_lock":0.2,"blend_clash":-0.3},"psycho":{"sub_clean_strength":1.0,"dissonance_gravity":0.75}}"#,
+        )
+        .unwrap();
+        assert!((c1a.macros.sub_lock - 0.2).abs() < 1e-12);
+        assert!((c1a.psycho.sub_clean_strength - 0.2).abs() < 1e-12);
+        assert!((c1a.macros.blend_clash - (-0.3)).abs() < 1e-12);
+        assert!((c1a.psycho.dissonance_gravity - (-0.3)).abs() < 1e-12);
+
+        // Case 1b: (Some, Some) with only psycho.* changed -> psycho.* wins and syncs both
+        let (c1b, _) = merge_sculpt_patch_json(
+            &base,
+            None,
+            r#"{"macros":{"sub_lock":1.0,"blend_clash":0.75},"psycho":{"sub_clean_strength":0.0,"dissonance_gravity":-0.6}}"#,
+        )
+        .unwrap();
+        assert_eq!(c1b.macros.sub_lock, 0.0);
+        assert_eq!(c1b.psycho.sub_clean_strength, 0.0);
+        assert!((c1b.macros.blend_clash - (-0.6)).abs() < 1e-12);
+        assert!((c1b.psycho.dissonance_gravity - (-0.6)).abs() < 1e-12);
+
+        // Case 1c: (Some, Some) with BOTH changed -> canonical psycho.* wins (even when 0.0)
+        let (c1c, _) = merge_sculpt_patch_json(
+            &base,
+            None,
+            r#"{"macros":{"sub_lock":0.4,"blend_clash":0.9},"psycho":{"sub_clean_strength":0.0,"dissonance_gravity":0.0}}"#,
+        )
+        .unwrap();
+        assert_eq!(c1c.macros.sub_lock, 0.0);
+        assert_eq!(c1c.psycho.sub_clean_strength, 0.0);
+        assert_eq!(c1c.macros.blend_clash, 0.0);
+        assert_eq!(c1c.psycho.dissonance_gravity, 0.0);
+
+        // Case 1d: (Some, Some) with NEITHER changed -> matches base
+        let (c1d, _) = merge_sculpt_patch_json(
+            &base,
+            None,
+            r#"{"macros":{"sub_lock":1.0,"blend_clash":0.75},"psycho":{"sub_clean_strength":1.0,"dissonance_gravity":0.75}}"#,
+        )
+        .unwrap();
+        assert!((c1d.macros.sub_lock - 1.0).abs() < 1e-12);
+        assert!((c1d.psycho.sub_clean_strength - 1.0).abs() < 1e-12);
+        assert!((c1d.macros.blend_clash - 0.75).abs() < 1e-12);
+        assert!((c1d.psycho.dissonance_gravity - 0.75).abs() < 1e-12);
+
+        // Case 2: (Some, None) -> macros.* sets both
+        let (c2, _) = merge_sculpt_patch_json(
+            &base,
+            None,
+            r#"{"macros":{"sub_lock":0.35,"blend_clash":-0.25}}"#,
+        )
+        .unwrap();
+        assert!((c2.macros.sub_lock - 0.35).abs() < 1e-12);
+        assert!((c2.psycho.sub_clean_strength - 0.35).abs() < 1e-12);
+        assert!((c2.macros.blend_clash - (-0.25)).abs() < 1e-12);
+        assert!((c2.psycho.dissonance_gravity - (-0.25)).abs() < 1e-12);
+
+        // Case 3: (None, Some) -> psycho.* sets both
+        let (c3, _) = merge_sculpt_patch_json(
+            &base,
+            None,
+            r#"{"psycho":{"sub_clean_strength":0.0,"dissonance_gravity":0.15}}"#,
+        )
+        .unwrap();
+        assert_eq!(c3.macros.sub_lock, 0.0);
+        assert_eq!(c3.psycho.sub_clean_strength, 0.0);
+        assert!((c3.macros.blend_clash - 0.15).abs() < 1e-12);
+        assert!((c3.psycho.dissonance_gravity - 0.15).abs() < 1e-12);
+
+        // Case 4: (None, None) -> leaves both at base
+        let (c4, _) = merge_sculpt_patch_json(&base, None, r#"{"output_gain_db":-1.0}"#).unwrap();
+        assert!((c4.macros.sub_lock - 1.0).abs() < 1e-12);
+        assert!((c4.psycho.sub_clean_strength - 1.0).abs() < 1e-12);
+        assert!((c4.macros.blend_clash - 0.75).abs() < 1e-12);
+        assert!((c4.psycho.dissonance_gravity - 0.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn root_readonly_keys_and_http_validation_helpers() {
+        // P10: sculpt --json / stems --json output fields are accepted when piped into --params-json
+        let sculpt_json_output = r#"{
+            "tool_version": "0.1.0",
+            "input_path": "demo:corner1",
+            "output_path": "/tmp/a.wav",
+            "clipped_samples": 0,
+            "quantized_peak_dbfs": -1.2,
+            "quantized_rms_dbfs": -14.5,
+            "effective_bit_depth": 16,
+            "parseval_layer_energies": [0.5, 0.3, 0.2],
+            "parseval_layer_percentages": [50.0, 30.0, 20.0],
+            "energy_estimator": "parseval_ir",
+            "stems": [],
+            "out_dir": "/tmp/stems",
+            "count": 3,
+            "failed_count": 0,
+            "errors": [],
+            "renders": [],
+            "params": {
+                "macros": { "pitch_shift_semitones": 2.0 }
+            }
+        }"#;
+        let (piped_p, _) = parse_sculpt_patch_json(sculpt_json_output).unwrap();
+        assert!((piped_p.macros.pitch_shift_semitones - 2.0).abs() < 1e-12);
+
+        // validate_and_merge_sculpt_params_json
+        let base_p = find_preset("07_psycho_dissonance_sublock").unwrap().params;
+        let merged_p = validate_and_merge_sculpt_params_json(
+            &base_p,
+            r#"{"output_gain_db":-4.0,"macros":{"blend_clash":0.25},"psycho":{"dissonance_gravity":0.75}}"#,
+        )
+        .unwrap();
+        assert!((merged_p.output_gain_db - (-4.0)).abs() < 1e-12);
+        assert!((merged_p.macros.blend_clash - 0.25).abs() < 1e-12);
+        assert!((merged_p.psycho.dissonance_gravity - 0.25).abs() < 1e-12);
+        assert!(
+            validate_and_merge_sculpt_params_json(&base_p, r#"{"output_gain_db":"loud"}"#).is_err()
+        );
+        assert!(validate_and_merge_sculpt_params_json(&base_p, r#"{"unknown_key":1}"#).is_err());
+        assert!(validate_and_merge_sculpt_params_json(&base_p, r#"[1,2]"#).is_err());
+
+        // validate_and_merge_chimera_json
+        let merged_c = validate_and_merge_chimera_json(
+            None,
+            true,
+            r#"{"alignment":"stretch","body_from_donor":0.6}"#,
+        )
+        .unwrap();
+        assert_eq!(merged_c.alignment, AlignmentMode::StretchDonorToHost);
+        assert!((merged_c.body_from_donor - 0.6).abs() < 1e-12);
+        assert!(merged_c.extreme_physics);
+        assert!(validate_and_merge_chimera_json(None, false, r#"{"bogus":1}"#).is_err());
+        assert!(validate_and_merge_chimera_json(None, false, r#"{"alignment":"warp"}"#).is_err());
+
+        // validate_http_patch_root_keys
+        let http_nulls = r#"{
+            "host_id": "host",
+            "donor_id": "donor",
+            "params": null,
+            "preset": null,
+            "recipe": null,
+            "chimera": null,
+            "bypassed": null,
+            "layer_mask": null,
+            "filename": null,
+            "base_name": null,
+            "label": null,
+            "bit_depth": null
+        }"#;
+        validate_http_patch_root_keys(
+            http_nulls,
+            &["host_id", "donor_id", "filename", "base_name", "label"],
+        )
+        .unwrap();
+
+        validate_http_patch_root_keys(
+            r#"{"host_id":"host","layer_mask":{"tonal":true,"transients":false,"dust":true},"bypassed":{"macros":true},"bit_depth":"32f"}"#,
+            &["host_id"],
+        )
+        .unwrap();
+
+        assert!(validate_http_patch_root_keys(r#"{"unknown_root":1}"#, &["host_id"]).is_err());
+        assert!(validate_http_patch_root_keys(r#"{"layer_mask":{"bogus":true}}"#, &[]).is_err());
+        assert!(validate_http_patch_root_keys(r#"{"layer_mask":{"tonal":"yes"}}"#, &[]).is_err());
+        assert!(validate_http_patch_root_keys(r#"{"bypassed":{"unknown":true}}"#, &[]).is_err());
+        assert!(validate_http_patch_root_keys(r#"{"bypassed":{"macros":1}}"#, &[]).is_err());
+        assert!(validate_http_patch_root_keys(r#"{"params":"bad"}"#, &[]).is_err());
+        assert!(validate_http_patch_root_keys(r#"{"preset":123}"#, &[]).is_err());
     }
 
     #[test]

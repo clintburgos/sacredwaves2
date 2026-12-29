@@ -148,6 +148,11 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 
 Precedence: `SculptParams::default()` -> `--recipe` (`chimera`) -> `--preset` -> `--params-json` (partial merge on top of recipe/preset) -> explicit CLI flags -> `--mutate`.
 
+**Synchronized JSON Mirror Pairs & Critical-Band Proximity (`P23`):**
+- Two macro/psycho pairs are strictly synchronized across presets, CLI, HTTP API, and Workbench UI: `psycho.sub_clean_strength` <-> `macros.sub_lock` and `psycho.dissonance_gravity` <-> `macros.blend_clash`.
+- **Symmetric patch-merge precedence:** When merging a JSON patch against a base patch, if only one key of a pair is present or differs from base, both siblings take that key's value; if both differ from base, canonical `psycho.*` wins.
+- **Critical-band proximity (`< 1 ERB`):** `dissonance_gravity` / `blend_clash` computes pairwise Plomp–Levelt roughness forces between upper partials (`>= sub_clean_cutoff_hz`), which peak near `0.25 ERB` and decay beyond `1 ERB`; wide dispersion (`--dispersion`) spreads partials farther apart in ERB, reducing pairwise critical-band shift.
+
 Built-in presets (`17` total, inspect any via `sacredwaves presets <slug>`, plus short aliases like `unedited`, `glass_bell`, `hits_only`, `extreme_glass`, `lofi`, `lofi_cassette`, `sp404`, `vhs`, `mpc12`, `industrial`): `01_unedited_rebuild`, `02_inharmonic_glass_bell`, `03_per_layer_squeeze_warmth`, `04_digital_fracture`, `05_body_only`, `06b_hits_only`, `06_dust_only`, `07_psycho_dissonance_sublock`, `08_extreme_glass_fracture`, `09_dusty_lofi_cassette`, `10_clean_sub_phone_bass`, `11_shimmer_chord_polish`, `12_sp404_vinyl_glue`, `13_vhs_wobble_pad`, `14_glacial_ambient_drone`, `15_mpc12_crunch`, `16_industrial_techno_punch`.
 
 Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`, `vocal_formant_ghost`, `metallic_impact_swap`, `hyperpop_glitch_fusion`, `808_punch_graft`, `formant_choir_doubler`.
@@ -157,8 +162,9 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
 - `band_energy_histogram`: 48 ERB bins normalized to sum to `1.0` (`hist[b] / sum(hist)` when non-silent; each bin is its fraction of total perceptual energy).
 - `band_loudness_histogram`: 48 ERB bins peak-normalized to `[0, 1]` and μ-law compressed (`ln(1 + 9 * (hist[b] / max(hist))) / ln(10)` via `ear_space::loudness_map(9.0, ...)`).
 - `transient_density_hz`: channel-averaged transient attack rate in hits/sec (`events.len() / num_channels / duration_sec`).
-- `drift_volatility`: energy-weighted RMS pitch-drift deviation in ERB (`sqrt(sum(amp^2 * erb_drift^2) / sum(amp^2))`, falling back to unweighted RMS if total weight is zero).
-- `energy_estimator`, `parseval_layer_energies` & `parseval_layer_percentages`: `energy_estimator` reports `"time_domain_pcm"` in default mode (`layer_energies` / `layer_percentages` from synthesized PCM squared sums) or `"parseval_ir_fast"` under `--fast`, while `parseval_layer_energies` and `parseval_layer_percentages` always report the Parseval IR `[body, hits, dust]` breakdown in both modes.
+- `drift_volatility`: energy-weighted RMS pitch-drift deviation in ERB (`sqrt(sum(amp^2 * erb_drift^2) / sum(amp^2))`, or `0.0` when `sum(amp^2) <= 1e-18`).
+- `energy_estimator`, `parseval_layer_energies` & `parseval_layer_percentages`: `energy_estimator` reports `"time_domain_pcm"` in default mode (`layer_energies` / `layer_percentages` from synthesized PCM squared sums) or `"parseval_ir_fast"` under `--fast`, while `profile.*_energy_ratio`, `profile.band_energy_histogram`, `parseval_layer_energies`, and `parseval_layer_percentages` in `analyze --json` are always Parseval IR metrics.
+- `POST /api/analyze` parity: `POST /api/analyze` returns `profile.band_energy_histogram` computed via the PCM filterbank (matched to `X-Sculpted-Histogram` for canvas `Boosts/Cuts (dB)` delta) alongside `ir_band_energy_histogram` (Parseval IR).
 
 ## HTTP Workbench API
 
@@ -202,6 +208,49 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
   ```json
   { "path": "demo:corner1", "slot": "host", "max_seconds": 12, "fft_size": 2048 }
   ```
+- **`GET /api/patch` (`200 OK`, header `X-Active-Patch-Version`):**
+  ```json
+  {
+    "extreme_physics": false,
+    "output_gain_db": 0,
+    "bypass_ceiling": false,
+    "macros": { "pitch_shift_erb": 0, "sub_lock": 0, "blend_clash": 0, "...": "..." },
+    "nonlinear": { "squeeze_amount": 0, "squeeze_ratio": 2.5, "...": "..." },
+    "psycho": { "dissonance_gravity": 0, "sub_clean_strength": 0, "...": "..." },
+    "layer_mask": { "tonal": true, "transients": true, "dust": true }
+  }
+  ```
+- **`POST /api/patch` Request & Response (`200 OK`, increments `X-Active-Patch-Version`; accepts full or partial patches, `preset`/`recipe`, `layer_mask`, or `solo_*`/`mute_*`, and returns the merged patch shape of `GET /api/patch` + optional `"chimera"`):**
+  ```json
+  { "preset": "07_psycho_dissonance_sublock", "params": { "output_gain_db": -1.5 }, "layer_mask": { "tonal": true, "transients": false, "dust": true } }
+  ```
+- **`POST /api/export` Request & Response (`200 OK`, writes WAV + `.json` sidecar under `exports/`):**
+  ```json
+  { "mode": "single", "host_id": "host", "bit_depth": 24, "filename": "out.wav", "params": { "output_gain_db": -1.5 } }
+  ```
+  ```json
+  {
+    "exported_path": "exports/out.wav",
+    "filename": "out.wav",
+    "download_url": "/api/exports/out.wav",
+    "sidecar_json_path": "exports/out.json",
+    "sidecar_download_url": "/api/exports/out.json",
+    "bytes": 123456,
+    "bit_depth": "24",
+    "duration_sec": 2.5,
+    "rms_dbfs": -14.2,
+    "peak_dbfs": -1.5,
+    "pre_ceiling_peak_dbfs": -1.5,
+    "crest_factor_db": 12.7,
+    "channel_peaks_dbfs": [-1.5, -1.5],
+    "channel_rms_dbfs": [-14.2, -14.2],
+    "clipped_samples": 0,
+    "ceiling_samples": 0,
+    "limited_samples": 0,
+    "over_0dbfs_samples": 0,
+    "render_ms": 42
+  }
+  ```
 - **`POST /api/preview` Request (`slot` aliases `host_id`; `preset` or `recipe` resolves base before merging `params`):**
   ```json
   {
@@ -234,8 +283,8 @@ sacredwaves_core = { git = "https://github.com/clintburgos/sacredwaves2" }
 
 ```rust
 use sacredwaves_core::{
-    load_audio, AnatomyOperator, CoherentSynthesizer, DefaultMorphologyDecomposer,
-    MorphologyDecomposer, PhaseCoherentSynthesizer, SculptParams, UnifiedAnatomyOperator,
+    load_audio, AnatomyOperator, DefaultMorphologyDecomposer, MorphologyDecomposer,
+    PhaseCoherentSynthesizer, SculptParams, UnifiedAnatomyOperator,
 };
 
 fn main() -> Result<(), sacredwaves_core::SculptError> {

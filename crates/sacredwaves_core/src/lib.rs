@@ -4,8 +4,8 @@
 //!
 //! ```rust
 //! use sacredwaves_core::{
-//!     load_audio, AnatomyOperator, CoherentSynthesizer, DefaultMorphologyDecomposer,
-//!     MorphologyDecomposer, PhaseCoherentSynthesizer, SculptParams, UnifiedAnatomyOperator,
+//!     load_audio, AnatomyOperator, DefaultMorphologyDecomposer, MorphologyDecomposer,
+//!     PhaseCoherentSynthesizer, SculptParams, UnifiedAnatomyOperator,
 //! };
 //!
 //! let audio = load_audio("demo:corner1_percussive")?;

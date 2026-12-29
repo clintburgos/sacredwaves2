@@ -174,6 +174,7 @@
             <div class="slot-title-wrap">
               <h2 id="donor-heading">Slot B · Donor Sound <span class="muted">(Chimera)</span></h2>
               <span class="lineage-pill" id="donor-lineage" hidden></span>
+              <span class="donor-collapsed-hint" id="donor-collapsed-hint">Drop Donor audio here or click Enable Layer Blend</span>
             </div>
             <div class="slot-head-actions">
               <button type="button" id="enable-chimera-slot-btn" class="btn btn-accent btn-compact" hidden>Enable Layer Blend (Chimera)</button>
@@ -250,6 +251,7 @@
             <span class="leg-item"><i class="swatch swatch-sculpted"></i>Sculpted Output</span>
             <span class="leg-item"><i class="swatch swatch-donor"></i>Donor Overlay</span>
             <span class="leg-item leg-layers" hidden><i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust</span>
+            <span class="leg-item leg-delta" hidden><i class="swatch swatch-delta-boost"></i>+dB Boost · <i class="swatch swatch-delta-cut"></i>−dB Cut</span>
             <span class="leg-item"><i class="swatch swatch-sub"></i><span id="legend-sub-label">&lt;100 Hz Sub-Lock Zone</span></span>
           </div>
         </div>
@@ -296,8 +298,8 @@
                 <dt id="m-sub-label">Sub-Bass (&lt;100 Hz)</dt>
                 <dd id="m-sub">--</dd>
               </div>
-              <div class="metric metric-wide" title="Stereo Left/Right correlation below 120 Hz (+1.00 = mono-solid club bass, 0 = wide, -1 = out of phase)">
-                <dt>Sub-Bass Stereo Match (&lt;120 Hz)</dt>
+              <div class="metric metric-wide" title="Stereo Left/Right correlation below the active Sub Cutoff Hz (+1.00 = mono-solid club bass, 0 = wide, -1 = out of phase)">
+                <dt id="m-sub-corr-label">Sub-Bass Stereo Match (&lt;100 Hz)</dt>
                 <dd id="m-sub-corr">--</dd>
               </div>
             </dl>
@@ -345,9 +347,9 @@
               <button type="button" id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed (Wet minus Dry difference, Key: N)">Diff (Null)</button>
             </div>
             <span class="monitor-trim-readout" id="monitor-trim-readout" title="Live playback gain attenuation applied for loudness matching &amp; DAC safety">Dry 0.0 dB · Wet 0.0 dB</span>
-            <label class="auto-check" title="Attenuate the louder stream so Dry and Wet play at matched average loudness">
+            <label class="auto-check" title="Attenuate the louder stream using K-weighted perceptual loudness so Dry and Wet play at matched perceived level">
               <input type="checkbox" id="rms-level-match" checked>
-              <span>RMS Match</span>
+              <span>Loudness Match</span>
             </label>
             <label class="auto-check" title="Loop playback continuously (Key: L)">
               <input type="checkbox" id="loop-toggle" checked>
@@ -459,6 +461,7 @@
           </span>
           <button type="button" id="copy-cli-btn" class="btn btn-ghost btn-compact" title="Copy equivalent sacredwaves CLI command">Copy CLI Command</button>
           <button type="button" id="copy-json-patch-btn" class="btn btn-ghost btn-compact" title="Copy current JSON patch to clipboard">Copy JSON Patch</button>
+          <button type="button" id="paste-patch-btn" class="btn btn-ghost btn-compact" title="Paste JSON patch text directly from clipboard">Paste JSON Patch</button>
           <button type="button" id="export-patch-btn" class="btn btn-ghost btn-compact" title="Download current JSON patch file">Export JSON Patch</button>
           <button type="button" id="import-patch-btn" class="btn btn-ghost btn-compact" title="Load a .json patch file">Import JSON Patch</button>
           <input type="file" id="import-patch-file" accept=".json,application/json" hidden>
@@ -530,7 +533,7 @@
                   <button type="button" class="s-val" id="v-transients_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits from Donor: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-transients_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-transients_from_donor">
-                <p class="s-help" id="help-transients_from_donor">Crossfades and blends isolated Donor percussive hits over Host hits (CLI: --transients).</p>
+                <p class="s-help" id="help-transients_from_donor">Crossfades (1−t)·Host + t·Donor isolated percussive hits (100% = full Donor replacement; CLI: --transients).</p>
               </div>
               <div class="slider-row" data-group="chimera" data-param="dust_from_donor" data-default="0">
                 <div class="s-head">
@@ -541,7 +544,7 @@
                   <button type="button" class="s-val" id="v-dust_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Dust Grit from Donor: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-dust_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-dust_from_donor">
-                <p class="s-help" id="help-dust_from_donor">Blends Donor air, foley grit, and vinyl texture bed into Host (CLI: --dust).</p>
+                <p class="s-help" id="help-dust_from_donor">Crossfades (1−t)·Host + t·Donor air, foley grit, and vinyl texture bed (100% = full Donor replacement; CLI: --dust).</p>
               </div>
             </div>
           </div>
@@ -681,7 +684,7 @@
                   <button type="button" class="s-val" id="v-sub_lock_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Sub-Bass Lock: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-sub_lock_unified" min="0" max="1" step="0.01" value="0" aria-describedby="help-sub_lock_unified">
-                <p class="s-help" id="help-sub_lock_unified">Protects deep bass below Sub Cutoff across all stages: freezes pitch, tilt, squeeze, and glitch, trims wobble, and clears nearby clashing tones (CLI: --sub-clean).</p>
+                <p class="s-help" id="help-sub_lock_unified">Protects deep bass below Sub Cutoff across all stages: freezes pitch, tilt, squeeze, and glitch, trims wobble, and clears nearby clashing tones (JSON: psycho.sub_clean_strength &lt;-&gt; macros.sub_lock; CLI: --sub-clean).</p>
               </div>
               <div class="slider-row" data-group="psycho" data-param="sub_clean_cutoff_hz" data-default="100" data-locked="true">
                 <div class="s-head">
@@ -709,7 +712,7 @@
                 <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Grit: </span><span class="s-val-text">0.00 Neutral</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Negative smooths beating notes into cleaner chords; positive nudges upper notes closer for gritty tension (CLI: --dissonance).</p>
+              <p class="s-help" id="help-clash_unified">Chord Smooth ↔ Grit (Blend / Clash; JSON: psycho.dissonance_gravity &lt;-&gt; macros.blend_clash): negative smooths beating notes into cleaner chords; positive nudges upper notes within critical-band (&lt; 1 ERB) proximity for gritty tension (wide &gt;1 ERB dispersion reduces pairwise shift; CLI: --dissonance).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">
@@ -1091,6 +1094,21 @@
     <div class="dialog-actions">
       <button type="button" id="clip-warn-32f-btn" class="btn btn-primary btn-compact">Download 32-bit Float (Recommended)</button>
       <button type="button" id="clip-warn-proceed-btn" class="btn btn-secondary btn-compact">Export Clipped WAV Anyway</button>
+    </div>
+  </dialog>
+
+  <!-- Paste JSON Patch Dialog -->
+  <dialog id="paste-patch-dialog" class="shortcuts-modal" aria-labelledby="paste-patch-title">
+    <div class="modal-head">
+      <h2 id="paste-patch-title">Paste JSON Patch</h2>
+      <button type="button" id="paste-patch-cancel-btn" class="btn btn-ghost btn-compact">Cancel</button>
+    </div>
+    <label class="dialog-field">
+      <span class="lbl">Paste patch JSON (preset, params, chimera, layer_mask, bypassed)</span>
+      <textarea id="paste-patch-textarea" rows="10" placeholder='{"preset": "07_psycho_dissonance_sublock", "params": {...}}'></textarea>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" id="paste-patch-load-btn" class="btn btn-primary btn-compact">Load Patch</button>
     </div>
   </dialog>
 

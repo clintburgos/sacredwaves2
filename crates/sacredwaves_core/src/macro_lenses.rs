@@ -43,15 +43,10 @@ impl MacroExtractor for DefaultMacroExtractor {
         let mut sub_tonal_energy = 0.0;
         let mut drift_sq_weighted = 0.0;
         let mut drift_weight_sum = 0.0;
-        let mut drift_sq_unweighted = 0.0;
-        let mut total_points = 0usize;
 
         // Track per-track peak amplitude for `significant_partial_count`.
         let mut track_peaks: Vec<f64> = Vec::with_capacity(anatomy.tonal.tracks.len());
         let mut global_peak_amp = 0.0_f64;
-
-        // Group `< 100 Hz` tonal phasors by `(frame, band)` for stereo `sub_lr_correlation`.
-        let mut sub_tonal_phasors: BTreeMap<(usize, usize), ([f64; 2], [f64; 2])> = BTreeMap::new();
 
         // Group active partial points by (channel, frame) for roughness estimation.
         let mut frame_partials: BTreeMap<(usize, usize), Vec<(f64, f64)>> = BTreeMap::new();
@@ -66,31 +61,18 @@ impl MacroExtractor for DefaultMacroExtractor {
                 let e = 0.5 * amp * amp * hop;
                 tonal_energy += e;
 
-                let b = if num_bands > 0 {
+                if num_bands > 0 {
                     let idx = nearest_band_index(&anatomy.grid.band_center_erb, erb);
                     hist[idx] += e;
-                    idx
-                } else {
-                    0
-                };
+                }
 
                 if hz_from_erb(erb) < 100.0 {
                     sub_tonal_energy += e;
-                    if track.channel < 2 && amp > 1e-12 {
-                        let entry = sub_tonal_phasors
-                            .entry((pt.frame, b))
-                            .or_insert(([0.0; 2], [0.0; 2]));
-                        let (s, c) = pt.inst_phase.sin_cos();
-                        entry.0[track.channel] += amp * c;
-                        entry.1[track.channel] += amp * s;
-                    }
                 }
 
                 let w = amp * amp;
                 drift_sq_weighted += w * pt.erb_drift * pt.erb_drift;
                 drift_weight_sum += w;
-                drift_sq_unweighted += pt.erb_drift * pt.erb_drift;
-                total_points += 1;
 
                 if amp > 1e-12 {
                     frame_partials
@@ -242,8 +224,6 @@ impl MacroExtractor for DefaultMacroExtractor {
 
         let drift_volatility = if drift_weight_sum > 1e-18 {
             (drift_sq_weighted / drift_weight_sum).max(0.0).sqrt()
-        } else if total_points > 0 {
-            (drift_sq_unweighted / total_points as f64).max(0.0).sqrt()
         } else {
             0.0
         };
@@ -276,55 +256,7 @@ impl MacroExtractor for DefaultMacroExtractor {
             0.0
         };
 
-        let sub_lr_correlation = if anatomy.num_channels < 2 {
-            1.0
-        } else {
-            let mut dot = 0.0_f64;
-            let mut norm_l = 0.0_f64;
-            let mut norm_r = 0.0_f64;
-            for (re, im) in sub_tonal_phasors.values() {
-                dot += re[0] * re[1] + im[0] * im[1];
-                norm_l += re[0] * re[0] + im[0] * im[0];
-                norm_r += re[1] * re[1] + im[1] * im[1];
-            }
-            if norm_l > 1e-18 && norm_r > 1e-18 {
-                (dot / (norm_l * norm_r).sqrt()).clamp(-1.0, 1.0)
-            } else if norm_l > 1e-18 || norm_r > 1e-18 {
-                0.0
-            } else if anatomy.dust.band_envelopes.len() >= 2 {
-                let mut d_dot = 0.0_f64;
-                let mut d_l = 0.0_f64;
-                let mut d_r = 0.0_f64;
-                let ch_l = &anatomy.dust.band_envelopes[0];
-                let ch_r = &anatomy.dust.band_envelopes[1];
-                for (b, (bl, br)) in ch_l.iter().zip(ch_r.iter()).enumerate() {
-                    let band_hz = anatomy
-                        .grid
-                        .band_center_hz
-                        .get(b)
-                        .copied()
-                        .unwrap_or(1000.0);
-                    if band_hz < 100.0 {
-                        for (&vl, &vr) in bl.iter().zip(br.iter()) {
-                            let al = vl.max(0.0);
-                            let ar = vr.max(0.0);
-                            d_dot += al * ar;
-                            d_l += al * al;
-                            d_r += ar * ar;
-                        }
-                    }
-                }
-                if d_l > 1e-18 && d_r > 1e-18 {
-                    (d_dot / (d_l * d_r).sqrt()).clamp(-1.0, 1.0)
-                } else if d_l > 1e-18 || d_r > 1e-18 {
-                    0.0
-                } else {
-                    1.0
-                }
-            } else {
-                1.0
-            }
-        };
+        let sub_lr_correlation = compute_sub_lr_correlation(anatomy, 100.0);
 
         ExtractedMacroProfile {
             tonal_energy_ratio,
@@ -342,6 +274,88 @@ impl MacroExtractor for DefaultMacroExtractor {
             significant_partial_count,
             sub_lr_correlation,
         }
+    }
+}
+
+/// Computes stereo L/R correlation below `cutoff_hz` using tonal phasors and dust envelopes.
+pub fn compute_sub_lr_correlation(anatomy: &SoundAnatomy, cutoff_hz: f64) -> f64 {
+    if anatomy.num_channels < 2 || !cutoff_hz.is_finite() || cutoff_hz <= 0.0 {
+        return 1.0;
+    }
+
+    let num_bands = anatomy.grid.num_bands;
+    let mut sub_tonal_phasors: BTreeMap<(usize, usize), ([f64; 2], [f64; 2])> = BTreeMap::new();
+    for track in &anatomy.tonal.tracks {
+        if track.channel >= 2 {
+            continue;
+        }
+        for pt in &track.points {
+            let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+            if amp <= 1e-12 {
+                continue;
+            }
+            let erb = (pt.erb_smooth + pt.erb_drift).max(0.0);
+            if hz_from_erb(erb) < cutoff_hz {
+                let b = if num_bands > 0 {
+                    nearest_band_index(&anatomy.grid.band_center_erb, erb)
+                } else {
+                    0
+                };
+                let entry = sub_tonal_phasors
+                    .entry((pt.frame, b))
+                    .or_insert(([0.0; 2], [0.0; 2]));
+                let (s, c) = pt.inst_phase.sin_cos();
+                entry.0[track.channel] += amp * c;
+                entry.1[track.channel] += amp * s;
+            }
+        }
+    }
+
+    let mut dot = 0.0_f64;
+    let mut norm_l = 0.0_f64;
+    let mut norm_r = 0.0_f64;
+    for (re, im) in sub_tonal_phasors.values() {
+        dot += re[0] * re[1] + im[0] * im[1];
+        norm_l += re[0] * re[0] + im[0] * im[0];
+        norm_r += re[1] * re[1] + im[1] * im[1];
+    }
+    if norm_l > 1e-18 && norm_r > 1e-18 {
+        (dot / (norm_l * norm_r).sqrt()).clamp(-1.0, 1.0)
+    } else if norm_l > 1e-18 || norm_r > 1e-18 {
+        0.0
+    } else if anatomy.dust.band_envelopes.len() >= 2 {
+        let mut d_dot = 0.0_f64;
+        let mut d_l = 0.0_f64;
+        let mut d_r = 0.0_f64;
+        let ch_l = &anatomy.dust.band_envelopes[0];
+        let ch_r = &anatomy.dust.band_envelopes[1];
+        for (b, (bl, br)) in ch_l.iter().zip(ch_r.iter()).enumerate() {
+            let band_hz = anatomy
+                .grid
+                .band_center_hz
+                .get(b)
+                .copied()
+                .or_else(|| anatomy.grid.band_center_erb.get(b).map(|&e| hz_from_erb(e)))
+                .unwrap_or(1000.0);
+            if band_hz < cutoff_hz {
+                for (&vl, &vr) in bl.iter().zip(br.iter()) {
+                    let al = vl.max(0.0);
+                    let ar = vr.max(0.0);
+                    d_dot += al * ar;
+                    d_l += al * al;
+                    d_r += ar * ar;
+                }
+            }
+        }
+        if d_l > 1e-18 && d_r > 1e-18 {
+            (d_dot / (d_l * d_r).sqrt()).clamp(-1.0, 1.0)
+        } else if d_l > 1e-18 || d_r > 1e-18 {
+            0.0
+        } else {
+            1.0
+        }
+    } else {
+        1.0
     }
 }
 
@@ -912,5 +926,96 @@ mod tests {
         }
         let muted_prof = ext.extract_summary(&muted_dust);
         assert_eq!(muted_prof.dust_energy_ratio, 0.0);
+    }
+
+    #[test]
+    fn zero_amplitude_tonal_tracks_yield_zero_drift_volatility() {
+        let mut a = sample_anatomy();
+        for tr in &mut a.tonal.tracks {
+            for pt in &mut tr.points {
+                pt.amp_smooth = 0.0;
+                pt.amp_drift = 0.0;
+                pt.erb_drift = 0.25;
+            }
+        }
+        let prof = DefaultMacroExtractor::new().extract_summary(&a);
+        assert_eq!(prof.drift_volatility, 0.0);
+    }
+
+    #[test]
+    fn compute_sub_lr_correlation_respects_configurable_cutoff() {
+        let mut a = sample_anatomy();
+        a.num_channels = 2;
+        a.dust.band_envelopes.push(a.dust.band_envelopes[0].clone());
+        a.dust.orig_band_envelopes = a.dust.band_envelopes.clone();
+        // Track 0 (ch 0) at 55 Hz (in-phase with ch 1); Track 1 (ch 0) at 150 Hz (out-of-phase with ch 1).
+        let erb_55 = erb_from_hz(55.0);
+        let erb_150 = erb_from_hz(150.0);
+        a.tonal.tracks = vec![
+            PartialTrack {
+                id: 1,
+                channel: 0,
+                onset_frame: 0,
+                onset_phase: 0.0,
+                points: vec![PartialPoint {
+                    frame: 0,
+                    erb_smooth: erb_55,
+                    erb_drift: 0.0,
+                    amp_smooth: 0.5,
+                    amp_drift: 0.0,
+                    inst_phase: 0.0,
+                }],
+            },
+            PartialTrack {
+                id: 2,
+                channel: 1,
+                onset_frame: 0,
+                onset_phase: 0.0,
+                points: vec![PartialPoint {
+                    frame: 0,
+                    erb_smooth: erb_55,
+                    erb_drift: 0.0,
+                    amp_smooth: 0.5,
+                    amp_drift: 0.0,
+                    inst_phase: 0.0,
+                }],
+            },
+            PartialTrack {
+                id: 3,
+                channel: 0,
+                onset_frame: 0,
+                onset_phase: 0.0,
+                points: vec![PartialPoint {
+                    frame: 0,
+                    erb_smooth: erb_150,
+                    erb_drift: 0.0,
+                    amp_smooth: 0.5,
+                    amp_drift: 0.0,
+                    inst_phase: 0.0,
+                }],
+            },
+            PartialTrack {
+                id: 4,
+                channel: 1,
+                onset_frame: 0,
+                onset_phase: std::f64::consts::PI,
+                points: vec![PartialPoint {
+                    frame: 0,
+                    erb_smooth: erb_150,
+                    erb_drift: 0.0,
+                    amp_smooth: 0.5,
+                    amp_drift: 0.0,
+                    inst_phase: std::f64::consts::PI,
+                }],
+            },
+        ];
+
+        // Below 100 Hz only the in-phase 55 Hz pair contributes -> +1.0.
+        let c100 = compute_sub_lr_correlation(&a, 100.0);
+        assert!((c100 - 1.0).abs() < 1e-12, "c100={c100}");
+
+        // Below 200 Hz both pairs contribute (+1 and -1 equal energy) -> 0.0.
+        let c200 = compute_sub_lr_correlation(&a, 200.0);
+        assert!(c200.abs() < 1e-12, "c200={c200}");
     }
 }

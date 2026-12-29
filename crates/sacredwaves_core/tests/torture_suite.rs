@@ -113,7 +113,7 @@ fn spec_presets() -> Vec<(&'static str, SculptParams)> {
 
     let p7 = SculptParams {
         macros: MacroControls {
-            blend_clash: 0.0,
+            blend_clash: 0.75,
             sub_lock: 1.0,
             ..MacroControls::default()
         },

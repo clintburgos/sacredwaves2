@@ -359,8 +359,10 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
         return;
     }
 
+    let orig_track_count = anatomy.tonal.tracks.len();
     let mut next_id = anatomy.tonal.tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
     let mut new_tracks: Vec<PartialTrack> = Vec::new();
+    let mut existing_additions: Vec<(usize, usize, usize, usize, f64)> = Vec::new();
     let mut frame_sum_before: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     let mut frame_sum_after: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     for ((ch, frame), pts) in &frame_points {
@@ -388,21 +390,24 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
                 }
 
                 // Check if an existing partial in this `(ch, frame)` already occupies `harm_erb`.
-                let mut existing_match: Option<(usize, usize)> = None;
+                let mut existing_match: Option<(usize, usize, f64)> = None;
                 let mut best_dist = MATCH_TOL_ERB;
                 if let Some(pts) = frame_points.get(&(ch, frame)) {
-                    for &(ti, pi, erb, _amp, _phase) in pts {
+                    for &(ti, pi, erb, amp, _phase) in pts {
                         let d = (erb - harm_erb).abs();
                         if d <= best_dist {
                             best_dist = d;
-                            existing_match = Some((ti, pi));
+                            existing_match = Some((ti, pi, amp));
                         }
                     }
                 }
 
-                if let Some((ti, pi)) = existing_match {
-                    anatomy.tonal.tracks[ti].points[pi].amp_smooth += add_amp;
-                    *frame_sum_after.entry((ch, frame)).or_insert(0.0) += add_amp;
+                if let Some((ti, pi, orig_amp)) = existing_match {
+                    let reinforce_amp = (add_amp - orig_amp).max(0.0);
+                    if reinforce_amp > 1e-12 {
+                        existing_additions.push((ti, pi, ch, frame, reinforce_amp));
+                        *frame_sum_after.entry((ch, frame)).or_insert(0.0) += reinforce_amp;
+                    }
                     // Flush any in-progress synthetic segment.
                     if !active_points.is_empty() {
                         let onset_frame = active_points[0].frame;
@@ -464,8 +469,8 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
 
     anatomy.tonal.tracks.extend(new_tracks);
 
-    // Gentle auto-headroom compensation so boosting/synthesizing 2f0..4f0 harmonics
-    // does not cause large >0 dBFS spikes on hot bass signals.
+    // Gentle auto-headroom compensation applied strictly to newly added harmonic amplitudes
+    // (`existing_additions` + `new_tracks`), preserving 100% of every pre-existing partial.
     let mut frame_comp: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     for (key, &sum_after) in &frame_sum_after {
         let sum_before = frame_sum_before.get(key).copied().unwrap_or(0.0);
@@ -475,8 +480,12 @@ fn apply_missing_fundamental(anatomy: &mut SoundAnatomy, strength: f64, extreme_
             frame_comp.insert(*key, comp);
         }
     }
+    for (ti, pi, ch, frame, add_amp) in existing_additions {
+        let comp = frame_comp.get(&(ch, frame)).copied().unwrap_or(1.0);
+        anatomy.tonal.tracks[ti].points[pi].amp_smooth += add_amp * comp;
+    }
     if !frame_comp.is_empty() {
-        for track in &mut anatomy.tonal.tracks {
+        for track in &mut anatomy.tonal.tracks[orig_track_count..] {
             for pt in &mut track.points {
                 if let Some(&comp) = frame_comp.get(&(track.channel, pt.frame)) {
                     pt.amp_smooth *= comp;
@@ -1061,11 +1070,11 @@ mod tests {
         };
         let out = apply_psychoacoustics(&anatomy, &psycho, 0.0, 0.0, false);
 
-        // Gentle headroom compensation preserves relative 2f0/3f0/4f0 ratios without clipping hot bass.
+        // Pre-existing f0 partial remains 100% unattenuated while synthesized 2f0/3f0/4f0 carry `comp`.
         let sum_before = 0.8_f64;
         let sum_after = 0.8 + 0.5 * (0.4 + 0.28 + 0.16);
         let comp = (sum_before / sum_after).powf(0.75).max(0.5);
-        assert!((out.tonal.tracks[0].points[0].amp_smooth - 0.8 * comp).abs() < 1e-12);
+        assert!((out.tonal.tracks[0].points[0].amp_smooth - 0.8).abs() < 1e-12);
         assert_eq!(out.tonal.tracks.len(), 4); // f0 + 2*f0, 3*f0, 4*f0
 
         let expected = [(120.0, 0.4), (180.0, 0.28), (240.0, 0.16)];
@@ -1312,6 +1321,69 @@ mod tests {
         );
         let res = crate::PhaseCoherentSynthesizer::new().synthesize_params(&sculpted, &mf_params);
         let peak_db = 20.0 * res.pre_ceiling_peak.max(1e-15).log10();
+        assert!(
+            peak_db < 1.2,
+            "missing_fundamental=1.0 on demo:corner4 spiked too high: +{peak_db:.2} dBFS"
+        );
+    }
+
+    #[test]
+    fn missing_fundamental_corner4_preserves_sub_and_rms() {
+        use crate::types::{AnatomyOperator, CoherentSynthesizer, MorphologyDecomposer};
+
+        let corner4 = crate::load_demo_corner("demo:corner4_subbass").unwrap();
+        let anat4 = crate::DefaultMorphologyDecomposer::new()
+            .decompose(&corner4)
+            .unwrap();
+
+        let mf_params = crate::SculptParams {
+            psycho: PsychoParams {
+                missing_fundamental: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let sculpted = crate::UnifiedAnatomyOperator::new().apply(&anat4, &mf_params);
+
+        // Every pre-existing < 100 Hz partial must retain >= 100% of its original amplitude (never attenuated).
+        for (orig_tr, sc_tr) in anat4.tonal.tracks.iter().zip(sculpted.tonal.tracks.iter()) {
+            for (op, sp) in orig_tr.points.iter().zip(sc_tr.points.iter()) {
+                if hz_from_erb(op.erb_smooth) < 100.0 {
+                    assert!(
+                        sp.amp_smooth >= op.amp_smooth - 1e-12,
+                        "sub partial attenuated: orig={}, after={}",
+                        op.amp_smooth,
+                        sp.amp_smooth
+                    );
+                }
+            }
+        }
+
+        let syn = crate::PhaseCoherentSynthesizer::new();
+        let id_res = syn.synthesize(&anat4, 1.0);
+        let mf_res = syn.synthesize_params(&sculpted, &mf_params);
+
+        let rms_db = |buf: &crate::AudioBuffer| -> f64 {
+            let mut sq = 0.0;
+            let mut n = 0usize;
+            for ch in &buf.channels {
+                for &s in ch {
+                    sq += s * s;
+                    n += 1;
+                }
+            }
+            let rms = if n > 0 { (sq / (n as f64)).sqrt() } else { 0.0 };
+            20.0 * rms.max(1e-15).log10()
+        };
+
+        let id_rms_db = rms_db(&id_res);
+        let mf_rms_db = rms_db(&mf_res.audio);
+        assert!(
+            mf_rms_db >= id_rms_db - 0.25,
+            "missing_fundamental dropped RMS too much: id={id_rms_db:.2} dB, mf={mf_rms_db:.2} dB"
+        );
+        let peak_db = 20.0 * mf_res.pre_ceiling_peak.max(1e-15).log10();
         assert!(
             peak_db < 1.2,
             "missing_fundamental=1.0 on demo:corner4 spiked too high: +{peak_db:.2} dBFS"

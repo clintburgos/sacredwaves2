@@ -337,7 +337,7 @@ pub struct MacroControls {
     pub dust_mix: f64,
     /// Clean sub-bass lock strength `[0.0, 1.0]` (default `0.0`); legacy alias synchronized with canonical `psycho.sub_clean_strength` (`apply_psychoacoustics` uses `sub_lock.max(sub_clean_strength)`, `merge_sculpt_patch_json` keeps both in sync).
     pub sub_lock: f64,
-    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`); legacy alias normalized into canonical `psycho.dissonance_gravity` (`apply_psychoacoustics` gives non-zero `dissonance_gravity` precedence, and `merge_sculpt_patch_json` canonicalizes `blend_clash = 0.0`).
+    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`); synchronized mirror of canonical `psycho.dissonance_gravity` (`merge_sculpt_patch_json` keeps both identical, and `apply_psychoacoustics` gives `dissonance_gravity` precedence if they differ).
     pub blend_clash: f64,
 }
 
