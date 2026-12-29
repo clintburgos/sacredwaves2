@@ -16,7 +16,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1>SACREDWAVES <span class="tag">INNER-EAR WORKBENCH</span></h1>
-          <p class="subtitle">Deterministic 3-Layer Splitter (Body · Hits · Dust) · Zero AI · Natural-Phase (zero-AI, smudge-free) ERB Synthesis (ERB = human inner-ear pitch spacing, ~1 critical band)</p>
+          <p class="subtitle">Deterministic 3-Layer Splitter (Body · Hits · Dust) · Natural-Phase (zero-AI, smudge-free) ERB Synthesis (ERB = human inner-ear pitch spacing, ~1 critical band)</p>
         </div>
       </div>
 
@@ -52,7 +52,7 @@
     </section>
 
     <!-- Sticky Status, Transport & Error Strip -->
-    <div class="sticky-strip" id="sticky-strip">
+    <div class="sticky-strip" id="sticky-strip" role="region" aria-label="Transport and Quick Status">
       <div class="sticky-strip-row">
         <div class="status-pill" id="status-pill" role="status" aria-live="polite" title="Ready">
           <span class="dot" id="status-dot" aria-hidden="true"></span>
@@ -325,7 +325,7 @@
         </div>
 
         <!-- Output Gain-Staging Strip -->
-        <div class="gain-strip" id="gain-strip" aria-label="Output Gain-Staging Telemetry">
+        <div class="gain-strip" id="gain-strip" role="region" aria-label="Output Gain-Staging Telemetry">
           <div class="gs-item" title="Input Host peak and average loudness (RMS) before sculpting"><span class="gs-lbl">Input Peak / RMS:</span> <span class="gs-val" id="gs-in">-- / -- dBFS</span></div>
           <div class="gs-item" title="Sculpted output peak and average loudness (RMS) after Stage 5 trim and ceiling"><span class="gs-lbl">Output Peak / RMS:</span> <span class="gs-val" id="gs-out">-- / -- dBFS</span></div>
           <div class="gs-item" title="Dynamic punch (Peak minus RMS) plus per-channel Left/Right Peak and RMS levels"><span class="gs-lbl">Punch · L/R Peak &amp; RMS:</span> <span class="gs-val" id="gs-crest-lr">-- dB · --</span></div>
@@ -592,7 +592,7 @@
                 <button type="button" class="s-val" id="v-dispersion_stretch" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Bell / Glass Dispersion: </span><span class="s-val-text">1.00x</span></button>
               </div>
               <input type="range" id="s-dispersion_stretch" min="0.25" max="3" step="0.01" value="1" aria-describedby="help-dispersion_stretch">
-              <p class="s-help" id="help-dispersion_stretch">Stretches or compresses upper harmonic overtone spacing around the lowest tracked note into bell or glass tones (CLI: --dispersion).</p>
+              <p class="s-help" id="help-dispersion_stretch">Stretches or compresses upper harmonic overtone spacing around the lowest tracked note (or lowest note above Sub Cutoff when Sub-Bass Lock is active) into bell or glass tones (CLI: --dispersion).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="time_stretch" data-default="1" data-locked="true">
               <div class="s-head">
@@ -691,7 +691,7 @@
                   <button type="button" class="s-val" id="v-sub_lock_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Sub-Bass Lock: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-sub_lock_unified" min="0" max="1" step="0.01" value="0" aria-describedby="help-sub_lock_unified">
-                <p class="s-help" id="help-sub_lock_unified">Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid even during heavy chord or lo-fi edits (CLI: --sub-clean).</p>
+                <p class="s-help" id="help-sub_lock_unified">Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid even during heavy chord or lo-fi edits (CLI: --sub-lock / --sub-clean).</p>
               </div>
               <div class="slider-row" data-group="psycho" data-param="sub_clean_cutoff_hz" data-default="100" data-locked="true">
                 <div class="s-head">
@@ -804,7 +804,7 @@
                 <button type="button" class="s-val" id="v-warmth_asymmetry" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Warmth Bias: </span><span class="s-val-text">0.00 Balanced</span></button>
               </div>
               <input type="range" id="s-warmth_asymmetry" min="-1" max="1" step="0.01" value="0" aria-describedby="help-warmth_asymmetry">
-              <p class="s-help" id="help-warmth_asymmetry">Left (-1) adds punchy tape crunch (odd); center (0) is balanced; right (+1) adds smooth, round tube glow (even) (CLI: --asymmetry / --warmth-bias).</p>
+              <p class="s-help" id="help-warmth_asymmetry">Center (0) gives symmetric odd-harmonic tape saturation; left (-1) and right (+1) introduce asymmetric even-order tube/transformer harmonics with opposite waveform polarity (CLI: --warmth-bias / --asymmetry).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="fracture_steps" data-default="0">
               <div class="s-head">
@@ -870,7 +870,7 @@
                 <button type="button" class="s-val" id="v-tonal_nonlinear" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Body FX Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-tonal_nonlinear" min="0" max="1" step="0.01" value="1" aria-describedby="help-tonal_nonlinear">
-              <p class="s-help" id="help-tonal_nonlinear">Scales Stage 4 squeeze, glitch stepping, and warmth applied to pitched Body tones (CLI: --tonal-nl).</p>
+              <p class="s-help" id="help-tonal_nonlinear">Scales Stage 4 squeeze, glitch stepping, and warmth applied to pitched Body tones (CLI: --body-fx / --tonal-nl).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="transient_nonlinear" data-default="1">
               <div class="s-head">
@@ -881,7 +881,7 @@
                 <button type="button" class="s-val" id="v-transient_nonlinear" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits FX Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-transient_nonlinear" min="0" max="1" step="0.01" value="1" aria-describedby="help-transient_nonlinear">
-              <p class="s-help" id="help-transient_nonlinear">Set to 0% to keep raw transient drum attacks completely untouched while saturating Body and Dust (CLI: --transient-nl).</p>
+              <p class="s-help" id="help-transient_nonlinear">Set to 0% to keep raw transient drum attacks completely untouched while saturating Body and Dust (CLI: --hits-fx / --transient-nl).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="dust_nonlinear" data-default="1">
               <div class="s-head">
@@ -892,7 +892,7 @@
                 <button type="button" class="s-val" id="v-dust_nonlinear" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Dust FX Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-dust_nonlinear" min="0" max="1" step="0.01" value="1" aria-describedby="help-dust_nonlinear">
-              <p class="s-help" id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed (CLI: --dust-nl).</p>
+              <p class="s-help" id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed (CLI: --dust-fx / --dust-nl).</p>
             </div>
             <label class="ceiling-check ceiling-check-full" title="Skips dynamic squeeze compression on Hits while still allowing harmonic warmth when Hits FX Mix > 0% (CLI: --bypass-hits-squeeze)">
               <input type="checkbox" id="preserve-transient-crest">
@@ -1072,7 +1072,7 @@
         </section>
         <section>
           <h3>3. Stage 1–5 Signal Flow</h3>
-          <p>Mapped to the 4 architecture phases in <code>DESIGN_SPEC.md</code>: <strong>Stage 1 [Phase 4] (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2 [Design Phase 1: Macro Lenses]</strong> adjusts pitch, time, and brightness. <strong>Stage 3 [Phase 3]</strong> locks deep sub-bass solid and smooths or sharpens chord tension via Chord Smooth ↔ Grit (Blend / Clash — sensory dissonance gravity in <code>DESIGN_SPEC.md</code>; JSON: <code>psycho.dissonance_gravity</code> ↔ <code>macros.blend_clash</code>; CLI: <code>--dissonance</code> / <code>--blend-clash</code>). <strong>Stage 4 [Phase 2]</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5 [Output]</strong> sets output trim and 32-bit float headroom.</p>
+          <p><strong>Stage 1 (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2 (Pitch, Time &amp; 3-Layer Mix)</strong> adjusts pitch, time stretch, brightness tilt, and Body/Hits/Dust balance. <strong>Stage 3 (Bass &amp; Chord Polish)</strong> locks deep sub-bass solid and smooths or sharpens chord tension via Chord Smooth ↔ Grit (CLI: <code>--dissonance</code> / <code>--blend-clash</code>). <strong>Stage 4 (Squeeze, Warmth &amp; Lo-Fi Grit)</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5 (Output Trim &amp; Ceiling)</strong> sets output trim and 32-bit float headroom.</p>
         </section>
         <section>
           <h3>4. Sub-Bass Lock &amp; 32-bit Float Headroom</h3>

@@ -112,14 +112,20 @@ pub fn transient_duck_gain(duck_amount: f64, envelope: f64) -> f64 {
 
 #[inline]
 fn squeeze_params(squeeze_amount: f64, ratio: f64) -> (f64, f64) {
-    let rel_t = 0.35 * (1.0 - 0.7 * squeeze_amount);
-    let compressed_peak = rel_t + (1.0 - rel_t) / ratio;
-    let target_makeup = if compressed_peak > 1e-12 {
-        1.0 / compressed_peak
+    let s = clamp_finite(squeeze_amount, 0.0, 1.0);
+    let r = if ratio.is_finite() {
+        ratio.max(1.0)
     } else {
         1.0
     };
-    let makeup = (1.0 + squeeze_amount * (target_makeup - 1.0)).clamp(1.0, 2.5);
+    let one_minus_s = 1.0 - s;
+    let rel_t = (0.105 + 0.895 * one_minus_s * one_minus_s).clamp(0.105, 1.0);
+    let compressed_peak = rel_t + (1.0 - rel_t) / r;
+    let makeup = if compressed_peak > 1e-12 {
+        (1.0 / compressed_peak).clamp(1.0, 2.5)
+    } else {
+        1.0
+    };
     (rel_t, makeup)
 }
 
@@ -1030,5 +1036,99 @@ mod tests {
                 > out_1x.tonal.tracks[0].points[4].amp_smooth + 1e-3,
             "2x time_stretch should recover faster in analysis frames to preserve wall-clock release ms"
         );
+    }
+
+    #[test]
+    fn squeeze_params_is_continuous_and_monotonic_on_demo_corner1() {
+        use crate::{
+            load_audio, AnatomyOperator, DefaultMorphologyDecomposer, LayerMask,
+            MorphologyDecomposer, PhaseCoherentSynthesizer, UnifiedAnatomyOperator,
+        };
+
+        for &r in &[1.0, 2.5, 6.0, 16.0, 32.0, f64::NAN, f64::INFINITY] {
+            let (t0, m0) = squeeze_params(0.0, r);
+            assert!((t0 - 1.0).abs() < 1e-12, "r={r}: rel_t(0)={t0}");
+            assert!((m0 - 1.0).abs() < 1e-12, "r={r}: makeup(0)={m0}");
+
+            let (t1, _m1) = squeeze_params(1.0, r);
+            assert!((t1 - 0.105).abs() < 1e-12, "r={r}: rel_t(1)={t1}");
+        }
+
+        let buf = load_audio("demo:corner1_percussive").expect("load corner1");
+        let anat = DefaultMorphologyDecomposer::new()
+            .decompose(&buf)
+            .expect("decompose corner1");
+        let op = UnifiedAnatomyOperator::new();
+        let syn = PhaseCoherentSynthesizer::new();
+
+        let rms_of = |params: &SculptParams, mask: LayerMask| -> f64 {
+            let sculpted = op.apply(&anat, params);
+            syn.synthesize_with_stats(&sculpted, 1.0, 0.0, false, mask, None)
+                .expect("synthesize")
+                .audio
+                .rms()
+        };
+
+        let levels = [0.0, 0.05, 0.10, 0.25, 0.50];
+        let mut prev_body = 0.0_f64;
+        let mut prev_hits = 0.0_f64;
+        for &s in &levels {
+            let body_p = SculptParams {
+                nonlinear: NonlinearParams {
+                    squeeze_ratio: 6.0,
+                    body_squeeze: Some(s),
+                    ..NonlinearParams::default()
+                },
+                ..SculptParams::default()
+            };
+            let body_rms = rms_of(
+                &body_p,
+                LayerMask {
+                    tonal: true,
+                    transients: false,
+                    dust: false,
+                },
+            );
+            assert!(
+                body_rms >= prev_body,
+                "body RMS dipped at s={s}: {body_rms} < {prev_body}"
+            );
+            if s > 0.0 {
+                assert!(
+                    body_rms > prev_body,
+                    "body RMS did not strictly increase at s={s}: {body_rms} <= {prev_body}"
+                );
+            }
+            prev_body = body_rms;
+
+            let hits_p = SculptParams {
+                nonlinear: NonlinearParams {
+                    squeeze_ratio: 6.0,
+                    hits_squeeze: Some(s),
+                    preserve_transient_crest: false,
+                    ..NonlinearParams::default()
+                },
+                ..SculptParams::default()
+            };
+            let hits_rms = rms_of(
+                &hits_p,
+                LayerMask {
+                    tonal: false,
+                    transients: true,
+                    dust: false,
+                },
+            );
+            assert!(
+                hits_rms >= prev_hits,
+                "hits RMS dipped at s={s}: {hits_rms} < {prev_hits}"
+            );
+            if s > 0.0 {
+                assert!(
+                    hits_rms > prev_hits,
+                    "hits RMS did not strictly increase at s={s}: {hits_rms} <= {prev_hits}"
+                );
+            }
+            prev_hits = hits_rms;
+        }
     }
 }

@@ -45,8 +45,8 @@
     body_warmth: { type: "linquad", linear: 0.25, uiStep: 0.01 },
     hits_warmth: { type: "linquad", linear: 0.25, uiStep: 0.01 },
     dust_warmth: { type: "linquad", linear: 0.25, uiStep: 0.01 },
-    time_stretch: { type: "log", uiStep: 0.002 },
-    dispersion_stretch: { type: "log", uiStep: 0.003 },
+    time_stretch: { type: "log", uiStep: 0.002, anchor: 1.0 },
+    dispersion_stretch: { type: "log", uiStep: 0.002, anchor: 1.0 },
     squeeze_ratio: { type: "log" },
   };
   const STAGE_LABELS = {
@@ -179,6 +179,7 @@
     bypassed: { macros: false, nonlinear: false, psycho: false, chimera: false, output: false },
     solo: { tonal: false, transients: false, dust: false },
     mute: { tonal: false, transients: false, dust: false },
+    preSoloMix: { tonal_mix: 1, hit_punch: 1, dust_mix: 1 },
     locks: {
       pitch_shift_erb: true,
       time_stretch: true,
@@ -516,6 +517,14 @@
   }
 
   function isOffGridValue(row, val) {
+    const param = row.dataset.param;
+    const curve = CURVED_PARAMS[param];
+    if (curve) {
+      const { min, max } = getModelBounds(row);
+      const ui = modelToUi(param, val, min, max);
+      const uiSteps = ui / (curve.uiStep || 0.001);
+      return Math.abs(uiSteps - Math.round(uiSteps)) > 1e-3;
+    }
     const { min, step } = getModelBounds(row);
     if (!Number.isFinite(step) || step <= 0) return false;
     const steps = (val - min) / step;
@@ -571,6 +580,19 @@
     const clamped = Math.min(max, Math.max(min, modelVal));
     if (curve.type === "log") {
       const safeMin = Math.max(1e-6, min);
+      if (typeof curve.anchor === "number" && safeMin < curve.anchor && curve.anchor < max) {
+        if (Math.abs(clamped - curve.anchor) < 1e-12) return 0.5;
+        if (clamped < curve.anchor) {
+          return Math.min(
+            0.5,
+            Math.max(0, 0.5 * (Math.log(Math.max(safeMin, clamped) / safeMin) / Math.log(curve.anchor / safeMin)))
+          );
+        }
+        return Math.min(
+          1,
+          Math.max(0.5, 0.5 + 0.5 * (Math.log(clamped / curve.anchor) / Math.log(max / curve.anchor)))
+        );
+      }
       const ratio = Math.max(1e-6, max / safeMin);
       return Math.min(1, Math.max(0, Math.log(Math.max(safeMin, clamped) / safeMin) / Math.log(ratio)));
     }
@@ -593,6 +615,13 @@
     const u = Math.min(1, Math.max(0, uiVal));
     if (curve.type === "log") {
       const safeMin = Math.max(1e-6, min);
+      if (typeof curve.anchor === "number" && safeMin < curve.anchor && curve.anchor < max) {
+        if (Math.abs(u - 0.5) < 1e-12) return curve.anchor;
+        if (u < 0.5) {
+          return safeMin * Math.pow(curve.anchor / safeMin, u * 2);
+        }
+        return curve.anchor * Math.pow(max / curve.anchor, (u - 0.5) * 2);
+      }
       return safeMin * Math.pow(Math.max(1e-6, max / safeMin), u);
     }
     if (curve.type === "linquad") {
@@ -1035,6 +1064,11 @@
     setStatus("ok", isOptionalRow(row) ? `Reset ${labelTxt} to Auto` : `Reset ${labelTxt}`);
   }
 
+  let activeFlushKbUndo = null;
+  function flushKbUndo() {
+    activeFlushKbUndo?.();
+  }
+
   function enhanceSliders() {
     for (const row of sliderRows()) {
       const input = row.querySelector('input[type="range"]');
@@ -1147,7 +1181,8 @@
       // Keyboard Arrow/Page/Home/End undo gesture + unmodified R reset
       let kbSnapBefore = null;
       let kbUndoTimer = null;
-      const flushKbUndo = () => {
+      const flushRowKbUndo = () => {
+        if (activeFlushKbUndo === flushRowKbUndo) activeFlushKbUndo = null;
         if (kbUndoTimer) {
           clearTimeout(kbUndoTimer);
           kbUndoTimer = null;
@@ -1162,6 +1197,7 @@
 
       input.addEventListener("focus", () => {
         kbSnapBefore = JSON.stringify(collectRawState());
+        activeFlushKbUndo = flushRowKbUndo;
       });
       input.addEventListener("blur", () => {
         const exactVal = row.dataset.exactModelVal !== undefined ? Number(row.dataset.exactModelVal) : null;
@@ -1171,7 +1207,7 @@
           : CURVED_PARAMS[param]
           ? String(CURVED_PARAMS[param].uiStep || 0.001)
           : row.dataset.modelStep || baseStep;
-        flushKbUndo();
+        flushRowKbUndo();
       });
 
       input.addEventListener("keydown", (ev) => {
@@ -1180,6 +1216,7 @@
           ev.stopPropagation();
           resetSingleSliderRow(row);
           kbSnapBefore = JSON.stringify(collectRawState());
+          activeFlushKbUndo = flushRowKbUndo;
           return;
         }
 
@@ -1187,6 +1224,7 @@
           if (!kbSnapBefore) {
             kbSnapBefore = JSON.stringify(collectRawState());
           }
+          activeFlushKbUndo = flushRowKbUndo;
           if (ev.altKey || ev.shiftKey) {
             ev.preventDefault();
             const bounds = getModelBounds(row);
@@ -1219,7 +1257,7 @@
               : row.dataset.modelStep || baseStep;
           }
           clearTimeout(kbUndoTimer);
-          kbUndoTimer = setTimeout(flushKbUndo, 550);
+          kbUndoTimer = setTimeout(flushRowKbUndo, 550);
         }
       });
 
@@ -1554,15 +1592,12 @@
 
     const stVal = typeof macros.pitch_shift_semitones === "number" ? macros.pitch_shift_semitones : 0;
     const erbVal = typeof macros.pitch_shift_erb === "number" ? macros.pitch_shift_erb : 0;
-    if (Math.abs(erbVal) > 1e-6 && Math.abs(stVal) <= 1e-6) {
-      setPitchUnit("erb", false);
-      state.pitchHasBoth = false;
-      state.pitchSecondaryVal = 0;
-    } else {
-      setPitchUnit("st", false);
-      state.pitchHasBoth = Math.abs(erbVal) > 1e-6 && Math.abs(stVal) > 1e-6;
-      state.pitchSecondaryVal = state.pitchHasBoth ? erbVal : 0;
-    }
+    const useErb = opts.preferredPitchUnit
+      ? opts.preferredPitchUnit === "erb"
+      : Math.abs(erbVal) > 1e-6 && Math.abs(stVal) <= 1e-6;
+    setPitchUnit(useErb ? "erb" : "st", false);
+    state.pitchHasBoth = Math.abs(erbVal) > 1e-6 && Math.abs(stVal) > 1e-6;
+    state.pitchSecondaryVal = useErb ? stVal : erbVal;
 
     const defSubL = state.defaults?.macros?.sub_lock ?? 0;
     const defSubC = state.defaults?.psycho?.sub_clean_strength ?? 0;
@@ -1924,7 +1959,11 @@
         const mod = recipe
           ? paramsDiffer(raw.params, recipe.params) ||
             chimeraDiffers(raw.chimera, recipe.chimera) ||
-            state.bypassed.chimera
+            state.bypassed.chimera ||
+            state.bypassed.macros ||
+            state.bypassed.nonlinear ||
+            state.bypassed.psycho ||
+            state.bypassed.output
           : false;
         btn.classList.add("active");
         if (labelSpan) labelSpan.textContent = mod ? `${baseName} (modified)` : baseName;
@@ -2011,10 +2050,18 @@
 
   function undoParamEdit() {
     if (state.undoStack.length === 0) return;
+    const wasStickyUndoFocused = document.activeElement === els.stickyUndoBtn;
+    const wasToolbarUndoFocused = document.activeElement === els.undoBtn;
     state.redoStack.push(JSON.stringify(collectRawState()));
     const prev = JSON.parse(state.undoStack.pop());
     restoreFullSnapshotObj(prev);
     updateHistoryButtons();
+    if (state.undoStack.length === 0 && (wasStickyUndoFocused || wasToolbarUndoFocused)) {
+      const target = wasStickyUndoFocused
+        ? (els.stickyPlayBtn && !els.stickyPlayBtn.disabled ? els.stickyPlayBtn : els.resetIdentityBtn)
+        : els.resetIdentityBtn;
+      target?.focus();
+    }
     markGainStripStale();
     scheduleAutoPreview();
     saveLocalState();
@@ -2114,7 +2161,7 @@
     const inOct = approxOctaves(p.mean_erb_centroid, p.spectral_spread_erb);
     const spreadBase = `~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)} (${p.spectral_spread_erb.toFixed(2)} ERB)`;
     const inCents = driftCents(p.mean_erb_centroid, p.drift_volatility);
-    const driftBase = `${p.drift_volatility.toFixed(4)} ERB (~${inCents}¢ wobble)`;
+    const driftBase = `~${inCents}¢ wobble (${p.drift_volatility.toFixed(4)} ERB)`;
     const inSubDynamic = computeSubRatioFromHist(p.band_energy_histogram) ?? p.sub_bass_ratio;
     const subBase = `${(inSubDynamic * 100).toFixed(1)}%`;
 
@@ -2137,7 +2184,7 @@
       const outCents = driftCents(sp.centroidErb, sp.driftVolatility);
       els.mCentroid.textContent = `${Math.round(centroidHz)}→${Math.round(outCentroidHz)} Hz (${sp.centroidErb.toFixed(2)} ERB)`;
       els.mSpread.textContent = `~${inOct.toFixed(1)}→${outOct.toFixed(1)} oct · ${spreadTag(sp.spreadErb)} (${p.spectral_spread_erb.toFixed(2)} → ${sp.spreadErb.toFixed(2)} ERB)`;
-      els.mDrift.textContent = `${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB (~${outCents}¢ wobble)`;
+      els.mDrift.textContent = `~${inCents}→${outCents}¢ wobble (${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB)`;
     } else {
       els.mCentroid.textContent = centroidBase;
       els.mSpread.textContent = spreadBase;
@@ -3233,7 +3280,7 @@
       const dp = data.profile;
       const dCents = driftCents(dp.mean_erb_centroid, dp.drift_volatility);
       els.donorTelemetrySummary.textContent =
-        `Donor Profile — Body ${(dp.tonal_energy_ratio * 100).toFixed(0)}% · Hits ${((dp.transient_energy_ratio ?? 0) * 100).toFixed(0)}% (${dp.transient_density_hz.toFixed(1)} hits/s) · Dust ${(dp.dust_energy_ratio * 100).toFixed(0)}% · Drift ${dp.drift_volatility.toFixed(4)} ERB (~${dCents}¢ wobble)`;
+        `Donor Profile — Body ${(dp.tonal_energy_ratio * 100).toFixed(0)}% · Hits ${((dp.transient_energy_ratio ?? 0) * 100).toFixed(0)}% (${dp.transient_density_hz.toFixed(1)} hits/s) · Dust ${(dp.dust_energy_ratio * 100).toFixed(0)}% · Drift ~${dCents}¢ wobble (${dp.drift_volatility.toFixed(4)} ERB)`;
       els.donorTelemetrySummary.hidden = false;
     }
 
@@ -4761,7 +4808,11 @@
       const mod = recipe
         ? paramsDiffer(raw.params, recipe.params) ||
           chimeraDiffers(raw.chimera, recipe.chimera) ||
-          state.bypassed.chimera
+          state.bypassed.chimera ||
+          state.bypassed.macros ||
+          state.bypassed.nonlinear ||
+          state.bypassed.psycho ||
+          state.bypassed.output
         : false;
       if (!mod) return state.activeRecipeSlug;
       return edits.length > 0
@@ -4964,6 +5015,7 @@
     if (!keepMask) {
       state.solo = { tonal: false, transients: false, dust: false };
       state.mute = { tonal: false, transients: false, dust: false };
+      state.preSoloMix = { tonal_mix: 1, hit_punch: 1, dust_mix: 1 };
       updateSoloMuteUi();
       updateLayerButtonStates();
     }
@@ -5164,7 +5216,7 @@
       parts.push("--sub-clean-cutoff", String(Number(y.sub_clean_cutoff_hz.toFixed(3))));
     }
     if (y.sub_mono_fold) parts.push("--sub-mono");
-    if (Math.abs(y.dissonance_gravity) > 1e-4) parts.push("--blend-clash", String(Number(y.dissonance_gravity.toFixed(6))));
+    if (Math.abs(y.dissonance_gravity) > 1e-4) parts.push("--dissonance", String(Number(y.dissonance_gravity.toFixed(6))));
 
     const anyLayerSq =
       (typeof n.body_squeeze === "number" && n.body_squeeze > 1e-4) ||
@@ -5476,8 +5528,18 @@
           dust: soloLayer === "dust",
         };
         state.mute = { tonal: false, transients: false, dust: false };
+        for (const mixParam of ["tonal_mix", "hit_punch", "dust_mix"]) {
+          const row = document.querySelector(`.slider-row[data-param="${mixParam}"]`);
+          const curVal = row ? getSliderModelValue(row) : 1;
+          state.preSoloMix[mixParam] = curVal >= 0.005 ? curVal : 1.0;
+          if (row && curVal < 0.005) {
+            setSliderModelValue(row, 1.0, false);
+            updateSliderDisplay(row);
+          }
+        }
         updateSoloMuteUi();
         updateLayerButtonStates();
+        updateStageBreadcrumb();
       }
 
       const mergedChimera =
@@ -5575,8 +5637,18 @@
           dust: soloLayer === "dust",
         };
         state.mute = { tonal: false, transients: false, dust: false };
+        for (const mixParam of ["tonal_mix", "hit_punch", "dust_mix"]) {
+          const row = document.querySelector(`.slider-row[data-param="${mixParam}"]`);
+          const curVal = row ? getSliderModelValue(row) : 1;
+          state.preSoloMix[mixParam] = curVal >= 0.005 ? curVal : 1.0;
+          if (row && curVal < 0.005) {
+            setSliderModelValue(row, 1.0, false);
+            updateSliderDisplay(row);
+          }
+        }
         updateSoloMuteUi();
         updateLayerButtonStates();
+        updateStageBreadcrumb();
       }
       refreshPresetModifiedBadges();
       markGainStripStale();
@@ -5747,8 +5819,11 @@
       if (saved.scaleMode === "shared" || saved.scaleMode === "peak") {
         setScaleMode(saved.scaleMode, false);
       }
-      if (saved.params) applySculptParams(saved.params);
-      if (saved.pitchUnit === "erb" || saved.pitchUnit === "st") {
+      if (saved.params) {
+        const preferredPitchUnit =
+          saved.pitchUnit === "erb" || saved.pitchUnit === "st" ? saved.pitchUnit : undefined;
+        applySculptParams(saved.params, { preferredPitchUnit });
+      } else if (saved.pitchUnit === "erb" || saved.pitchUnit === "st") {
         setPitchUnit(saved.pitchUnit, false);
       }
       if (saved.chimera) applyChimeraParams(saved.chimera);
@@ -5979,6 +6054,10 @@
           state.solo = { tonal: false, transients: false, dust: false };
           state.mute = { tonal: false, transients: false, dust: false };
           if (wasSoloPreset || zeroMixRows.length >= 2) {
+            for (const r of mixRows) {
+              const cur = getSliderModelValue(r);
+              state.preSoloMix[r.dataset.param] = cur >= 0.005 ? cur : 1.0;
+            }
             for (const r of zeroMixRows) {
               setSliderModelValue(r, 1.0, false);
               updateSliderDisplay(r);
@@ -5993,6 +6072,10 @@
           };
           state.mute = { tonal: false, transients: false, dust: false };
           if (wasSoloPreset || zeroMixRows.length >= 2) {
+            for (const r of mixRows) {
+              const cur = getSliderModelValue(r);
+              state.preSoloMix[r.dataset.param] = cur >= 0.005 ? cur : 1.0;
+            }
             for (const r of zeroMixRows) {
               setSliderModelValue(r, 1.0, false);
               updateSliderDisplay(r);
@@ -6386,9 +6469,22 @@
   }
 
   const LAYER_DISPLAY_NAMES = { tonal: "Body", transients: "Hits", dust: "Dust" };
+  const LAYER_MIX_PARAMS = { tonal: "tonal_mix", transients: "hit_punch", dust: "dust_mix" };
 
   function toggleSolo(layer) {
     state.solo[layer] = !state.solo[layer];
+    if (state.solo[layer]) {
+      const mixParam = LAYER_MIX_PARAMS[layer];
+      const mixRow = mixParam
+        ? document.querySelector(`.slider-row[data-param="${mixParam}"]`)
+        : null;
+      if (mixRow && getSliderModelValue(mixRow) < 0.005) {
+        const restoreVal = state.preSoloMix?.[mixParam] || 1.0;
+        setSliderModelValue(mixRow, restoreVal, false);
+        updateSliderDisplay(mixRow);
+        updateStageBreadcrumb();
+      }
+    }
     updateSoloMuteUi();
     updateLayerButtonStates();
     refreshPresetModifiedBadges();
@@ -6418,6 +6514,10 @@
     const zeroMixRows = mixRows.filter((r) => getSliderModelValue(r) < 0.005);
     const wasSoloPreset = Boolean(state.activePresetSlug && LAYER_SOLO_PRESETS[state.activePresetSlug]);
     if (wasSoloPreset || zeroMixRows.length >= 2) {
+      for (const r of mixRows) {
+        const cur = getSliderModelValue(r);
+        state.preSoloMix[r.dataset.param] = cur >= 0.005 ? cur : 1.0;
+      }
       for (const r of zeroMixRows) {
         setSliderModelValue(r, 1.0, false);
         updateSliderDisplay(r);
@@ -7139,6 +7239,7 @@
 
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "z") {
         ev.preventDefault();
+        flushKbUndo();
         if (ev.shiftKey) redoParamEdit();
         else undoParamEdit();
         return;

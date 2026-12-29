@@ -62,8 +62,8 @@ Optional: export `SACREDWAVES_FIXTURES_DIR=/path/to/samples` to surface your own
 | **Chimera Graft** | Steal Donor's tone shape, vibrato, hits, or texture onto Host | Stage 1: `chimera --body`, `--drift`, `--transients`, `--dust` |
 | **Pitch & Dispersion** | Transpose in semitones or ERB; stretch overtones into glass/bells | Stage 2: `--pitch-semitones`, `--pitch-erb`, `--dispersion` |
 | **Time Stretch & Drift** | Slow/speed Body & Dust while keeping Hits sharp; scale vibrato | Stage 2: `--time-stretch`, `--micro-drift`, `--tone-tilt` |
-| **Sub-Bass Lock & Mono** | Freeze pitch/phase/mono below cutoff (`100 Hz`) for tight PA bass | Stage 3: `--sub-clean`, `--sub-clean-cutoff`, `--sub-mono` |
-| **Blend / Clash & Missing Fund.** | Smooth beating chords or add gritty rub; fake sub on phone speakers | Stage 3: `--dissonance`, `--roughness`, `--missing-fund` |
+| **Sub-Bass Lock & Mono** | Freeze pitch/phase/mono below cutoff (`100 Hz`) for tight PA bass | Stage 3: `--sub-clean` (`--sub-lock`), `--sub-clean-cutoff`, `--sub-mono` |
+| **Blend / Clash & Missing Fund.** | Smooth beating chords or add gritty rub; fake sub on phone speakers | Stage 3: `--dissonance` (`--blend-clash`), `--roughness`, `--missing-fund` |
 | **Squeeze, Warmth & Fracture** | Per-band glue, tape/tube saturation, lo-fi stepped grit, hit ducking | Stage 4: `--squeeze`, `--squeeze-ratio` (default `2.5`), `--warmth`, `--warmth-bias` (`--asymmetry`), `--fracture`, `--duck` |
 | **Output Trim & Ceiling** | Clean gain before `0.9999` soft-ceiling or 32-bit float headroom | Stage 5: `--output-gain-db`, `--bypass-ceiling --bit-depth 32f` |
 
@@ -141,7 +141,7 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 
 | Group | Flags |
 | :--- | :--- |
-| **I/O, Analysis & Patching** | `-o, --output <path\|->`, `--out-dir <dir>`, `--bit-depth 16\|24\|32\|32f\|float32`, `--fft-size 2048\|4096`, `--max-seconds <f64>`, `--save-ir <file>`, `--load-ir <file>`, `--preset <slug>`, `--params-json <file\|->`, `--write-patch <file\|->`, `--export-stems <dir>`, `--stem-prefix <name>`, `--mutate <0..1>`, `--mutate-all`, `--seed <u64>`, `--extreme`, `--json`, `-q, --quiet` |
+| **I/O, Analysis & Patching** | `-o, --output <path\|->`, `--out-dir <dir>`, `--prefix <str>`, `--suffix <str>`, `--continue-on-error`, `--bit-depth 16\|24\|32\|32f\|float32`, `--fft-size 2048\|4096`, `--max-seconds <f64>`, `--save-ir <file>`, `--load-ir <file>`, `--preset <slug>`, `--params-json <file\|->`, `--write-patch <file\|->`, `--export-stems <dir>`, `--stem-prefix <name>`, `--mutate <0..1>`, `--mutate-all`, `--seed <u64>`, `--extreme`, `--json`, `-q, --quiet` |
 | **Layer Solo / Mute** | `--solo body\|hits\|dust` (repeatable), `--mute body\|hits\|dust` (repeatable), `--layers <body\|hits\|dust\|all>` (comma-separated), `--only-body`, `--only-hits`, `--only-dust` |
 | **Stage 1 Chimera (`chimera`)** | `--recipe <slug>`, `--align loop\|stretch\|trim`, `--body <0..1>`, `--drift <0..1>`, `--transients <0..1>`, `--dust <0..1>` |
 | **Stage 2 Macro Lenses** | `--pitch-erb <f64>`, `--pitch-semitones <st>`, `--dispersion <f64>`, `--time-stretch <f64>`, `--tone-tilt <f64>`, `--micro-drift <f64>` *(and `--drift` on `sculpt`)*, `--punch <f64>`, `--tonal-mix <f64>`, `--dust-mix <f64>` |

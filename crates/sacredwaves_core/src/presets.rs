@@ -904,7 +904,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "13_vhs_wobble_pad",
             name: "VHS Wobble Pad",
-            description: "Dreamy analog tape flutter with softened highs, extra room hiss, and warm tape crunch (odd harmonics).",
+            description: "Dreamy analog tape flutter with softened highs, extra room hiss, and warm asymmetric tape crunch (even + odd harmonics).",
             params: SculptParams {
                 macros: MacroControls {
                     tone_body_tilt: -0.25,
@@ -943,7 +943,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "15_mpc12_crunch",
             name: "MPC-12 Crunch",
-            description: "Classic 12-bit sampler punch with warm tape crunch (odd harmonics), stepped grit, and boosted vinyl air.",
+            description: "Classic 12-bit sampler punch with warm asymmetric tape crunch (even + odd harmonics), stepped grit, and boosted vinyl air.",
             params: SculptParams {
                 macros: MacroControls {
                     tone_body_tilt: -0.20,
@@ -966,7 +966,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "16_industrial_techno_punch",
             name: "Industrial Techno Punch",
-            description: "Heavy odd-harmonic tape drive, tight kick ducking, mono-folded <90 Hz sub, and crisp drum snap.",
+            description: "Heavy asymmetric tape/transformer drive (even + odd harmonics), tight kick ducking, mono-folded <90 Hz sub, and crisp drum snap.",
             params: SculptParams {
                 macros: MacroControls {
                     sub_lock: 1.0,

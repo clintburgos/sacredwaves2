@@ -211,16 +211,28 @@ fn web_ui_round7_contracts_wcag_warmth_focus_solo_bypass_waveform_and_rehydratio
     assert!(index_html.contains(
         "Matches perceived ear loudness between Dry and Wet so volume jumps don't fool your ears"
     ));
-    for phase in [
-        "Stage 1 [Phase 4]",
-        "Stage 2 [Design Phase 1: Macro Lenses]",
-        "Stage 3 [Phase 3]",
-        "Stage 4 [Phase 2]",
-        "Stage 5 [Output]",
+    for stage_copy in [
+        "Stage 1 (Source Blend)",
+        "Stage 2 (Pitch, Time &amp; 3-Layer Mix)",
+        "Stage 3 (Bass &amp; Chord Polish)",
+        "Stage 4 (Squeeze, Warmth &amp; Lo-Fi Grit)",
+        "Stage 5 (Output Trim &amp; Ceiling)",
     ] {
         assert!(
-            index_html.contains(phase),
-            "expected Concept Guide phase mapping '{phase}' in index.html"
+            index_html.contains(stage_copy),
+            "expected plain-English Concept Guide stage '{stage_copy}' in index.html"
+        );
+    }
+    for internal_label in [
+        "DESIGN_SPEC.md",
+        "Stage 1 [Phase 4]",
+        "Stage 3 [Phase 3]",
+        "Stage 4 [Phase 2]",
+        "psycho.dissonance_gravity",
+    ] {
+        assert!(
+            !index_html.contains(internal_label),
+            "internal label '{internal_label}' must not appear in beginner Concept Guide"
         );
     }
     assert!(index_html.contains("<kbd>Alt+Arrow</kbd>"));

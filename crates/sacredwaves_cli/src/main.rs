@@ -660,8 +660,8 @@ USAGE:
 OPTIONS:
     --fft-size 2048|4096  STFT window size (default: 2048)
     --max-seconds <f64>   Trim input clip before analysis (0 = full untrimmed clip)
-    --fast                Faster analysis: skips the lossless rebuild self-check and stem WAV synthesis (uses fast spectral energy estimates; energy_estimator = 'parseval_ir_fast')
-    --export-ir <file>    Save binary 3-morphology SoundAnatomy IR cache to file
+    --fast                Faster analysis: skips the lossless rebuild self-check and stem WAV synthesis (uses fast energy-conservation check estimates; energy_estimator = 'parseval_ir_fast')
+    --export-ir <file>    Save binary 3-morphology SoundAnatomy IR cache (Body tones, Hits transients, Dust texture) to file
     --include-ir          Include serialized IR summary inside --json output
     --json                Emit schema_version 1 JSON telemetry
     -q, --quiet           Print compact core telemetry only (suppresses auxiliary tips)
@@ -729,7 +729,7 @@ STAGE 4: SQUEEZE, WARMTH & LO-FI GRIT [Design Phase 2]:
     --squeeze <f64>                  Per-band dynamic compression punch [0..1] (default: 0.0)
     --squeeze-ratio <f64>            Squeeze compression ratio >=1.0 (default: 2.5; 1.0 disables squeeze)
     --warmth <f64>                   Analog tape/tube harmonic saturation drive (default: 0.0)
-    --warmth-bias, --asymmetry <f64> Harmonic character: <0 tape odd warmth, >0 tube even shine [-1..1]
+    --warmth-bias, --asymmetry <f64> 0.0 = symmetric odd-harmonic tape saturation; <0 or >0 = asymmetric even-order tube/transformer harmonics with opposite waveform polarity [-1..1]
     --fracture <f64>                 Digital grid stepping on pitch/level [0..1] (default: 0.0)
     --duck <f64>                     Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
     --duck-release-ms <ms>           Sidechain ducking release time in ms (default: 120.0)
@@ -2553,7 +2553,7 @@ impl SculptOverrides {
                             "nominal bounds without --extreme"
                         };
                         warnings.push(format!(
-                            "warning: {flag} value {val} exceeds {mode_hint} [{} .. {}]; clamping to {clamped}",
+                            "{flag} value {val} exceeds {mode_hint} [{} .. {}]; clamping to {clamped}",
                             r.min, r.max
                         ));
                     }
@@ -2972,7 +2972,7 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
 
     if json_output {
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"ir_path\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {}\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {}\n  }},\n  \"ir\": {}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"ir_path\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {}\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"sub_cutoff_hz\": 100.0,\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {},\n    \"band_energy_histogram\": [{}],\n    \"band_loudness_histogram\": [{}]\n  }},\n  \"ir\": {}\n}}",
             json_str(TOOL_VERSION),
             json_str(&path.to_string_lossy()),
             anatomy.sample_rate,
@@ -3001,6 +3001,8 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
             fmt_json_f64(profile.spectral_spread_erb),
             profile.significant_partial_count,
             fmt_json_f64(profile.sub_lr_correlation),
+            format_json_f64_array(&profile.band_energy_histogram),
+            format_json_f64_array(&profile.band_loudness_histogram),
             format_ir_summary_json(&anatomy, "  "),
         );
     } else {
@@ -3488,7 +3490,7 @@ fn check_clipping_warning(
             ExportBitDepth::Float32 => return None,
         };
         Some(format!(
-            "warning: {clipped_samples} samples clipped at 0 dBFS in {bits}-bit PCM; pass --bit-depth 32f to preserve >0 dBFS headroom"
+            "{clipped_samples} samples clipped at 0 dBFS in {bits}-bit PCM; pass --bit-depth 32f to preserve >0 dBFS headroom"
         ))
     } else {
         None
@@ -3822,7 +3824,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     let mut warnings = overrides.collect_range_warnings(params.extreme_physics);
     if !quiet {
         for w in &warnings {
-            eprintln!("{w}");
+            eprintln!("warning: {w}");
         }
     }
 
@@ -3833,10 +3835,10 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     }
 
     for w in sacredwaves_core::collect_sculpt_warnings(&params) {
-        let msg = format!("warning: {w}");
+        let msg = w.to_string();
         if !warnings.contains(&msg) {
             if !quiet {
-                eprintln!("{msg}");
+                eprintln!("warning: {msg}");
             }
             warnings.push(msg);
         }
@@ -4039,7 +4041,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                     item.metrics.clipped_samples,
                 ) {
                     if !quiet {
-                        eprintln!("{clip_warn}");
+                        eprintln!("warning: {clip_warn}");
                     }
                     warnings.push(clip_warn);
                 }
@@ -4050,7 +4052,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 if !quiet {
                     eprintln!("warning: skipping '{in_label}': {msg}");
                 }
-                warnings.push(format!("warning: skipped '{in_label}': {msg}"));
+                warnings.push(format!("skipped '{in_label}': {msg}"));
                 batch_errors.push((in_label, msg));
             }
             Err(err) => return Err(err),
@@ -4635,7 +4637,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     let mut warnings = sculpt_ov.collect_range_warnings(params.extreme_physics);
     if !quiet {
         for w in &warnings {
-            eprintln!("{w}");
+            eprintln!("warning: {w}");
         }
     }
 
@@ -4649,10 +4651,10 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     }
 
     for w in sacredwaves_core::collect_sculpt_warnings(&params) {
-        let msg = format!("warning: {w}");
+        let msg = w.to_string();
         if !warnings.contains(&msg) {
             if !quiet {
-                eprintln!("{msg}");
+                eprintln!("warning: {msg}");
             }
             warnings.push(msg);
         }
@@ -4817,7 +4819,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 check_clipping_warning(bit_depth, bit_depth_explicit, item.metrics.clipped_samples)
             {
                 if !quiet {
-                    eprintln!("{clip_warn}");
+                    eprintln!("warning: {clip_warn}");
                 }
                 warnings.push(clip_warn);
             }
@@ -4849,7 +4851,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 check_clipping_warning(bit_depth, bit_depth_explicit, item.metrics.clipped_samples)
             {
                 if !quiet {
-                    eprintln!("{clip_warn}");
+                    eprintln!("warning: {clip_warn}");
                 }
                 warnings.push(clip_warn);
             }
@@ -4917,7 +4919,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                             item.metrics.clipped_samples,
                         ) {
                             if !quiet {
-                                eprintln!("{clip_warn}");
+                                eprintln!("warning: {clip_warn}");
                             }
                             warnings.push(clip_warn);
                         }
@@ -4928,7 +4930,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                         if !quiet {
                             eprintln!("warning: skipping '{host_label}': {msg}");
                         }
-                        warnings.push(format!("warning: skipped '{host_label}': {msg}"));
+                        warnings.push(format!("skipped '{host_label}': {msg}"));
                         batch_errors.push((host_label, msg));
                     }
                     Err(err) => return Err(err),
@@ -5734,7 +5736,7 @@ fn format_sculpt_extra_details(p: &SculptParams, include_recipe_extras: bool) ->
 
 fn print_presets_full_table() {
     out_println!(
-        "{:<28} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>4}",
+        "{:<28} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>9} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>4}",
         "SLUG",
         "DISP",
         "STRCH",
@@ -5752,7 +5754,7 @@ fn print_presets_full_table() {
         "DUCKD",
         "RELMS",
         "SHIM",
-        "CREST",
+        "KEEP_SNAP",
         "TR_NL",
         "DISS",
         "RGH",
@@ -5768,7 +5770,7 @@ fn print_presets_full_table() {
         let n = &p.params.nonlinear;
         let y = &p.params.psycho;
         out_println!(
-            "{:<28} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>5.2} {:>5} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>5} {:>6.1} {:>4}",
+            "{:<28} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>5.2} {:>9} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>5} {:>6.1} {:>4}",
             p.slug,
             m.dispersion_stretch,
             m.time_stretch,
@@ -5802,6 +5804,9 @@ fn print_presets_full_table() {
             out_println!("  -> {}: {}", p.slug, extras.join(", "));
         }
     }
+    out_println!(
+        "Key: KEEP_SNAP = --bypass-hits-squeeze · DISS = --dissonance (--blend-clash) · SUBLK = --sub-clean (--sub-lock)"
+    );
 }
 
 fn print_recipes_full_table() {
@@ -6418,25 +6423,25 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     let mut warnings = overrides.collect_range_warnings(params.extreme_physics);
     if selection.tonal && params.macros.tonal_mix <= 1e-12 {
         warnings.push(
-            "warning: active preset/mix zeroes out stem 'body' (tonal_mix=0); use --solo instead of an isolation preset to isolate stems without muting others"
+            "active preset/mix zeroes out stem 'body' (tonal_mix=0); use --solo instead of an isolation preset to isolate stems without muting others"
                 .to_string(),
         );
     }
     if selection.transients && params.macros.hit_punch <= 1e-12 {
         warnings.push(
-            "warning: active preset/mix zeroes out stem 'hits' (hit_punch=0); use --solo instead of an isolation preset to isolate stems without muting others"
+            "active preset/mix zeroes out stem 'hits' (hit_punch=0); use --solo instead of an isolation preset to isolate stems without muting others"
                 .to_string(),
         );
     }
     if selection.dust && params.macros.dust_mix <= 1e-12 {
         warnings.push(
-            "warning: active preset/mix zeroes out stem 'dust' (dust_mix=0); use --solo instead of an isolation preset to isolate stems without muting others"
+            "active preset/mix zeroes out stem 'dust' (dust_mix=0); use --solo instead of an isolation preset to isolate stems without muting others"
                 .to_string(),
         );
     }
     if !quiet {
         for w in &warnings {
-            eprintln!("{w}");
+            eprintln!("warning: {w}");
         }
     }
 
@@ -6447,10 +6452,10 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     }
 
     for w in sacredwaves_core::collect_sculpt_warnings(&params) {
-        let msg = format!("warning: {w}");
+        let msg = w.to_string();
         if !warnings.contains(&msg) {
             if !quiet {
-                eprintln!("{msg}");
+                eprintln!("warning: {msg}");
             }
             warnings.push(msg);
         }
@@ -6564,7 +6569,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                         st.metrics.clipped_samples,
                     ) {
                         if !quiet {
-                            eprintln!("{clip_warn}");
+                            eprintln!("warning: {clip_warn}");
                         }
                         warnings.push(clip_warn);
                     }
@@ -6576,7 +6581,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 if !quiet {
                     eprintln!("warning: skipping '{in_label}': {msg}");
                 }
-                warnings.push(format!("warning: skipped '{in_label}': {msg}"));
+                warnings.push(format!("skipped '{in_label}': {msg}"));
                 batch_errors.push((in_label, msg));
             }
             Err(err) => return Err(err),

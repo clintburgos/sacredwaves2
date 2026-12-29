@@ -262,8 +262,9 @@ fn core_cargo_types_docs_symmetric_resolution_and_presets_round9_contracts() {
     // Preset 13 gloss & preset numerical ordering note
     let p13 = find_preset("13_vhs_wobble_pad").expect("13_vhs_wobble_pad preset");
     assert!(
-        p13.description.contains("warm tape crunch (odd harmonics)"),
-        "expected plain-English gloss in 13_vhs_wobble_pad, got: {}",
+        p13.description
+            .contains("warm asymmetric tape crunch (even + odd harmonics)"),
+        "expected accurate asymmetric harmonic gloss in 13_vhs_wobble_pad, got: {}",
         p13.description
     );
 
@@ -318,7 +319,7 @@ fn web_ui_round9_contracts() {
         index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias (Tape ↔ Tube)</label>"#)
     );
     assert!(index_html.contains(
-        "Left (-1) adds punchy tape crunch (odd); center (0) is balanced; right (+1) adds smooth, round tube glow (even)"
+        "Center (0) gives symmetric odd-harmonic tape saturation; left (-1) and right (+1) introduce asymmetric even-order tube/transformer harmonics with opposite waveform polarity (CLI: --warmth-bias / --asymmetry)."
     ));
     assert!(index_html.contains("note and overtone pitches"));
     assert!(!index_html.contains("partial pitches"));
@@ -342,9 +343,9 @@ fn web_ui_round9_contracts() {
     assert!(index_html.contains(
         r#"id="panel-shortcuts-tab" role="tabpanel" aria-labelledby="tab-shortcuts-btn" hidden"#
     ));
-    assert!(
-        index_html.contains("psycho.dissonance_gravity</code> ↔ <code>macros.blend_clash</code>")
-    );
+    assert!(index_html.contains("<code>--dissonance</code> / <code>--blend-clash</code>"));
+    assert!(!index_html.contains("psycho.dissonance_gravity"));
+    assert!(!index_html.contains("macros.blend_clash"));
 
     // 2. style.css contracts (P17, P22, P27, P30)
     assert!(style_css.contains(".seed-pin-btn"));
@@ -477,8 +478,9 @@ fn web_ui_and_core_round10_contracts() {
     // 1. Preset 15 gloss (P02)
     let p15 = find_preset("15_mpc12_crunch").expect("15_mpc12_crunch preset");
     assert!(
-        p15.description.contains("warm tape crunch (odd harmonics)"),
-        "expected plain-English gloss in 15_mpc12_crunch, got: {}",
+        p15.description
+            .contains("warm asymmetric tape crunch (even + odd harmonics)"),
+        "expected accurate asymmetric harmonic gloss in 15_mpc12_crunch, got: {}",
         p15.description
     );
 
@@ -618,7 +620,7 @@ fn web_ui_and_core_round10_contracts() {
         "`~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)} (${p.spectral_spread_erb.toFixed(2)} ERB)`",
         "return `${stSign}${st.toFixed(decimals)} st`;",
         "readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;",
-        r#"parts.push("--blend-clash""#,
+        r#"parts.push("--dissonance""#,
         r#"parts.push("--body-fx""#,
         r#"parts.push("--hits-fx""#,
         r#"parts.push("--dust-fx""#,
