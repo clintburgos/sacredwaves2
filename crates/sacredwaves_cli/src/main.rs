@@ -486,7 +486,24 @@ fn closest_match<'a>(query: &str, candidates: &[&'a str], max_dist: usize) -> Op
                     }
                 }
             }
-            return prefix_best.map(|(cand, _)| cand);
+            if prefix_best.is_some() {
+                return prefix_best.map(|(cand, _)| cand);
+            }
+            let mut reverse_best: Option<(&'a str, usize)> = None;
+            for &cand in candidates {
+                if !cand.starts_with("--") {
+                    continue;
+                }
+                let c_lower = cand.to_ascii_lowercase();
+                let c_len = c_lower.chars().count();
+                if c_len >= 5 && q.starts_with(&c_lower) {
+                    match reverse_best {
+                        Some((_, best_len)) if c_len <= best_len => {}
+                        _ => reverse_best = Some((cand, c_len)),
+                    }
+                }
+            }
+            return reverse_best.map(|(cand, _)| cand);
         }
     }
     None
@@ -980,16 +997,16 @@ STAGE 4: SQUEEZE, WARMTH & LO-FI GRIT [Design Phase 2]:
     --duck-release-ms <ms>     Sidechain ducking release time in ms (default: 120.0)
     --shimmer <0..1>           Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
     --body-fx <0..1>           Body FX mix scale (scales Squeeze, Warmth, and Fracture on Body) [0..1] (default: 1.0)
-    --bypass-body-fx           Bypass all Body nonlinear FX
-    --no-bypass-body-fx        Re-enable Body nonlinear FX on presets that bypass it
+    --bypass-body-fx           Bypass all Body Stage 4 FX
+    --no-bypass-body-fx        Re-enable Body Stage 4 FX on presets that bypass it
     --hits-fx <0..1>           Hits FX mix scale (scales Squeeze, Warmth, and Fracture on Hits) [0..1] (default: 1.0)
-    --bypass-hits-fx           Bypass all Hits nonlinear FX
-    --no-bypass-hits-fx        Re-enable Hits nonlinear FX on presets that bypass it
+    --bypass-hits-fx           Bypass all Hits Stage 4 FX
+    --no-bypass-hits-fx        Re-enable Hits Stage 4 FX on presets that bypass it
     --bypass-hits-squeeze      Skip Hits dynamic squeeze while keeping warmth
     --no-bypass-hits-squeeze   Re-enable Hits dynamic squeeze on presets that bypass it
     --dust-fx <0..1>           Dust FX mix scale (scales Squeeze, Warmth, and Fracture on Dust) [0..1] (default: 1.0)
-    --bypass-dust-fx           Bypass all Dust nonlinear FX
-    --no-bypass-dust-fx        Re-enable Dust nonlinear FX on presets that bypass it
+    --bypass-dust-fx           Bypass all Dust Stage 4 FX
+    --no-bypass-dust-fx        Re-enable Dust Stage 4 FX on presets that bypass it
     --duck-dust <0..1>         Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
     --body-squeeze <0..1>      Override Body-only dynamic squeeze [0..1]
     --hits-squeeze <0..1>      Override Hits-only dynamic squeeze [0..1]
@@ -1190,7 +1207,7 @@ Renders the 5-file built-in showcase (01_demo1_original, 02_demo2_glass_bell,
 using zero external audio files.
 
 OPTIONS:
-    --out <dir>                       Output directory (default: exports/demo_showcase)
+    --out, --out-dir <dir>            Output directory (default: exports/demo_showcase)
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24)
     --json                            Emit schema_version 1 JSON summary
     -q, --quiet                       Suppress progress lines
@@ -1206,7 +1223,7 @@ automatic per-corner fallback to built-in demo:corner1..4 when a folder has 1-3 
 and renders 8 presets + 3 Phase 4/extreme renders + manifest.json.
 
 OPTIONS:
-    --out <dir>                       Output directory (default: exports/torture_suite)
+    --out, --out-dir <dir>            Output directory (default: exports/torture_suite)
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24)
     --fft-size 2048|4096              Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --max-seconds <sec>               Max clip duration per fixture (default: 12.0; 0 = untrimmed)
@@ -1276,6 +1293,54 @@ fn resolve_input_path(raw: &str) -> PathBuf {
     } else {
         expand_tilde(raw)
     }
+}
+
+fn is_directory_input(raw: &str) -> bool {
+    !demo_fixtures::is_demo_uri(raw) && raw.trim() != "-" && resolve_input_path(raw).is_dir()
+}
+
+fn expand_batch_inputs(inputs: &[String]) -> Result<Vec<String>, CliError> {
+    let mut expanded = Vec::with_capacity(inputs.len());
+    for raw in inputs {
+        if !is_directory_input(raw) {
+            expanded.push(raw.clone());
+            continue;
+        }
+        let dir_path = resolve_input_path(raw);
+        let entries = fs::read_dir(&dir_path).map_err(|e| {
+            CliError::usage(
+                format!("cannot read directory '{}': {e}", dir_path.display()),
+                None,
+            )
+        })?;
+        let mut matched: Vec<(String, String, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() && is_audio_file(&p) {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    matched.push((name.to_ascii_lowercase(), name.to_string(), p));
+                }
+            }
+        }
+        if matched.is_empty() {
+            return Err(CliError::usage(
+                format!(
+                    "'{}' is a directory containing zero supported audio files (.wav, .flac, .mp3, .m4a, .aac, .ogg, .aif, .aiff, .mp4, .caf, .opus)",
+                    dir_path.display()
+                ),
+                Some("pass a directory containing supported audio files".to_string()),
+            ));
+        }
+        matched.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        for (_, _, p) in matched {
+            expanded.push(p.to_string_lossy().to_string());
+        }
+    }
+    Ok(expanded)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4179,7 +4244,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
             Some("example: sacredwaves sculpt demo:corner1 -o out.wav".to_string()),
         ));
     }
-    if let Some(ref ir) = load_ir_path {
+    let expanded_inputs = if let Some(ref ir) = load_ir_path {
         if !inputs.is_empty() {
             return Err(CliError::usage(
                 format!(
@@ -4189,25 +4254,40 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 Some("omit <input_path> when reusing a cached IR via --load-ir".to_string()),
             ));
         }
+        Vec::new()
     } else if inputs.is_empty() {
         return Err(CliError::usage(
             "sculpt requires <input_path> (or --load-ir <file>)",
             Some("run 'sacredwaves sculpt --help' for usage".to_string()),
         ));
-    }
-    if inputs.len() > 1 && output_target.is_some() {
+    } else {
+        if out_dir.is_none() {
+            for raw in &inputs {
+                if is_directory_input(raw) {
+                    return Err(CliError::usage(
+                        format!(
+                            "directory input '{raw}' requires --out-dir <out_dir> ('{raw}' is a directory)"
+                        ),
+                        Some("example: sacredwaves sculpt ./audio_dir --out-dir out_dir/".to_string()),
+                    ));
+                }
+            }
+        }
+        expand_batch_inputs(&inputs)?
+    };
+    if expanded_inputs.len() > 1 && output_target.is_some() {
         return Err(CliError::usage(
             "multiple positional inputs require --out-dir <dir> instead of -o",
             Some("example: sacredwaves sculpt a.wav b.wav --out-dir out_dir/".to_string()),
         ));
     }
-    if inputs.len() > 1 && save_ir_path.is_some() {
+    if expanded_inputs.len() > 1 && save_ir_path.is_some() {
         return Err(CliError::usage(
             "--save-ir is only supported for a single input",
             None,
         ));
     }
-    if inputs.len() > 1 && stem_prefix.is_some() && export_stems_dir.is_some() {
+    if expanded_inputs.len() > 1 && stem_prefix.is_some() && export_stems_dir.is_some() {
         return Err(CliError::usage(
             "--stem-prefix is only supported for a single input",
             Some(
@@ -4216,7 +4296,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
             ),
         ));
     }
-    let stdin_audio_count = inputs.iter().filter(|s| s.trim() == "-").count();
+    let stdin_audio_count = expanded_inputs.iter().filter(|s| s.trim() == "-").count();
     if stdin_audio_count > 1 {
         return Err(CliError::usage(
             "only one audio input can read from stdin ('-')",
@@ -4321,15 +4401,6 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         write_patch_target(patch_target, &params, None, None, mask)?;
     }
 
-    if let Some(ref dir) = out_dir {
-        fs::create_dir_all(dir).map_err(|e| {
-            CliError::runtime(
-                format!("failed to create output directory '{}': {e}", dir.display()),
-                None,
-            )
-        })?;
-    }
-
     let decomposer = DefaultMorphologyDecomposer::with_fft_size(fft_size);
     let operator = UnifiedAnatomyOperator::new();
     let synthesizer = PhaseCoherentSynthesizer::new();
@@ -4361,7 +4432,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         } else {
             let mut seen_stems: std::collections::HashMap<String, usize> =
                 std::collections::HashMap::new();
-            inputs
+            expanded_inputs
                 .iter()
                 .map(|raw| {
                     let base = sanitize_filename_stem(raw);
@@ -4987,16 +5058,27 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     enum ChimeraMode<'a> {
         ComposedIr { ir_path: &'a Path },
         HostIrWithDonor { host_ir: &'a Path, donor: &'a str },
-        HostsWithDonor { hosts: &'a [String], donor: &'a str },
+        HostsWithDonor { hosts: Vec<String>, donor: &'a str },
     }
 
     let mode = if let Some(ref ir_path) = load_ir_path {
         match positionals.len() {
             0 => ChimeraMode::ComposedIr { ir_path },
-            1 => ChimeraMode::HostIrWithDonor {
-                host_ir: ir_path,
-                donor: &positionals[0],
-            },
+            1 => {
+                let donor = positionals[0].as_str();
+                if is_directory_input(donor) {
+                    return Err(CliError::usage(
+                        format!(
+                            "donor '{donor}' is a directory; chimera requires a single donor audio file"
+                        ),
+                        Some("pass a single audio file or demo:corner* URI as the donor".to_string()),
+                    ));
+                }
+                ChimeraMode::HostIrWithDonor {
+                    host_ir: ir_path,
+                    donor,
+                }
+            }
             _ => {
                 return Err(CliError::usage(
                     "chimera --load-ir accepts 0 positionals (composed IR) or 1 positional (<donor_path>)",
@@ -5019,20 +5101,61 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         ));
     } else {
         let split = positionals.len() - 1;
-        ChimeraMode::HostsWithDonor {
-            hosts: &positionals[..split],
-            donor: &positionals[split],
+        let raw_hosts = &positionals[..split];
+        let donor = positionals[split].as_str();
+        if is_directory_input(donor) {
+            return Err(CliError::usage(
+                format!(
+                    "donor '{donor}' is a directory; chimera requires a single donor audio file"
+                ),
+                Some("pass a single audio file or demo:corner* URI as the donor".to_string()),
+            ));
         }
-    };
-
-    if let ChimeraMode::HostsWithDonor { hosts, .. } = mode {
-        if hosts.len() > 1 && save_ir_path.is_some() {
+        if out_dir.is_none() {
+            for raw in raw_hosts {
+                if is_directory_input(raw) {
+                    return Err(CliError::usage(
+                        format!(
+                            "directory input '{raw}' requires --out-dir <out_dir> ('{raw}' is a directory)"
+                        ),
+                        Some(
+                            "example: sacredwaves chimera ./hosts_dir donor.wav --out-dir out_dir/"
+                                .to_string(),
+                        ),
+                    ));
+                }
+            }
+        }
+        let expanded_hosts = expand_batch_inputs(raw_hosts)?;
+        if expanded_hosts.len() > 1 && output_target.is_some() {
+            return Err(CliError::usage(
+                "multiple host inputs require --out-dir <dir> instead of -o",
+                Some(
+                    "usage: sacredwaves chimera <host1> <host2> ... <donor> --out-dir <dir>"
+                        .to_string(),
+                ),
+            ));
+        }
+        if expanded_hosts.len() > 1 && save_ir_path.is_some() {
             return Err(CliError::usage(
                 "--save-ir is only supported for a single host input",
                 None,
             ));
         }
-    }
+        if expanded_hosts.len() > 1 && stem_prefix.is_some() && export_stems_dir.is_some() {
+            return Err(CliError::usage(
+                "--stem-prefix is only supported for a single host input",
+                Some(
+                    "omit --stem-prefix or use --prefix / --suffix with --out-dir for multi-host stem naming"
+                        .to_string(),
+                ),
+            ));
+        }
+        ChimeraMode::HostsWithDonor {
+            hosts: expanded_hosts,
+            donor,
+        }
+    };
 
     let stdin_audio_count = positionals.iter().filter(|s| s.trim() == "-").count();
     if stdin_audio_count > 1 {
@@ -5164,15 +5287,6 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
             resolved_recipe_slug.as_deref(),
             mask,
         )?;
-    }
-
-    if let Some(ref dir) = out_dir {
-        fs::create_dir_all(dir).map_err(|e| {
-            CliError::runtime(
-                format!("failed to create output directory '{}': {e}", dir.display()),
-                None,
-            )
-        })?;
     }
 
     let decomposer = DefaultMorphologyDecomposer::with_fft_size(fft_size);
@@ -6296,7 +6410,7 @@ fn print_presets_full_table(quiet: bool) {
     }
     if !quiet {
         out_println!(
-            "Key: SLUG = --preset · DISP = --dispersion (harmonic overtone stretch) · STRCH = --time-stretch (duration scale) · TILT = --tone-tilt (brightness tilt) · DRIFT = --micro-drift (vibrato/flutter scale) · BODY = --tonal-mix (Body level) · HITS = --punch (Hits level) · DUST = --dust-mix (Dust level) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · DUCKD = --duck-dust (duck Dust on Hits) · RELMS = --duck-release-ms (ducking release ms) · SHIM = --shimmer (excite Dust from Body) · KEEP_SNAP = --bypass-hits-squeeze (skip Hits squeeze) · HITS_FX = --hits-fx (Hits nonlinear mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · SUBM = --sub-mono (sub mono-fold) · GAIN = --output-gain-db (output trim dB) · EXT = --extreme (extreme bounds) · Extras: PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx · DUST_FX (dust_nl) = --dust-fx · bypass_ceiling = --bypass-ceiling · body_squeeze/hits_squeeze/dust_squeeze = --{{body,hits,dust}}-squeeze · body_warmth/hits_warmth/dust_warmth = --{{body,hits,dust}}-warmth"
+            "Key: SLUG = --preset · DISP = --dispersion (harmonic overtone stretch) · STRCH = --time-stretch (duration scale) · TILT = --tone-tilt (brightness tilt) · DRIFT = --micro-drift (vibrato/flutter scale) · BODY = --tonal-mix (Body level) · HITS = --punch (Hits level) · DUST = --dust-mix (Dust level) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · DUCKD = --duck-dust (duck Dust on Hits) · RELMS = --duck-release-ms (ducking release ms) · SHIM = --shimmer (excite Dust from Body) · KEEP_SNAP = --bypass-hits-squeeze (skip Hits squeeze) · HITS_FX = --hits-fx (Hits Stage 4 FX mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · SUBM = --sub-mono (sub mono-fold) · GAIN = --output-gain-db (output trim dB) · EXT = --extreme (extreme bounds) · Extras: PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx (Body Stage 4 FX mix) · DUST_FX (dust_nl) = --dust-fx (Dust Stage 4 FX mix) · bypass_ceiling = --bypass-ceiling · body_squeeze/hits_squeeze/dust_squeeze = --{{body,hits,dust}}-squeeze · body_warmth/hits_warmth/dust_warmth = --{{body,hits,dust}}-warmth"
         );
     }
 }
@@ -6366,7 +6480,7 @@ fn print_recipes_full_table(quiet: bool) {
     }
     if !quiet {
         out_println!(
-            "Key: RECIPE = --recipe · ALIGN = --align (loop/stretch/trim) · BODY = Stage 1 --body (donor tone shape) · DRIFT = Stage 1 --drift (donor vibrato/flutter) · HITS = Stage 1 --transients (donor Hits crossfade) · DUST = Stage 1 --dust (donor Dust crossfade) · DISP = --dispersion (harmonic overtone stretch) · TILT = --tone-tilt (brightness tilt) · MDRFT = --micro-drift (vibrato/flutter scale) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · SHIM = --shimmer (excite Dust from Body) · HITS_FX = --hits-fx (Hits nonlinear mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · GAIN = --output-gain-db (output trim dB) · Extras: EXT (extreme_physics) = --extreme · STRCH (time_stretch) = --time-stretch · hit_punch = --punch · tonal_mix = --tonal-mix · dust_mix = --dust-mix · duck_dust = --duck-dust · duck_release_ms = --duck-release-ms · KEEP_SNAP (preserve_transient_crest) = --bypass-hits-squeeze · SUBM (sub_mono_fold) = --sub-mono · PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx · DUST_FX (dust_nl) = --dust-fx"
+            "Key: RECIPE = --recipe · ALIGN = --align (loop/stretch/trim) · BODY = Stage 1 --body (donor tone shape) · DRIFT = Stage 1 --drift (donor vibrato/flutter) · HITS = Stage 1 --transients (donor Hits crossfade) · DUST = Stage 1 --dust (donor Dust crossfade) · DISP = --dispersion (harmonic overtone stretch) · TILT = --tone-tilt (brightness tilt) · MDRFT = --micro-drift (vibrato/flutter scale) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · SHIM = --shimmer (excite Dust from Body) · HITS_FX = --hits-fx (Hits Stage 4 FX mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · GAIN = --output-gain-db (output trim dB) · Extras: EXT (extreme_physics) = --extreme · STRCH (time_stretch) = --time-stretch · hit_punch = --punch · tonal_mix = --tonal-mix · dust_mix = --dust-mix · duck_dust = --duck-dust · duck_release_ms = --duck-release-ms · KEEP_SNAP (preserve_transient_crest) = --bypass-hits-squeeze · SUBM (sub_mono_fold) = --sub-mono · PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx (Body Stage 4 FX mix) · DUST_FX (dust_nl) = --dust-fx (Dust Stage 4 FX mix)"
         );
     }
 }
@@ -6857,7 +6971,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
             Some("example: sacredwaves stems demo:corner1 --out-dir exports/stems".to_string()),
         )
     })?;
-    if let Some(ref ir) = load_ir_path {
+    let expanded_inputs = if let Some(ref ir) = load_ir_path {
         if !inputs.is_empty() {
             return Err(CliError::usage(
                 format!(
@@ -6867,25 +6981,28 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 None,
             ));
         }
+        Vec::new()
     } else if inputs.is_empty() {
         return Err(CliError::usage(
             "stems requires <input_path> (or --load-ir <file>)",
             Some("run 'sacredwaves stems --help' for usage".to_string()),
         ));
-    }
-    if inputs.len() > 1 && save_ir_path.is_some() {
+    } else {
+        expand_batch_inputs(&inputs)?
+    };
+    if expanded_inputs.len() > 1 && save_ir_path.is_some() {
         return Err(CliError::usage(
             "--save-ir is only supported for a single input",
             None,
         ));
     }
-    if inputs.len() > 1 && stem_prefix.is_some() {
+    if expanded_inputs.len() > 1 && stem_prefix.is_some() {
         return Err(CliError::usage(
             "--stem-prefix is only supported for a single input",
             None,
         ));
     }
-    let stdin_audio_count = inputs.iter().filter(|s| s.trim() == "-").count();
+    let stdin_audio_count = expanded_inputs.iter().filter(|s| s.trim() == "-").count();
     if stdin_audio_count > 1 {
         return Err(CliError::usage(
             "only one audio input can read from stdin ('-')",
@@ -7021,7 +7138,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         } else {
             let mut seen_stems: std::collections::HashMap<String, usize> =
                 std::collections::HashMap::new();
-            inputs
+            expanded_inputs
                 .iter()
                 .map(|raw| {
                     let base = sanitize_filename_stem(raw);
@@ -7170,7 +7287,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         if all_jobs.len() == 1 && batch_errors.is_empty() {
             let job = &all_jobs[0];
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},{}\n  \"render_ms\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"stems\": {}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"input_path\": {},\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},{}\n  \"render_ms\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"params\": {},\n  \"stems\": {}\n}}",
                 json_str(&job.input_label),
                 json_str(&out_dir.to_string_lossy()),
                 json_str(bit_depth_label(bit_depth)),
@@ -7179,6 +7296,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 job.elapsed_ms,
                 format_layer_mask_json(selection),
                 warnings_json,
+                presets::format_sculpt_params_json(&params),
                 format_stems_array(&job.stems, "  ")
             );
         } else {
@@ -7207,7 +7325,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
             }
             err_arr.push(']');
             out_println!(
-                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},{}\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"items\": {}\n}}",
+                "{{\n  \"schema_version\": 1,\n  \"out_dir\": {},\n  \"bit_depth\": {},\n  \"preset\": {},{}\n  \"count\": {},\n  \"failed_count\": {},\n  \"layer_mask\": {},\n  \"warnings\": [{}],\n  \"errors\": {},\n  \"params\": {},\n  \"items\": {}\n}}",
                 json_str(&out_dir.to_string_lossy()),
                 json_str(bit_depth_label(bit_depth)),
                 preset_json,
@@ -7217,6 +7335,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 format_layer_mask_json(selection),
                 warnings_json,
                 err_arr,
+                presets::format_sculpt_params_json(&params),
                 items
             );
         }
@@ -7251,6 +7370,7 @@ fn cmd_demo(args: &[String]) -> Result<(), CliError> {
         "-h",
         "--help",
         "--out",
+        "--out-dir",
         "--bit-depth",
         "--json",
         "-q",
@@ -7273,7 +7393,7 @@ fn cmd_demo(args: &[String]) -> Result<(), CliError> {
         if !end_of_options && arg.starts_with('-') && arg != "-" {
             match arg {
                 "-h" | "--help" => return print_subcommand_help("demo"),
-                "--out" => {
+                "--out" | "--out-dir" => {
                     let raw = next_value(args, &mut i, arg)?;
                     out_dir = validate_output_path(&raw, arg)?;
                 }
@@ -7727,6 +7847,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         "-h",
         "--help",
         "--out",
+        "--out-dir",
         "--bit-depth",
         "--fft-size",
         "--max-seconds",
@@ -7757,7 +7878,7 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         if !end_of_options && arg.starts_with('-') && arg != "-" {
             match arg {
                 "-h" | "--help" => return print_subcommand_help("torture-suite"),
-                "--out" => {
+                "--out" | "--out-dir" => {
                     let raw = next_value(args, &mut i, arg)?;
                     out_dir = validate_output_path(&raw, arg)?;
                 }

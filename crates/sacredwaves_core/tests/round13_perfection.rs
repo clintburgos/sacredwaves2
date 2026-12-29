@@ -146,12 +146,18 @@ fn web_ui_and_readme_round13_contracts() {
         );
     }
 
-    // 5. P30 T3: bypassed thumb contrast (#e2e8f0), Auto inline unit suffix hiding, #cancel-preview-btn focus restore
+    // 5. P30 T3 + Round 21 P07: bypassed thumb contrast (#e2e8f0 unmodified, #edd28a modified), Auto inline unit suffix hiding, #cancel-preview-btn focus restore
     assert!(style_css.contains(
-        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb {\n  background: #e2e8f0;\n  border: 2px solid #090c12;"
+        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb {\n  background: #e2e8f0;\n  border: 2px solid #090c12;"
     ));
     assert!(style_css.contains(
-        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb {\n  background: #e2e8f0;\n  border: 2px solid #090c12;"
+        ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb {\n  background: #edd28a;\n  border: 2px solid #090c12;"
+    ));
+    assert!(style_css.contains(
+        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb {\n  background: #e2e8f0;\n  border: 2px solid #090c12;"
+    ));
+    assert!(style_css.contains(
+        ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb {\n  background: #edd28a;\n  border: 2px solid #090c12;"
     ));
     assert!(app_js.contains("const syncUnitVisibility = () => {"));
     assert!(app_js.contains(

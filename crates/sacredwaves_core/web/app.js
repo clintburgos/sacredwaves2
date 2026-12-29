@@ -320,6 +320,7 @@
     hostBadge: document.getElementById("host-badge"),
     hostLineage: document.getElementById("host-lineage"),
     playHostRawBtn: document.getElementById("play-host-raw-btn"),
+    downloadHostSlotBtn: document.getElementById("download-host-slot-btn"),
     hostUndoBounceBtn: document.getElementById("host-undo-bounce-btn"),
     swapSlotsBtn: document.getElementById("swap-slots-btn"),
 
@@ -336,6 +337,7 @@
     donorBadge: document.getElementById("donor-badge"),
     donorLineage: document.getElementById("donor-lineage"),
     playDonorRawBtn: document.getElementById("play-donor-raw-btn"),
+    downloadDonorSlotBtn: document.getElementById("download-donor-slot-btn"),
     donorUndoBounceBtn: document.getElementById("donor-undo-bounce-btn"),
     enableChimeraSlotBtn: document.getElementById("enable-chimera-slot-btn"),
     enableChimeraPanelBtn: document.getElementById("enable-chimera-panel-btn"),
@@ -3403,12 +3405,12 @@
   function defaultCanvasReadoutText() {
     if (els.canvasHoverReadout) els.canvasHoverReadout.title = "";
     if (state.canvasView === "waveform") {
-      return "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect time (s) and Input vs Sculpted Peak dBFS.";
+      return "Hover or focus canvas (← / → arrow keys) to inspect time (s) and Input vs Sculpted Peak dBFS.";
     }
     if (state.canvasView === "layers") {
-      return "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency (Hz) and Body / Hits / Dust dB.";
+      return "Hover or focus canvas (← / → arrow keys) to inspect frequency (Hz) and Body / Hits / Dust dB.";
     }
-    return "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency (Hz) and Input vs Sculpted dB.";
+    return "Hover or focus canvas (← / → arrow keys) to inspect frequency (Hz) and Input vs Sculpted dB.";
   }
 
   function handleCanvasHover(ev) {
@@ -3464,6 +3466,14 @@
     const slotBusy = Boolean(state.slotMutationBusy);
     els.playHostRawBtn.disabled = !hasHost;
     els.playDonorRawBtn.disabled = !Boolean(state.donor);
+    if (els.downloadHostSlotBtn) {
+      els.downloadHostSlotBtn.hidden = !hasHost;
+      els.downloadHostSlotBtn.disabled = !hasHost;
+    }
+    if (els.downloadDonorSlotBtn) {
+      els.downloadDonorSlotBtn.hidden = !Boolean(state.donor);
+      els.downloadDonorSlotBtn.disabled = !Boolean(state.donor);
+    }
     els.swapSlotsBtn.disabled = slotBusy || !(hasHost || Boolean(state.donor));
     if (els.chimeraSwapBtn) {
       els.chimeraSwapBtn.disabled = slotBusy || state.mode !== "chimera" || !(hasHost || Boolean(state.donor));
@@ -3533,15 +3543,34 @@
       : "Undo Bounce";
 
     if (els.stickyBounceBadge) {
-      if (state.host?.lineage) {
+      const hostLin = state.host?.lineage || null;
+      const donorLin = state.donor?.lineage || null;
+      const hostFull = hostLin
+        ? state.host.bounced_from
+          ? `${hostLin} · From: ${state.host.bounced_from}`
+          : hostLin
+        : null;
+      const donorFull = donorLin
+        ? state.donor.bounced_from
+          ? `${donorLin} · From: ${state.donor.bounced_from}`
+          : donorLin
+        : null;
+      if (hostLin && donorLin) {
         els.stickyBounceBadge.hidden = false;
-        els.stickyBounceBadge.textContent = `Host: ${state.host.lineage}`;
-        els.stickyBounceBadge.title = state.host.bounced_from
-          ? `${state.host.lineage} · From: ${state.host.bounced_from}`
-          : state.host.lineage;
+        els.stickyBounceBadge.textContent = `A: ${hostLin} · B: ${donorLin}`;
+        els.stickyBounceBadge.title = `A: ${hostFull} | B: ${donorFull}`;
+      } else if (hostLin) {
+        els.stickyBounceBadge.hidden = false;
+        els.stickyBounceBadge.textContent = `A: ${hostLin}`;
+        els.stickyBounceBadge.title = hostFull;
+      } else if (donorLin) {
+        els.stickyBounceBadge.hidden = false;
+        els.stickyBounceBadge.textContent = `B: ${donorLin}`;
+        els.stickyBounceBadge.title = donorFull;
       } else {
         els.stickyBounceBadge.hidden = true;
-        els.stickyBounceBadge.title = state.host?.bounced_from || "Active Slot A bounce pass";
+        els.stickyBounceBadge.textContent = "";
+        els.stickyBounceBadge.title = "Active Slot A/B bounce pass";
       }
     }
 
@@ -4974,6 +5003,26 @@
     a.remove();
   }
 
+  function sanitizeSlotWavStem(rawPath, fallback) {
+    const raw = String(rawPath || "").trim();
+    if (!raw) return fallback;
+    const base = raw.split(/[\\/]/).pop() || raw;
+    const noDemo = base.replace(/^demo:/i, "");
+    const noExt = noDemo.replace(/\.(wav|m4a|mp4|flac|aif|aiff|mp3|caf|ogg|opus|aac)$/i, "");
+    const safe = noExt.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+    return safe || fallback;
+  }
+
+  function downloadSlotWav(slot) {
+    if (!state[slot]) return;
+    const fallback = slot === "host" ? "host_slot" : "donor_slot";
+    const stem = sanitizeSlotWavStem(state[slot].path, fallback);
+    const suffix = slot === "host" ? "_slotA" : "_slotB";
+    const filename = stem.endsWith(suffix) ? `${stem}.wav` : `${stem}${suffix}.wav`;
+    triggerBrowserDownload(`/api/original?slot=${slot}&bit_depth=24`, filename);
+    setStatus("ok", `Downloading ${slot === "host" ? "Slot A (Host)" : "Slot B (Donor)"} WAV (${filename})`);
+  }
+
   function appendCopyDiskPathButton(container, diskPath) {
     if (!diskPath) return;
     const btn = document.createElement("button");
@@ -6061,7 +6110,10 @@
     "equivalent_command",
     "tool_version",
     "input_path",
+    "host_path",
+    "donor_path",
     "output_path",
+    "mutation_seed",
     "render_ms",
     "sample_rate",
     "channels",
@@ -6090,6 +6142,7 @@
     "parseval_layer_percentages",
     "energy_estimator",
     "stems",
+    "items",
     "out_dir",
     "count",
     "failed_count",
@@ -6812,6 +6865,26 @@
         saveLocalState();
         setStatus("ok", `Loaded user preset '${entry.name}'`);
       });
+      const exp = document.createElement("button");
+      exp.type = "button";
+      exp.className = "btn btn-ghost btn-compact";
+      exp.textContent = "⇩";
+      exp.setAttribute("aria-label", `Export User Preset '${entry.name}' as JSON`);
+      exp.title = `Download '${entry.name}' patch JSON without loading audio`;
+      exp.addEventListener("click", () => {
+        const safeSlug =
+          String(entry.name || "")
+            .trim()
+            .replace(/[^A-Za-z0-9._-]+/g, "_")
+            .replace(/^_+|_+$/g, "") || "user_preset";
+        const blob = new Blob([JSON.stringify(entry.patch || {}, null, 2)], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        triggerBrowserDownload(url, `${safeSlug}.json`);
+        setTimeout(() => URL.revokeObjectURL?.(url), 1000);
+        setStatus("ok", `Exported user preset '${entry.name}'`);
+      });
       const del = document.createElement("button");
       del.type = "button";
       del.className = "btn btn-ghost btn-compact";
@@ -6835,6 +6908,7 @@
         }
       });
       wrap.appendChild(btn);
+      wrap.appendChild(exp);
       wrap.appendChild(del);
       els.userPresetButtons.appendChild(wrap);
     });
@@ -6861,6 +6935,7 @@
         autoPreview: els.autoPreview.checked,
         rmsMatch: els.rmsLevelMatch.checked,
         loop: els.loopToggle.checked,
+        resetAfterBounce: Boolean(els.resetAfterBounce?.checked),
         canvasView: state.canvasView,
         scaleMode: state.scaleMode,
         onboardingDismissed: els.onboardingBanner.hidden,
@@ -6887,6 +6962,9 @@
       if (typeof saved.autoPreview === "boolean") els.autoPreview.checked = saved.autoPreview;
       if (typeof saved.rmsMatch === "boolean") els.rmsLevelMatch.checked = saved.rmsMatch;
       if (typeof saved.loop === "boolean") els.loopToggle.checked = saved.loop;
+      if (typeof saved.resetAfterBounce === "boolean" && els.resetAfterBounce) {
+        els.resetAfterBounce.checked = saved.resetAfterBounce;
+      }
       if (["waveform", "spectrum", "delta", "layers"].includes(saved.canvasView)) {
         setCanvasView(saved.canvasView, false);
       }
@@ -7634,6 +7712,9 @@
   function toggleSolo(layer) {
     state.solo[layer] = !state.solo[layer];
     if (state.solo[layer]) {
+      if (state.mute[layer]) {
+        state.mute[layer] = false;
+      }
       const mixParam = LAYER_MIX_PARAMS[layer];
       const mixRow = mixParam
         ? document.querySelector(`.slider-row[data-param="${mixParam}"]`)
@@ -7843,6 +7924,12 @@
     }
     if (els.donorReanalyzeFullBtn) {
       els.donorReanalyzeFullBtn.addEventListener("click", () => reanalyzeFullClip("donor"));
+    }
+    if (els.downloadHostSlotBtn) {
+      els.downloadHostSlotBtn.addEventListener("click", () => downloadSlotWav("host"));
+    }
+    if (els.downloadDonorSlotBtn) {
+      els.downloadDonorSlotBtn.addEventListener("click", () => downloadSlotWav("donor"));
     }
 
     els.playHostRawBtn.addEventListener("click", async () => {
@@ -8056,6 +8143,9 @@
       saveLocalState();
     });
     els.autoPreview.addEventListener("change", saveLocalState);
+    if (els.resetAfterBounce) {
+      els.resetAfterBounce.addEventListener("change", saveLocalState);
+    }
     if (els.monitorHpfBtn) {
       els.monitorHpfBtn.addEventListener("click", () => {
         setMonitorHpf(!state.monitorHpf);

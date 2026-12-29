@@ -1676,7 +1676,10 @@ const ROOT_READONLY_KEYS: &[&str] = &[
     "equivalent_command",
     "tool_version",
     "input_path",
+    "host_path",
+    "donor_path",
     "output_path",
+    "mutation_seed",
     "render_ms",
     "sample_rate",
     "channels",
@@ -1710,6 +1713,7 @@ const ROOT_READONLY_KEYS: &[&str] = &[
     "failed_count",
     "errors",
     "renders",
+    "items",
 ];
 
 const ROOT_WRAPPED_KEYS: &[&str] = &[

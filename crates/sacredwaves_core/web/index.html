@@ -122,6 +122,7 @@
             </div>
             <div class="slot-head-actions">
               <button type="button" id="play-host-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Host audio">Play Host</button>
+              <button type="button" id="download-host-slot-btn" class="btn btn-ghost btn-compact" disabled hidden title="Download current Slot A (Host) 24-bit WAV">Save Slot WAV</button>
               <button type="button" id="host-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot A Host audio before last bounce (Shift+U)">Undo A (0/3)</button>
               <button type="button" id="swap-slots-btn" class="btn btn-secondary btn-compact" disabled title="Swap Host (A) and Donor (B) in memory (Shift+S)">Swap A ↔ B</button>
               <span class="slot-badge" id="host-badge">Unloaded</span>
@@ -179,6 +180,7 @@
             <div class="slot-head-actions">
               <button type="button" id="enable-chimera-slot-btn" class="btn btn-accent btn-compact" hidden>Enable Layer Blend (Chimera)</button>
               <button type="button" id="play-donor-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Donor audio">Play Donor</button>
+              <button type="button" id="download-donor-slot-btn" class="btn btn-ghost btn-compact" disabled hidden title="Download current Slot B (Donor) 24-bit WAV">Save Slot WAV</button>
               <button type="button" id="donor-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot B Donor audio before last bounce (Shift+U)">Undo B (0/3)</button>
               <span class="slot-badge" id="donor-badge">Unloaded</span>
             </div>
@@ -261,7 +263,7 @@
             <div class="canvas-wrap">
               <canvas id="erb-canvas" width="840" height="205" role="img" tabindex="0" aria-label="48-band inner-ear spectrum. Load Host or Donor audio to inspect frequency energy. Use Left and Right arrow keys to inspect individual bands."></canvas>
             </div>
-            <div class="canvas-hover-readout" id="canvas-hover-readout" aria-live="polite">Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency (Hz) and Input vs Sculpted dB.</div>
+            <div class="canvas-hover-readout" id="canvas-hover-readout" aria-live="polite">Hover or focus canvas (← / → arrow keys) to inspect frequency (Hz) and Input vs Sculpted dB.</div>
           </div>
 
           <div class="metrics-col">
@@ -467,11 +469,11 @@
           <button type="button" id="redo-btn" class="btn btn-ghost btn-compact" disabled title="Redo parameter edit (Cmd/Ctrl+Shift+Z)">Redo</button>
           <span class="snap-pair">
             <button type="button" id="snap-a-btn" class="btn btn-ghost btn-compact" aria-label="Save Snapshot A" title="Click to save/recall Snapshot A · Shift+Click to overwrite">Snap A</button>
-            <button type="button" id="save-snap-a-btn" class="btn btn-ghost btn-compact" title="Overwrite Snapshot A with current settings" aria-label="Save Snapshot A">Save A</button>
+            <button type="button" id="save-snap-a-btn" class="btn btn-ghost btn-compact" title="Overwrite Snapshot A with current settings" aria-label="Write Current Settings to Snapshot A">Save A</button>
           </span>
           <span class="snap-pair">
             <button type="button" id="snap-b-btn" class="btn btn-ghost btn-compact" aria-label="Save Snapshot B" title="Click to save/recall Snapshot B · Shift+Click to overwrite">Snap B</button>
-            <button type="button" id="save-snap-b-btn" class="btn btn-ghost btn-compact" title="Overwrite Snapshot B with current settings" aria-label="Save Snapshot B">Save B</button>
+            <button type="button" id="save-snap-b-btn" class="btn btn-ghost btn-compact" title="Overwrite Snapshot B with current settings" aria-label="Write Current Settings to Snapshot B">Save B</button>
           </span>
           <button type="button" id="copy-cli-btn" class="btn btn-ghost btn-compact" title="Copy equivalent sacredwaves CLI command">Copy CLI Command</button>
           <button type="button" id="copy-json-patch-btn" class="btn btn-ghost btn-compact" title="Copy current JSON patch to clipboard">Copy JSON Patch</button>
@@ -589,7 +591,7 @@
                 <button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st</span></button>
               </div>
               <input type="range" id="s-pitch_shift_erb" min="-24" max="24" step="0.1" value="0" aria-describedby="help-pitch_shift_erb">
-              <p class="s-help" id="help-pitch_shift_erb">Shifts pitched tones in true musical semitones (or toggle ERB Warp for inner-ear critical-band spacing; CLI: --pitch-semitones / --pitch-erb).</p>
+              <p class="s-help" id="help-pitch_shift_erb">Semitones keeps chords and melodies in tune; ERB Warp shifts along ear-spaced pitch bands, bending overtones into metallic bell or glass timbres (CLI: --pitch-semitones / --pitch-erb).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="dispersion_stretch" data-default="1">
               <div class="s-head">

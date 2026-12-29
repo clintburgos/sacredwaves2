@@ -2264,12 +2264,19 @@ fn validate_bit_depth_value(
             let trimmed = s.trim();
             if trimmed.eq_ignore_ascii_case("float32")
                 || trimmed.eq_ignore_ascii_case("32f")
+                || trimmed.eq_ignore_ascii_case("32-bit float")
                 || trimmed == "32"
             {
                 Ok(ExportBitDepth::Float32)
-            } else if trimmed.eq_ignore_ascii_case("pcm24") || trimmed == "24" {
+            } else if trimmed.eq_ignore_ascii_case("pcm24")
+                || trimmed.eq_ignore_ascii_case("24-bit pcm")
+                || trimmed == "24"
+            {
                 Ok(ExportBitDepth::Pcm24)
-            } else if trimmed.eq_ignore_ascii_case("pcm16") || trimmed == "16" {
+            } else if trimmed.eq_ignore_ascii_case("pcm16")
+                || trimmed.eq_ignore_ascii_case("16-bit pcm")
+                || trimmed == "16"
+            {
                 Ok(ExportBitDepth::Pcm16)
             } else {
                 Err(format!(

@@ -520,9 +520,13 @@ fn web_ui_and_core_round10_contracts() {
         "--muted-dim: #92a5c2;",
         ".slider-row.is-modified input[type=\"range\"]:disabled::-webkit-slider-thumb {\n  background: #64748b;",
         ".slider-row.is-modified input[type=\"range\"]:disabled::-moz-range-thumb {\n  background: #64748b;",
-        ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-head label,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-val {\n  color: var(--muted-dim);\n}",
-        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb {\n  background: #e2e8f0;",
-        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb {\n  background: #e2e8f0;",
+        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) .s-val {\n  color: var(--muted-dim);\n}",
+        ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-head label {\n  color: var(--muted-dim);\n}",
+        ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-val {\n  color: #e5c77b;\n  border-color: rgba(245, 158, 11, 0.38);\n}",
+        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb {\n  background: #e2e8f0;",
+        ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb {\n  background: #edd28a;\n  border: 2px solid #090c12;",
+        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb {\n  background: #e2e8f0;",
+        ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb {\n  background: #edd28a;\n  border: 2px solid #090c12;",
     ] {
         assert!(
             style_css.contains(needle),

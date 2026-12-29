@@ -851,16 +851,30 @@ function makeFakeFile(name, textBody = '') {
   );
 
   assert.strictEqual(sw.els.stickyBounceBadge.hidden, false);
-  assert.strictEqual(sw.els.stickyBounceBadge.textContent, `Host: ${hostLineage}`);
+  assert.strictEqual(sw.els.stickyBounceBadge.textContent, `A: ${hostLineage} · B: ${donorLineage}`);
   assert(
-    sw.els.stickyBounceBadge.title.includes(hostLineage) && sw.els.stickyBounceBadge.title.includes(hostFrom),
-    `#sticky-bounce-badge.title must contain full lineage & bounced_from, got: ${sw.els.stickyBounceBadge.title}`
+    sw.els.stickyBounceBadge.title.includes(hostLineage) &&
+      sw.els.stickyBounceBadge.title.includes(hostFrom) &&
+      sw.els.stickyBounceBadge.title.includes(donorLineage) &&
+      sw.els.stickyBounceBadge.title.includes(donorFrom),
+    `#sticky-bounce-badge.title must contain full Host & Donor lineage & bounced_from, got: ${sw.els.stickyBounceBadge.title}`
   );
 
-  // Clearing host slot clears tooltips cleanly
+  // Clearing host slot falls back to Donor-only badge; clearing donor hides badge cleanly
   sw.updateSlotUi('host', null);
   assert.strictEqual(sw.els.hostLineage.hidden, true);
   assert.strictEqual(sw.els.hostLineage.title, '');
+  assert.strictEqual(sw.els.stickyBounceBadge.hidden, false);
+  assert.strictEqual(sw.els.stickyBounceBadge.textContent, `B: ${donorLineage}`);
+  assert(
+    sw.els.stickyBounceBadge.title.includes(donorLineage) &&
+      sw.els.stickyBounceBadge.title.includes(donorFrom),
+    `#sticky-bounce-badge.title must fall back to Donor lineage & bounced_from, got: ${sw.els.stickyBounceBadge.title}`
+  );
+
+  sw.updateSlotUi('donor', null);
+  assert.strictEqual(sw.els.donorLineage.hidden, true);
+  assert.strictEqual(sw.els.donorLineage.title, '');
   assert.strictEqual(sw.els.stickyBounceBadge.hidden, true);
 })();
 "#;
