@@ -200,7 +200,6 @@ fn web_ui_and_readme_round11_contracts() {
         "Stage 3 [Phase 3]",
         "Stage 4 [Phase 2]",
         "Stage 5 [Output]",
-        "psycho.dissonance_gravity",
         "macros.blend_clash",
     ] {
         assert!(
@@ -258,7 +257,8 @@ fn web_ui_and_readme_round11_contracts() {
     ));
 
     // Item 16: Consistent Sub-Bass Lock CLI citation
-    assert!(index_html.contains("(CLI: --sub-lock / --sub-clean).</p>"));
+    assert!(index_html
+        .contains("(CLI: --sub-lock / --sub-clean · JSON: psycho.sub_clean_strength).</p>"));
 
     // Item 17: Bell / Glass Dispersion sub-bass lock anchor note
     assert!(index_html.contains(

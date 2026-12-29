@@ -577,7 +577,10 @@ mod workbench_round8_http_tests {
 
         // 1. Missing file in POST /api/analyze emits explicit "Audio file not found: '...'"
         let missing_path = tmp.0.join("does_not_exist.wav");
-        let missing_body = format!(r#"{{"path":"{}","slot":"host"}}"#, missing_path.display());
+        let missing_body = format!(
+            r#"{{"path":"{}","slot":"host"}}"#,
+            missing_path.to_string_lossy().replace('\\', "\\\\")
+        );
         let (h_miss, b_miss) = post_json(addr, "/api/analyze", &missing_body);
         assert!(h_miss.starts_with("HTTP/1.1 400"));
         let j_miss = MiniJson::parse(std::str::from_utf8(&b_miss).unwrap()).unwrap();
@@ -607,7 +610,10 @@ mod workbench_round8_http_tests {
             encode_wav_bytes(&AudioBuffer::stereo(sr, left, right), ExportBitDepth::Pcm24).unwrap();
         fs::write(&wav_path, wav_bytes).unwrap();
 
-        let ana_body = format!(r#"{{"path":"{}","slot":"host"}}"#, wav_path.display());
+        let ana_body = format!(
+            r#"{{"path":"{}","slot":"host"}}"#,
+            wav_path.to_string_lossy().replace('\\', "\\\\")
+        );
         let (h_ana, b_ana) = post_json(addr, "/api/analyze", &ana_body);
         assert!(h_ana.starts_with("HTTP/1.1 200 OK"));
         let j_ana = MiniJson::parse(std::str::from_utf8(&b_ana).unwrap()).unwrap();

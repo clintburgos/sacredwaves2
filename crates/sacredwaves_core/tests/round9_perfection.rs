@@ -315,7 +315,7 @@ fn web_ui_round9_contracts() {
     assert!(index_html.contains(
         r#"<label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>"#
     ));
-    assert!(index_html.contains("(Blend-Clash · CLI: --dissonance / --blend-clash)"));
+    assert!(index_html.contains("(Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity)"));
     assert!(
         index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias (Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite)</label>"#)
     );
@@ -346,7 +346,6 @@ fn web_ui_round9_contracts() {
         r#"id="panel-shortcuts-tab" role="tabpanel" aria-labelledby="tab-shortcuts-btn" hidden"#
     ));
     assert!(index_html.contains("<code>--dissonance</code> / <code>--blend-clash</code>"));
-    assert!(!index_html.contains("psycho.dissonance_gravity"));
     assert!(!index_html.contains("macros.blend_clash"));
 
     // 2. style.css contracts (P17, P22, P27, P30)

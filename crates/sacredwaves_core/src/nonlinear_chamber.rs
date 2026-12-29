@@ -21,13 +21,16 @@ pub fn collect_sculpt_warnings(params: &SculptParams) -> Vec<&'static str> {
             "Hits Squeeze Override (--hits-squeeze) is bypassed while Keep Drum Snap (--bypass-hits-squeeze) is enabled; pass --no-bypass-hits-squeeze or uncheck Keep Drum Snap",
         );
     }
-    if n.preserve_transient_crest
-        && n.transient_nonlinear == 0.0
-        && n.hits_warmth.unwrap_or(0.0) > 0.0
-    {
-        warnings.push(
-            "Hits Warmth Override (--hits-warmth) > 0 overrides Hits FX Mix (--hits-fx) = 0 while Keep Drum Snap (--bypass-hits-squeeze) is enabled; clear Hits Warmth Override for dry Hits",
-        );
+    if n.transient_nonlinear == 0.0 && n.hits_warmth.unwrap_or(0.0) > 0.0 {
+        if n.preserve_transient_crest {
+            warnings.push(
+                "Hits Warmth Override (--hits-warmth) > 0 overrides Hits FX Mix (--hits-fx) = 0 while Keep Drum Snap (--bypass-hits-squeeze) is enabled; clear Hits Warmth Override for dry Hits",
+            );
+        } else {
+            warnings.push(
+                "Hits Warmth Override (--hits-warmth) > 0 overrides Hits FX Mix (--hits-fx) = 0; clear Hits Warmth Override for dry Hits",
+            );
+        }
     }
     warnings
 }
@@ -1183,5 +1186,32 @@ mod tests {
             }
             prev_hits = hits_rms;
         }
+    }
+
+    #[test]
+    fn collect_sculpt_warnings_covers_hits_warmth_with_and_without_keep_drum_snap() {
+        let mut with_snap = SculptParams::default();
+        with_snap.nonlinear.preserve_transient_crest = true;
+        with_snap.nonlinear.transient_nonlinear = 0.0;
+        with_snap.nonlinear.hits_warmth = Some(1.2);
+        let w_snap = collect_sculpt_warnings(&with_snap);
+        assert!(w_snap.contains(
+            &"Hits Warmth Override (--hits-warmth) > 0 overrides Hits FX Mix (--hits-fx) = 0 while Keep Drum Snap (--bypass-hits-squeeze) is enabled; clear Hits Warmth Override for dry Hits"
+        ));
+
+        let mut without_snap = SculptParams::default();
+        without_snap.nonlinear.preserve_transient_crest = false;
+        without_snap.nonlinear.transient_nonlinear = 0.0;
+        without_snap.nonlinear.hits_warmth = Some(1.2);
+        let w_nosnap = collect_sculpt_warnings(&without_snap);
+        assert!(w_nosnap.contains(
+            &"Hits Warmth Override (--hits-warmth) > 0 overrides Hits FX Mix (--hits-fx) = 0; clear Hits Warmth Override for dry Hits"
+        ));
+
+        let mut zero_override = SculptParams::default();
+        zero_override.nonlinear.preserve_transient_crest = false;
+        zero_override.nonlinear.transient_nonlinear = 0.0;
+        zero_override.nonlinear.hits_warmth = Some(0.0);
+        assert!(collect_sculpt_warnings(&zero_override).is_empty());
     }
 }

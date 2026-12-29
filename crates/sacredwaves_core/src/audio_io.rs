@@ -444,6 +444,37 @@ fn load_wav_file(path: &Path) -> Result<AudioBuffer, SculptError> {
     decode_with_symphonia(Box::new(file), Some("wav"))
 }
 
+fn format_external_decode_error(
+    base_reason: &str,
+    ffmpeg_ran: bool,
+    ffmpeg_no_audio: bool,
+) -> String {
+    let has_ext_list = base_reason.contains(".wav") && base_reason.contains(".opus");
+    let ext_hint = if has_ext_list {
+        ""
+    } else {
+        " (.wav, .m4a, .mp4, .flac, .aif, .aiff, .mp3, .caf, .aac, .ogg, .opus)"
+    };
+    if ffmpeg_no_audio
+        || (ffmpeg_ran
+            && base_reason
+                .to_ascii_lowercase()
+                .contains("no supported audio track"))
+    {
+        format!(
+            "{base_reason}; external fallback (afconvert/ffmpeg) confirmed container has no audio stream (video-only or empty container){ext_hint}"
+        )
+    } else if ffmpeg_ran {
+        format!(
+            "{base_reason}; external fallback (afconvert/ffmpeg) failed — verify the file is valid audio{ext_hint}"
+        )
+    } else {
+        format!(
+            "{base_reason}; external fallback (afconvert/ffmpeg) failed — verify the file is valid audio{ext_hint} or install ffmpeg"
+        )
+    }
+}
+
 fn decode_via_external_tool(
     input_path: &Path,
     original_err: SculptError,
@@ -463,6 +494,8 @@ fn decode_via_external_tool(
         }
     }
 
+    let mut ffmpeg_ran = false;
+    let mut ffmpeg_no_audio = false;
     if let Ok(output) = Command::new("ffmpeg")
         .args(["-y", "-v", "error", "-i"])
         .arg(input_path)
@@ -470,6 +503,14 @@ fn decode_via_external_tool(
         .arg(tmp_wav.path())
         .output()
     {
+        ffmpeg_ran = true;
+        let stderr_lower = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        if stderr_lower.contains("does not contain any stream")
+            || stderr_lower.contains("matches no streams")
+            || stderr_lower.contains("output file is empty")
+        {
+            ffmpeg_no_audio = true;
+        }
         if output.status.success() && tmp_wav.path().exists() {
             return load_wav_file(tmp_wav.path());
         }
@@ -479,16 +520,11 @@ fn decode_via_external_tool(
         SculptError::Decode(msg) => msg,
         other => other.to_string(),
     };
-    let message = if base_reason.contains(".wav") && base_reason.contains(".opus") {
-        format!(
-            "{base_reason}; external fallback (afconvert/ffmpeg) failed — verify the file is valid audio or install ffmpeg"
-        )
-    } else {
-        format!(
-            "{base_reason}; external fallback (afconvert/ffmpeg) failed — verify the file is valid audio (.wav, .m4a, .mp4, .flac, .aif, .aiff, .mp3, .caf, .aac, .ogg, .opus) or install ffmpeg"
-        )
-    };
-    Err(SculptError::Decode(message))
+    Err(SculptError::Decode(format_external_decode_error(
+        &base_reason,
+        ffmpeg_ran,
+        ffmpeg_no_audio,
+    )))
 }
 
 fn sanitize_sample(x: f64) -> f64 {
@@ -1145,5 +1181,51 @@ mod tests {
             !err_msg.contains("external fallback"),
             "native decoder must not invoke external fallback: {err_msg}"
         );
+    }
+
+    #[test]
+    fn format_external_decode_error_distinguishes_ffmpeg_presence_and_no_audio_streams() {
+        let symphonia_list = "unrecognized or unsupported audio format; supported extensions: .wav, .m4a, .mp4, .flac, .aif, .aiff, .mp3, .caf, .aac, .ogg, .opus";
+
+        for base in [
+            "codec init failed",
+            "no supported audio track found",
+            symphonia_list,
+        ] {
+            let missing_ff = format_external_decode_error(base, false, false);
+            assert!(
+                missing_ff.contains("or install ffmpeg"),
+                "expected install hint when ffmpeg did not run: {missing_ff}"
+            );
+            assert_eq!(missing_ff.matches(".wav").count(), 1);
+            assert_eq!(missing_ff.matches(".opus").count(), 1);
+
+            let ran_failed = format_external_decode_error(base, true, false);
+            assert!(
+                !ran_failed.contains("or install ffmpeg"),
+                "must omit install hint when ffmpeg ran: {ran_failed}"
+            );
+            assert_eq!(ran_failed.matches(".wav").count(), 1);
+            assert_eq!(ran_failed.matches(".opus").count(), 1);
+
+            let ran_no_audio = format_external_decode_error(base, true, true);
+            assert!(
+                ran_no_audio.contains("has no audio stream (video-only or empty container)"),
+                "expected video-only/empty message: {ran_no_audio}"
+            );
+            assert!(!ran_no_audio.contains("or install ffmpeg"));
+            assert_eq!(ran_no_audio.matches(".wav").count(), 1);
+            assert_eq!(ran_no_audio.matches(".opus").count(), 1);
+        }
+
+        let no_track_with_ffmpeg =
+            format_external_decode_error("no supported audio track found", true, false);
+        assert!(
+            no_track_with_ffmpeg.contains("has no audio stream (video-only or empty container)"),
+            "expected no-audio-stream message when base_reason says no supported audio track and ffmpeg ran: {no_track_with_ffmpeg}"
+        );
+        assert!(!no_track_with_ffmpeg.contains("or install ffmpeg"));
+        assert_eq!(no_track_with_ffmpeg.matches(".wav").count(), 1);
+        assert_eq!(no_track_with_ffmpeg.matches(".opus").count(), 1);
     }
 }

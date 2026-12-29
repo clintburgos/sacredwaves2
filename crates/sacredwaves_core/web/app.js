@@ -999,7 +999,7 @@
       const isBypassedSlider =
         Boolean(row.closest(".chamber-panel.is-bypassed")) &&
         !row.classList.contains("is-bypass-exempt");
-      const fillColor = isBypassedSlider ? "#64748b" : "#fbbf24";
+      const fillColor = isBypassedSlider ? "#d5deea" : "#fbbf24";
       const loStop = `calc(7.5px + (100% - 15px) * ${loRatio.toFixed(6)})`;
       const hiStop = `calc(7.5px + (100% - 15px) * ${hiRatio.toFixed(6)})`;
       input.style.background = `linear-gradient(to right, #586d8e 0%, #586d8e ${loStop}, ${fillColor} ${loStop}, ${fillColor} ${hiStop}, #586d8e ${hiStop}, #586d8e 100%)`;
@@ -3992,6 +3992,10 @@
   async function uploadSlotFile(slot, file, overrideMaxSec = null) {
     if (!file) return;
     clearError();
+    if (file.size === 0) {
+      showError(`File '${file.name}' is empty (0 bytes) — choose a non-empty audio file.`);
+      return;
+    }
     const parts = file.name.split(".");
     const ext = parts.length > 1 ? parts.pop().toLowerCase() : "";
     if (ext && !ALLOWED_EXTS.has(ext)) {
@@ -7838,6 +7842,11 @@
       ev.preventDefault();
       ev.stopPropagation();
       setDrag(false);
+      const entry = ev.dataTransfer?.items?.[0]?.webkitGetAsEntry?.();
+      if (entry?.isDirectory) {
+        showError("Cannot load a folder — drop an audio file (.wav, .m4a, .flac, .mp3, ...) or a .json patch file.");
+        return;
+      }
       const file = ev.dataTransfer?.files?.[0];
       if (!file) return;
       if (file.name.toLowerCase().endsWith(".json")) {
@@ -8026,6 +8035,11 @@
     });
     window.addEventListener("drop", (ev) => {
       ev.preventDefault();
+      const entry = ev.dataTransfer?.items?.[0]?.webkitGetAsEntry?.();
+      if (entry?.isDirectory) {
+        showError("Cannot load a folder — drop an audio file (.wav, .m4a, .flac, .mp3, ...) or a .json patch file.");
+        return;
+      }
       const file = ev.dataTransfer?.files?.[0];
       if (!file) return;
       if (file.name.toLowerCase().endsWith(".json")) {
@@ -8681,9 +8695,17 @@
       if (!input) continue;
 
       let beforeDrag = null;
+      let downX = 0;
+      let downTime = 0;
+      let inputCount = 0;
+      let wasDragged = false;
       input.addEventListener("pointerdown", (ev) => {
         if (!ev.shiftKey && !ev.altKey) {
           const now = Date.now();
+          downX = ev.clientX ?? 0;
+          downTime = now;
+          inputCount = 0;
+          wasDragged = false;
           if (state.lastTrackUndoParam !== row.dataset.param || now - state.lastTrackUndoTime > 500) {
             state.gestureUndoBaseLen = state.undoStack.length;
             state.gestureStartSnap = JSON.stringify(collectRawState());
@@ -8693,19 +8715,34 @@
           beforeDrag = JSON.stringify(collectRawState());
         }
       });
+      input.addEventListener("pointermove", (ev) => {
+        if (beforeDrag !== null && Math.abs((ev.clientX ?? downX) - downX) >= 3) {
+          wasDragged = true;
+        }
+      });
       input.addEventListener("change", () => {
         if (beforeDrag) {
           const after = JSON.stringify(collectRawState());
           if (beforeDrag !== after) {
             pushUndoSnapshot(beforeDrag);
-            state.lastTrackUndoTime = Date.now();
-            state.lastTrackUndoParam = row.dataset.param;
+            if (wasDragged || Date.now() - downTime >= 250) {
+              state.gestureStartSnap = null;
+              state.lastTrackUndoTime = 0;
+            } else {
+              state.lastTrackUndoTime = Date.now();
+              state.lastTrackUndoParam = row.dataset.param;
+            }
           }
-          beforeDrag = null;
         }
+        beforeDrag = null;
+        wasDragged = false;
+        inputCount = 0;
       });
 
       input.addEventListener("input", () => {
+        if (beforeDrag !== null && ++inputCount > 1) {
+          wasDragged = true;
+        }
         const param = row.dataset.param;
         delete row.dataset.exactModelVal;
         input.step = CURVED_PARAMS[param]

@@ -1351,8 +1351,6 @@ impl AnatomyOperator for UnifiedAnatomyOperator {
         let step2 = crate::psychoacoustics::apply_psychoacoustics(
             &step1,
             &effective_psycho,
-            effective_diss,
-            effective_sub_clean,
             params.extreme_physics,
         );
 

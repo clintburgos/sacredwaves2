@@ -402,6 +402,14 @@ body {
   color: var(--muted);
 }
 
+.bc-item,
+.ob-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
 .bc-step {
   display: inline-flex;
   align-items: center;
@@ -2202,6 +2210,25 @@ kbd {
   }
 }
 
+@media (max-width: 1260px) {
+  .signal-breadcrumb {
+    padding: 6px 10px;
+    gap: 4px;
+  }
+  .bc-item,
+  .ob-step {
+    gap: 4px;
+  }
+  .bc-step {
+    padding: 3px 6px;
+    font-size: 10.5px;
+  }
+  .bc-state {
+    font-size: 9.5px;
+    padding: 1px 4px;
+  }
+}
+
 @media (max-width: 1180px) {
   .topbar,
   .topbar-controls,
@@ -2241,12 +2268,20 @@ kbd {
   }
 }
 
+@media (max-width: 900px) {
+  .export-group {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+  }
+  #export-filename {
+    flex: 1 1 110px;
+    min-width: 90px;
+  }
+}
+
 @media (max-width: 820px) {
   .subtitle {
     white-space: normal;
-  }
-  .export-group {
-    flex-wrap: wrap;
   }
   .grid-top,
   .telemetry-grid,
@@ -2272,6 +2307,12 @@ kbd {
   .playhead-wrap,
   #playhead-scrub {
     min-width: 0;
+  }
+}
+
+@media (max-width: 540px) {
+  .export-group {
+    flex-wrap: wrap;
   }
 }
 

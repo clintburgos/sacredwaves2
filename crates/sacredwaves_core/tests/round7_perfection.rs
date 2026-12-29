@@ -229,7 +229,6 @@ fn web_ui_round7_contracts_wcag_warmth_focus_solo_bypass_waveform_and_rehydratio
         "Stage 1 [Phase 4]",
         "Stage 3 [Phase 3]",
         "Stage 4 [Phase 2]",
-        "psycho.dissonance_gravity",
     ] {
         assert!(
             !index_html.contains(internal_label),

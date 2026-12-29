@@ -759,17 +759,15 @@ pub fn apply_sub_mono_fold(anatomy: &mut SoundAnatomy, cutoff_hz: f64) {
     anatomy.tonal.tracks.extend(cloned_tracks);
 }
 
-/// Applies all Phase 3 psychoacoustic & cochlear illusion transforms:
-/// 1) Stereo-pooled sensory-dissonance gravity (`>= sub_clean_cutoff_hz`)
-/// 2) Clean-sub lock (`< sub_clean_cutoff_hz`, before missing-fundamental so `2f0..4f0` stay intact)
+/// Applies all Phase 3 psychoacoustic & cochlear illusion transforms using canonical `psycho` parameters:
+/// 1) Stereo-pooled sensory-dissonance gravity (`psycho.dissonance_gravity`, `>= sub_clean_cutoff_hz`)
+/// 2) Clean-sub lock (`psycho.sub_clean_strength`, `< sub_clean_cutoff_hz`, before missing-fundamental so `2f0..4f0` stay intact)
 /// 3) Missing-fundamental harmonic illusion (`2*f0, 3*f0, 4*f0` for `f0 in [28..160] Hz`)
 /// 4) Critical-band roughness trajectories (`>= sub_clean_cutoff_hz`)
 /// 5) Optional stereo sub mono-fold (`< sub_clean_cutoff_hz`)
 pub fn apply_psychoacoustics(
     anatomy: &SoundAnatomy,
     psycho: &PsychoParams,
-    blend_clash: f64,
-    sub_lock: f64,
     extreme_physics: bool,
 ) -> SoundAnatomy {
     let mut out = anatomy.clone();
@@ -780,31 +778,18 @@ pub fn apply_psychoacoustics(
         100.0
     };
 
-    let sub_lock_clean = if sub_lock.is_finite() { sub_lock } else { 0.0 };
-    let psycho_sub_clean = if psycho.sub_clean_strength.is_finite() {
-        psycho.sub_clean_strength
+    let effective_sub_clean = if psycho.sub_clean_strength.is_finite() {
+        psycho.sub_clean_strength.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let effective_sub_clean = sub_lock_clean.max(psycho_sub_clean).clamp(0.0, 1.0);
 
     let max_diss = if extreme_physics { 3.0 } else { 1.0 };
-    let clash_clean = if blend_clash.is_finite() {
-        blend_clash
+    let effective_dissonance = if psycho.dissonance_gravity.is_finite() {
+        psycho.dissonance_gravity.clamp(-max_diss, max_diss)
     } else {
         0.0
     };
-    let gravity_clean = if psycho.dissonance_gravity.is_finite() {
-        psycho.dissonance_gravity
-    } else {
-        0.0
-    };
-    let effective_dissonance = if gravity_clean != 0.0 || clash_clean == 0.0 {
-        gravity_clean
-    } else {
-        clash_clean
-    }
-    .clamp(-max_diss, max_diss);
 
     // 1) Continuous sensory-dissonance gravity (never touches < cutoff_hz).
     if effective_dissonance != 0.0 {
@@ -1008,7 +993,7 @@ mod tests {
             sub_clean_strength: 1.0,
             ..Default::default()
         };
-        let out_cons = apply_psychoacoustics(&anatomy, &p_cons, 0.0, 1.0, false);
+        let out_cons = apply_psychoacoustics(&anatomy, &p_cons, false);
         let d_cons = (out_cons.tonal.tracks[2].points[0].erb_smooth
             - out_cons.tonal.tracks[1].points[0].erb_smooth)
             .abs();
@@ -1025,7 +1010,7 @@ mod tests {
             sub_clean_strength: 1.0,
             ..Default::default()
         };
-        let out_clash = apply_psychoacoustics(&anatomy, &p_clash, 0.0, 1.0, false);
+        let out_clash = apply_psychoacoustics(&anatomy, &p_clash, false);
         let d_clash = (out_clash.tonal.tracks[2].points[0].erb_smooth
             - out_clash.tonal.tracks[1].points[0].erb_smooth)
             .abs();
@@ -1068,7 +1053,7 @@ mod tests {
             missing_fundamental: 0.5,
             ..Default::default()
         };
-        let out = apply_psychoacoustics(&anatomy, &psycho, 0.0, 0.0, false);
+        let out = apply_psychoacoustics(&anatomy, &psycho, false);
 
         // Pre-existing f0 partial remains 100% unattenuated while synthesized 2f0/3f0/4f0 carry `comp`.
         let sum_before = 0.8_f64;
@@ -1105,8 +1090,6 @@ mod tests {
                 missing_fundamental: 1.0,
                 ..Default::default()
             },
-            0.0,
-            0.0,
             false,
         );
         assert_eq!(deep_out.tonal.tracks.len(), 4);
@@ -1152,7 +1135,7 @@ mod tests {
             roughness_boost: 1.5,
             ..Default::default()
         };
-        let out = apply_psychoacoustics(&anatomy, &psycho, 0.0, 0.0, false);
+        let out = apply_psychoacoustics(&anatomy, &psycho, false);
 
         for pt in &out.tonal.tracks[0].points {
             assert_eq!(pt.amp_drift, 0.0);
@@ -1210,7 +1193,7 @@ mod tests {
         let anatomy = make_test_anatomy(vec![t1, t2], 1);
 
         // Default params = exact mathematical identity.
-        let id_out = apply_psychoacoustics(&anatomy, &PsychoParams::default(), 0.0, 0.0, false);
+        let id_out = apply_psychoacoustics(&anatomy, &PsychoParams::default(), false);
         assert_eq!(id_out.tonal.tracks.len(), anatomy.tonal.tracks.len());
         for (a, b) in anatomy.tonal.tracks.iter().zip(id_out.tonal.tracks.iter()) {
             for (pa, pb) in a.points.iter().zip(b.points.iter()) {
@@ -1225,10 +1208,11 @@ mod tests {
         let p = PsychoParams {
             dissonance_gravity: -5.0,
             roughness_boost: 10.0,
+            sub_clean_strength: 0.5,
             ..Default::default()
         };
-        let clamped_out = apply_psychoacoustics(&anatomy, &p, -5.0, 0.5, false);
-        let extreme_out = apply_psychoacoustics(&anatomy, &p, -5.0, 0.5, true);
+        let clamped_out = apply_psychoacoustics(&anatomy, &p, false);
+        let extreme_out = apply_psychoacoustics(&anatomy, &p, true);
         for (i, tr) in clamped_out.tonal.tracks.iter().enumerate() {
             let orig = anatomy.tonal.tracks[i].points[0].erb_smooth;
             let disp = (tr.points[0].erb_smooth - orig).abs();
@@ -1279,20 +1263,17 @@ mod tests {
                 dissonance_gravity: 0.5,
                 ..Default::default()
             },
-            0.0,
-            0.0,
             false,
         );
-        // When both dissonance_gravity and blend_clash are non-zero, dissonance_gravity takes precedence.
-        let out_both = apply_psychoacoustics(
+        // When both psycho.dissonance_gravity and legacy macros.blend_clash are non-zero,
+        // UnifiedAnatomyOperator gives canonical psycho.dissonance_gravity precedence.
+        let mut precedence_params = crate::SculptParams::default();
+        precedence_params.psycho.dissonance_gravity = 0.5;
+        precedence_params.macros.blend_clash = -1.0;
+        let out_both = crate::AnatomyOperator::apply(
+            &crate::UnifiedAnatomyOperator::new(),
             &anatomy,
-            &PsychoParams {
-                dissonance_gravity: 0.5,
-                ..Default::default()
-            },
-            -1.0,
-            0.0,
-            false,
+            &precedence_params,
         );
         assert!(
             (out_both.tonal.tracks[0].points[0].erb_smooth

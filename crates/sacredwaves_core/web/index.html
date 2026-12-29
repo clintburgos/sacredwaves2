@@ -39,11 +39,9 @@
     <section class="onboarding-banner" id="onboarding-banner" aria-label="Quickstart Guide">
       <div class="onboarding-steps">
         <span class="ob-badge">QUICKSTART</span>
-        <span><strong>Step 1:</strong> Load a built-in demo or drop audio into Slot A.</span>
-        <span aria-hidden="true">→</span>
-        <span><strong>Step 2:</strong> Pick a Sculpt Preset or tweak the 5 stages below.</span>
-        <span aria-hidden="true">→</span>
-        <span><strong>Step 3:</strong> Audition Dry, Wet, or What Changed (subtracts Original from Sculpted so silence = zero change), solo layers, bounce, or download WAV.</span>
+        <span class="ob-step"><span><strong>Step 1:</strong> Load a built-in demo or drop audio into Slot A.</span><span aria-hidden="true">→</span></span>
+        <span class="ob-step"><span><strong>Step 2:</strong> Pick a Sculpt Preset or tweak the 5 stages below.</span><span aria-hidden="true">→</span></span>
+        <span class="ob-step"><span><strong>Step 3:</strong> Audition Dry, Wet, or What Changed (subtracts Original from Sculpted so silence = zero change), solo layers, bounce, or download WAV.</span></span>
       </div>
       <div class="onboarding-actions">
         <button type="button" id="load-demo-cta" class="btn btn-primary btn-compact">Load &amp; Play Built-in Demo</button>
@@ -85,30 +83,40 @@
 
     <!-- Signal Flow Region (Matches Exact DSP Execution Order: Stage 1 -> 2 -> 3 -> 4 -> 5) -->
     <nav class="signal-breadcrumb" aria-label="Signal Flow Stage Navigation">
-      <button type="button" class="bc-step" data-stage-target="chimera-panel" data-stage-key="chimera" title="Stage 1: Blend tone shape, vibrato, drum hits, or dust from Donor onto Host">
-        <span class="bc-label">Stage 1: Source Blend</span>
-        <span class="bc-state" id="bc-state-chimera">Standby</span>
-      </button>
-      <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-macros" data-stage-key="macros" title="Stage 2: Adjust pitch, time stretch, brightness tilt, and Body/Hits/Dust mix">
-        <span class="bc-label">Stage 2: Pitch, Time &amp; 3-Layer Mix</span>
-        <span class="bc-state" id="bc-state-macros">Active</span>
-      </button>
-      <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho" title="Stage 3: Lock sub-bass clean and shape chord smoothness vs. clash">
-        <span class="bc-label">Stage 3: Bass &amp; Chord Polish</span>
-        <span class="bc-state" id="bc-state-psycho">Active</span>
-      </button>
-      <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-nonlinear" data-stage-key="nonlinear" title="Stage 4: Add per-band compression, tape/tube warmth, glitch steps, and ducking">
-        <span class="bc-label">Stage 4: Squeeze, Warmth &amp; Lo-Fi Grit</span>
-        <span class="bc-state" id="bc-state-nonlinear">Active</span>
-      </button>
-      <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-output" data-stage-key="output" title="Stage 5: Set master output volume and soft-ceiling headroom">
-        <span class="bc-label">Stage 5: Output Trim</span>
-        <span class="bc-state" id="bc-state-output">Active</span>
-      </button>
+      <span class="bc-item">
+        <button type="button" class="bc-step" data-stage-target="chimera-panel" data-stage-key="chimera" title="Stage 1: Blend tone shape, vibrato, drum hits, or dust from Donor onto Host">
+          <span class="bc-label">Stage 1: Source Blend</span>
+          <span class="bc-state" id="bc-state-chimera">Standby</span>
+        </button>
+        <span class="bc-arrow" aria-hidden="true">→</span>
+      </span>
+      <span class="bc-item">
+        <button type="button" class="bc-step" data-stage-target="chamber-macros" data-stage-key="macros" title="Stage 2: Adjust pitch, time stretch, brightness tilt, and Body/Hits/Dust mix">
+          <span class="bc-label">Stage 2: Pitch, Time &amp; 3-Layer Mix</span>
+          <span class="bc-state" id="bc-state-macros">Active</span>
+        </button>
+        <span class="bc-arrow" aria-hidden="true">→</span>
+      </span>
+      <span class="bc-item">
+        <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho" title="Stage 3: Lock sub-bass clean and shape chord smoothness vs. clash">
+          <span class="bc-label">Stage 3: Bass &amp; Chord Polish</span>
+          <span class="bc-state" id="bc-state-psycho">Active</span>
+        </button>
+        <span class="bc-arrow" aria-hidden="true">→</span>
+      </span>
+      <span class="bc-item">
+        <button type="button" class="bc-step" data-stage-target="chamber-nonlinear" data-stage-key="nonlinear" title="Stage 4: Add per-band compression, tape/tube warmth, glitch steps, and ducking">
+          <span class="bc-label">Stage 4: Squeeze, Warmth &amp; Lo-Fi Grit</span>
+          <span class="bc-state" id="bc-state-nonlinear">Active</span>
+        </button>
+        <span class="bc-arrow" aria-hidden="true">→</span>
+      </span>
+      <span class="bc-item">
+        <button type="button" class="bc-step" data-stage-target="chamber-output" data-stage-key="output" title="Stage 5: Set master output volume and soft-ceiling headroom">
+          <span class="bc-label">Stage 5: Output Trim</span>
+          <span class="bc-state" id="bc-state-output">Active</span>
+        </button>
+      </span>
     </nav>
 
     <main id="sculpt-controls" tabindex="-1">
@@ -123,7 +131,7 @@
             <div class="slot-head-actions">
               <button type="button" id="play-host-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Host audio">Play Host</button>
               <button type="button" id="download-host-slot-btn" class="btn btn-ghost btn-compact" disabled hidden title="Download current Slot A (Host) WAV (24-bit PCM, or 32-bit Float when >0 dBFS)">Save Slot WAV</button>
-              <button type="button" id="host-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot A Host audio before last bounce (Shift+U)">Undo A (0/3)</button>
+              <button type="button" id="host-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot A Host audio before last Slot A bounce">Undo A (0/3)</button>
               <button type="button" id="swap-slots-btn" class="btn btn-secondary btn-compact" disabled title="Swap Host (A) and Donor (B) in memory (Shift+S)">Swap A ↔ B</button>
               <span class="slot-badge" id="host-badge">Unloaded</span>
             </div>
@@ -181,7 +189,7 @@
               <button type="button" id="enable-chimera-slot-btn" class="btn btn-accent btn-compact" hidden>Enable Source Blend (Chimera Graft)</button>
               <button type="button" id="play-donor-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Donor audio">Play Donor</button>
               <button type="button" id="download-donor-slot-btn" class="btn btn-ghost btn-compact" disabled hidden title="Download current Slot B (Donor) WAV (24-bit PCM, or 32-bit Float when >0 dBFS)">Save Slot WAV</button>
-              <button type="button" id="donor-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot B Donor audio before last bounce (Shift+U)">Undo B (0/3)</button>
+              <button type="button" id="donor-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot B Donor audio before last Slot B bounce">Undo B (0/3)</button>
               <span class="slot-badge" id="donor-badge">Unloaded</span>
             </div>
           </div>
@@ -701,7 +709,7 @@
                   <button type="button" class="s-val" id="v-sub_lock_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Sub-Bass Lock: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-sub_lock_unified" min="0" max="1" step="0.01" value="0" aria-describedby="help-sub_lock_unified">
-                <p class="s-help" id="help-sub_lock_unified">Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid even during heavy chord or lo-fi edits (CLI: --sub-lock / --sub-clean).</p>
+                <p class="s-help" id="help-sub_lock_unified">Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid even during heavy chord or lo-fi edits (CLI: --sub-lock / --sub-clean · JSON: psycho.sub_clean_strength).</p>
               </div>
               <div class="slider-row" data-group="psycho" data-param="sub_clean_cutoff_hz" data-default="100" data-locked="true">
                 <div class="s-head">
@@ -730,7 +738,7 @@
                 <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral (0.00 ERB)</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~ERB readout shows how far chord tones can nudge across ear-spaced pitch bands). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash · CLI: --dissonance / --blend-clash).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~ERB readout shows how far chord tones can nudge across ear-spaced pitch bands). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">
@@ -1087,6 +1095,10 @@
         <section>
           <h3>4. Sub-Bass Lock &amp; 32-bit Float Headroom</h3>
           <p><strong>Sub-Bass Lock</strong> protects frequencies below the cutoff across Stages 2–4 even if Stage 3 is bypassed. When <strong>Bypass Soft-Ceiling Limiter</strong> is checked, export as <strong>32-bit Float WAV</strong> so peaks above 0 dBFS stay unclipped for your DAW.</p>
+        </section>
+        <section>
+          <h3>5. JSON Patch Field Names</h3>
+          <p>Exported JSON patches use canonical field names: <strong>Sub-Bass Lock</strong> → <code>psycho.sub_clean_strength</code>, <strong>Chord Smooth ↔ Clash (Dissonance Gravity)</strong> → <code>psycho.dissonance_gravity</code>, <strong>Tone Brightness Tilt</strong> → <code>macros.tone_body_tilt</code>, and <strong>Warmth Bias</strong> → <code>nonlinear.warmth_asymmetry</code>.</p>
         </section>
       </div>
     </div>

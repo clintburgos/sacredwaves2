@@ -793,12 +793,11 @@ mod http_tests {
         );
         assert!(h_p1.starts_with("HTTP/1.1 200 OK"));
         let j_p1 = MiniJson::parse(std::str::from_utf8(&b_p1).unwrap()).unwrap();
-        assert_eq!(
-            j_p1.get("macros")
-                .and_then(|m| m.get("sub_lock"))
-                .and_then(JsonVal::as_f64),
-            Some(0.0)
-        );
+        assert!(j_p1.get("macros").and_then(|m| m.get("sub_lock")).is_none());
+        assert!(j_p1
+            .get("macros")
+            .and_then(|m| m.get("blend_clash"))
+            .is_none());
         assert_eq!(
             j_p1.get("psycho")
                 .and_then(|p| p.get("sub_clean_strength"))
@@ -813,12 +812,11 @@ mod http_tests {
         );
         assert!(h_p2.starts_with("HTTP/1.1 200 OK"));
         let j_p2 = MiniJson::parse(std::str::from_utf8(&b_p2).unwrap()).unwrap();
-        assert_eq!(
-            j_p2.get("macros")
-                .and_then(|m| m.get("sub_lock"))
-                .and_then(JsonVal::as_f64),
-            Some(0.0)
-        );
+        assert!(j_p2.get("macros").and_then(|m| m.get("sub_lock")).is_none());
+        assert!(j_p2
+            .get("macros")
+            .and_then(|m| m.get("blend_clash"))
+            .is_none());
         assert_eq!(
             j_p2.get("psycho")
                 .and_then(|p| p.get("sub_clean_strength"))
@@ -834,16 +832,11 @@ mod http_tests {
         );
         assert!(h_p3.starts_with("HTTP/1.1 200 OK"));
         let j_p3 = MiniJson::parse(std::str::from_utf8(&b_p3).unwrap()).unwrap();
-        assert!(
-            (j_p3
-                .get("macros")
-                .and_then(|m| m.get("blend_clash"))
-                .and_then(JsonVal::as_f64)
-                .unwrap()
-                - (-0.6))
-                .abs()
-                < 1e-12
-        );
+        assert!(j_p3
+            .get("macros")
+            .and_then(|m| m.get("blend_clash"))
+            .is_none());
+        assert!(j_p3.get("macros").and_then(|m| m.get("sub_lock")).is_none());
         assert!(
             (j_p3
                 .get("psycho")
@@ -862,16 +855,11 @@ mod http_tests {
         );
         assert!(h_p4.starts_with("HTTP/1.1 200 OK"));
         let j_p4 = MiniJson::parse(std::str::from_utf8(&b_p4).unwrap()).unwrap();
-        assert!(
-            (j_p4
-                .get("macros")
-                .and_then(|m| m.get("blend_clash"))
-                .and_then(JsonVal::as_f64)
-                .unwrap()
-                - (-0.8))
-                .abs()
-                < 1e-12
-        );
+        assert!(j_p4
+            .get("macros")
+            .and_then(|m| m.get("blend_clash"))
+            .is_none());
+        assert!(j_p4.get("macros").and_then(|m| m.get("sub_lock")).is_none());
         assert!(
             (j_p4
                 .get("psycho")

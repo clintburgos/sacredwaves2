@@ -231,7 +231,7 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
   ```json
   { "deleted": 1, "remaining": 0 }
   ```
-- **`POST /api/analyze` Request (`200 OK` returns slot telemetry incl. `energy_estimator: "time_domain_pcm"`, unified PCM `profile` & `layer_histograms`, Parseval-IR `ir_profile`, `ir_band_energy_histogram`, `ir_layer_histograms`, `identity_null_db`, `tonal_plus_transient_capture_db`, `significant_partial_count`, `sub_lr_correlation`, `band_lr_correlation`, `band_lr_energy_weights`, `fft_size`, `cli_path`):**
+- **`POST /api/analyze` Request (`200 OK` returns slot telemetry incl. `energy_estimator: "time_domain_pcm"`, unified PCM `profile` & `layer_histograms`, Parseval-IR `ir_profile`, `ir_band_energy_histogram`, `ir_layer_histograms`, `identity_null_db`, `tonal_plus_transient_capture_db`, `significant_partial_count`, `profile.sub_lr_correlation` / `ir_profile.sub_lr_correlation`, `band_lr_correlation`, `band_lr_energy_weights`, `fft_size`, `cli_path`):**
   ```json
   { "path": "demo:corner1", "slot": "host", "max_seconds": 12, "fft_size": 2048 }
   ```

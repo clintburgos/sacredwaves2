@@ -21,7 +21,7 @@ use crate::macro_lenses::{
 use crate::nonlinear_chamber::collect_sculpt_warnings;
 use crate::presets::{
     builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, find_chimera_recipe,
-    find_param_range, find_preset, format_chimera_params_json, format_sculpt_params_json,
+    find_param_range, find_preset, format_canonical_sculpt_params_json, format_chimera_params_json,
     json_escape, json_unescape, merge_sculpt_patch_json_with_warnings, parameter_ranges,
     parse_chimera_params_json, parse_patch_layer_mask, parse_sculpt_patch_json,
     validate_and_merge_chimera_json, validate_and_merge_sculpt_params_json_with_warnings,
@@ -31,7 +31,7 @@ use crate::resynth::{PhaseCoherentSynthesizer, SubCleanLock, SynthesisOptions};
 use crate::types::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams, ExportBitDepth,
     ExtractedMacroProfile, LayerMask, MacroControls, MacroExtractor, MorphologyDecomposer,
-    NonlinearParams, PsychoParams, SculptError, SculptParams, SoundAnatomy, SynthesizeResult,
+    NonlinearParams, SculptError, SculptParams, SoundAnatomy, SynthesizeResult,
 };
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
@@ -936,7 +936,7 @@ fn format_active_patch_json(
     chimera: Option<&ChimeraParams>,
     layer_mask: LayerMask,
 ) -> String {
-    let base = format_sculpt_params_json(params);
+    let base = format_canonical_sculpt_params_json(params);
     let trimmed = base.strip_suffix('}').unwrap_or(&base);
     let mask_json = format!(
         "{{\"tonal\":{},\"transients\":{},\"dust\":{}}}",
@@ -4241,14 +4241,25 @@ fn abbreviate_branch_tail(branch: &str, max_len: usize) -> String {
     if tight_candidate.chars().count() <= max_len {
         return balance_lineage_parens(&tight_candidate);
     }
-    let prefix_raw: String = last_hop.chars().take(max_len - 1).collect();
-    let trimmed = clean_truncated_lineage_prefix(&prefix_raw);
-    let prefix = if trimmed.is_empty() {
-        prefix_raw.as_str()
+    if max_len >= 3 {
+        let prefix_raw: String = last_hop.chars().take(max_len - 2).collect();
+        let trimmed = clean_truncated_lineage_prefix(&prefix_raw);
+        let prefix = if trimmed.is_empty() {
+            prefix_raw.as_str()
+        } else {
+            trimmed
+        };
+        balance_lineage_parens(&format!("…{prefix}…"))
     } else {
-        trimmed
-    };
-    balance_lineage_parens(&format!("…{prefix}"))
+        let prefix_raw: String = last_hop.chars().take(max_len - 1).collect();
+        let trimmed = clean_truncated_lineage_prefix(&prefix_raw);
+        let prefix = if trimmed.is_empty() {
+            prefix_raw.as_str()
+        } else {
+            trimmed
+        };
+        balance_lineage_parens(&format!("…{prefix}"))
+    }
 }
 
 /// Bounds a bounce or chimera lineage string to at most `max_chars` characters while keeping
@@ -4664,59 +4675,8 @@ fn serialize_profile(p: &ExtractedMacroProfile) -> String {
     out
 }
 
-fn json_opt_num(v: Option<f64>) -> String {
-    match v {
-        Some(x) if x.is_finite() => json_num(x),
-        _ => "null".to_string(),
-    }
-}
-
 fn serialize_sculpt_params(p: &SculptParams) -> String {
-    let m: &MacroControls = &p.macros;
-    let n: &NonlinearParams = &p.nonlinear;
-    let y: &PsychoParams = &p.psycho;
-    format!(
-        "{{\"extreme_physics\":{},\"output_gain_db\":{},\"bypass_ceiling\":{},\"macros\":{{\"pitch_shift_erb\":{},\"pitch_shift_semitones\":{},\"dispersion_stretch\":{},\"time_stretch\":{},\"tone_body_tilt\":{},\"micro_drift_scale\":{},\"hit_punch\":{},\"tonal_mix\":{},\"dust_mix\":{},\"sub_lock\":{},\"blend_clash\":{}}},\"nonlinear\":{{\"squeeze_amount\":{},\"squeeze_ratio\":{},\"warmth_drive\":{},\"warmth_asymmetry\":{},\"fracture_steps\":{},\"transient_duck_tonal\":{},\"tonal_excite_dust\":{},\"tonal_nonlinear\":{},\"transient_nonlinear\":{},\"dust_nonlinear\":{},\"duck_dust\":{},\"duck_release_ms\":{},\"preserve_transient_crest\":{},\"body_squeeze\":{},\"hits_squeeze\":{},\"dust_squeeze\":{},\"body_warmth\":{},\"hits_warmth\":{},\"dust_warmth\":{}}},\"psycho\":{{\"dissonance_gravity\":{},\"roughness_boost\":{},\"sub_clean_cutoff_hz\":{},\"sub_clean_strength\":{},\"missing_fundamental\":{},\"sub_mono_fold\":{}}}}}",
-        p.extreme_physics,
-        json_num(p.output_gain_db),
-        p.bypass_ceiling,
-        json_num(m.pitch_shift_erb),
-        json_num(m.pitch_shift_semitones),
-        json_num(m.dispersion_stretch),
-        json_num(m.time_stretch),
-        json_num(m.tone_body_tilt),
-        json_num(m.micro_drift_scale),
-        json_num(m.hit_punch),
-        json_num(m.tonal_mix),
-        json_num(m.dust_mix),
-        json_num(m.sub_lock),
-        json_num(m.blend_clash),
-        json_num(n.squeeze_amount),
-        json_num(n.squeeze_ratio),
-        json_num(n.warmth_drive),
-        json_num(n.warmth_asymmetry),
-        json_num(n.fracture_steps),
-        json_num(n.transient_duck_tonal),
-        json_num(n.tonal_excite_dust),
-        json_num(n.tonal_nonlinear),
-        json_num(n.transient_nonlinear),
-        json_num(n.dust_nonlinear),
-        json_num(n.duck_dust),
-        json_num(n.duck_release_ms),
-        n.preserve_transient_crest,
-        json_opt_num(n.body_squeeze),
-        json_opt_num(n.hits_squeeze),
-        json_opt_num(n.dust_squeeze),
-        json_opt_num(n.body_warmth),
-        json_opt_num(n.hits_warmth),
-        json_opt_num(n.dust_warmth),
-        json_num(y.dissonance_gravity),
-        json_num(y.roughness_boost),
-        json_num(y.sub_clean_cutoff_hz),
-        json_num(y.sub_clean_strength),
-        json_num(y.missing_fundamental),
-        y.sub_mono_fold,
-    )
+    format_canonical_sculpt_params_json(p)
 }
 
 fn serialize_chimera_params(c: &ChimeraParams) -> String {
@@ -7177,17 +7137,27 @@ mod tests {
                 .and_then(JsonValue::as_bool),
             Some(false)
         );
-        assert_eq!(
+        assert!(
             j_pm.get("macros")
                 .and_then(|m| m.get("blend_clash"))
-                .and_then(JsonValue::as_f64),
-            Some(0.35)
+                .is_none(),
+            "canonical HTTP patch JSON must omit macros.blend_clash"
+        );
+        assert!(
+            j_pm.get("macros").and_then(|m| m.get("sub_lock")).is_none(),
+            "canonical HTTP patch JSON must omit macros.sub_lock"
         );
         assert_eq!(
             j_pm.get("psycho")
                 .and_then(|p| p.get("dissonance_gravity"))
                 .and_then(JsonValue::as_f64),
             Some(0.35)
+        );
+        assert_eq!(
+            j_pm.get("psycho")
+                .and_then(|p| p.get("sub_clean_strength"))
+                .and_then(JsonValue::as_f64),
+            Some(1.0)
         );
 
         let (h_gp, b_gp) =
@@ -7888,5 +7858,34 @@ mod tests {
             tight.contains("…LoFi Body") || tight.contains("…-> LoFi Body"),
             "expected tail-preserving truncation in '{tight}'"
         );
+    }
+
+    #[test]
+    fn abbreviate_branch_tail_uses_dual_ellipsis_and_bounds_lengths_0_to_30() {
+        let branch = "02_inharmonic_glass_bell -> LoFi Body (#2)";
+        for max_len in 0..=30 {
+            let out = abbreviate_branch_tail(branch, max_len);
+            let char_len = out.chars().count();
+            assert!(
+                char_len <= max_len,
+                "max_len={max_len} exceeded: len={char_len}, out={out}"
+            );
+            assert!(
+                has_balanced_parens(&out),
+                "unbalanced parens for max_len={max_len}: {out}"
+            );
+            match max_len {
+                0 => assert_eq!(out, ""),
+                1 => assert_eq!(out, "…"),
+                2 => assert!(out.starts_with('…') && !out.ends_with('…'), "out={out}"),
+                3..=14 => assert!(
+                    out.starts_with('…') && out.ends_with('…'),
+                    "expected dual-ellipsis for max_len={max_len}, got {out}"
+                ),
+                _ => {}
+            }
+        }
+        assert_eq!(abbreviate_branch_tail(branch, 10), "…LoFi Bod…");
+        assert_eq!(abbreviate_branch_tail(branch, 13), "…LoFi Body…");
     }
 }
