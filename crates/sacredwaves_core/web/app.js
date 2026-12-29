@@ -229,6 +229,7 @@
     gestureUndoBaseLen: 0,
     gestureStartSnap: null,
     snapshots: { A: null, B: null },
+    slotMutationBusy: false,
     lastFailedAction: null,
     pendingClipExportAction: null,
     isScrubbingPlayhead: false,
@@ -2437,7 +2438,7 @@
       if (isCeilingEffectivelyBypassed()) {
         if (o.peakDbfs > 0.0 || o.over0dbfsSamples > 0) {
           const overs = o.over0dbfsSamples || o.ceilingSamples || 0;
-          els.gsCeiling.textContent = `OVER 0 dBFS (+${Math.max(0, o.peakDbfs).toFixed(1)} dB · ${overs} overs — use 32-bit Float)`;
+          els.gsCeiling.textContent = `OVER 0 dBFS (+${Math.max(0, o.peakDbfs).toFixed(1)} dB · ${overs} ${overs === 1 ? "over" : "overs"} — use 32-bit Float)`;
           els.gsCeiling.className = "gs-badge is-clipping";
         } else {
           els.gsCeiling.textContent = "Bypassed (32-bit Float · Clean <0 dBFS)";
@@ -2449,7 +2450,7 @@
           const prePeak = typeof o.preCeilingPeakDbfs === "number" ? o.preCeilingPeakDbfs : o.peakDbfs;
           const grDb = Math.max(0, prePeak - o.peakDbfs);
           const trimTxt = grDb < 0.05 ? "<0.1 dB trimmed" : `${grDb.toFixed(1)} dB trimmed`;
-          els.gsCeiling.textContent = `Soft-Limited (${limCount} samples · ${trimTxt})`;
+          els.gsCeiling.textContent = `Soft-Limited (${limCount} ${limCount === 1 ? "sample" : "samples"} · ${trimTxt})`;
           els.gsCeiling.className = "gs-badge is-limiting";
         } else {
           els.gsCeiling.textContent = "Safety Peak Limiter (Clean <0 dBFS)";
@@ -3460,11 +3461,12 @@
       }
     }
 
+    const slotBusy = Boolean(state.slotMutationBusy);
     els.playHostRawBtn.disabled = !hasHost;
     els.playDonorRawBtn.disabled = !Boolean(state.donor);
-    els.swapSlotsBtn.disabled = !(hasHost || Boolean(state.donor));
+    els.swapSlotsBtn.disabled = slotBusy || !(hasHost || Boolean(state.donor));
     if (els.chimeraSwapBtn) {
-      els.chimeraSwapBtn.disabled = state.mode !== "chimera" || !(hasHost || Boolean(state.donor));
+      els.chimeraSwapBtn.disabled = slotBusy || state.mode !== "chimera" || !(hasHost || Boolean(state.donor));
     }
 
     // Keep Render Preview & Play active when unloaded so clicking auto-loads demo:corner1_percussive!
@@ -3504,8 +3506,8 @@
 
     els.exportStemsBtn.disabled = !readyToRender;
     if (els.exportStemsZipBtn) els.exportStemsZipBtn.disabled = !readyToRender;
-    els.bounceHostBtn.disabled = !readyToRender;
-    els.bounceDonorBtn.disabled = !readyToRender;
+    els.bounceHostBtn.disabled = slotBusy || !readyToRender;
+    els.bounceDonorBtn.disabled = slotBusy || !readyToRender;
     els.export16Btn.disabled = !readyToRender;
     els.export24Btn.disabled = !readyToRender;
     els.export32Btn.disabled = !readyToRender;
@@ -3523,7 +3525,7 @@
     if (!topUndoSlot) {
       topUndoSlot = hostDepth > 0 ? "host" : donorDepth > 0 ? "donor" : null;
     }
-    els.undoBounceBtn.disabled = !topUndoSlot;
+    els.undoBounceBtn.disabled = slotBusy || !topUndoSlot;
     els.undoBounceBtn.textContent = topUndoSlot === "host"
       ? `Undo Host (${hostDepth}/3)`
       : topUndoSlot === "donor"
@@ -3545,12 +3547,12 @@
 
     if (els.hostUndoBounceBtn) {
       els.hostUndoBounceBtn.hidden = hostDepth === 0;
-      els.hostUndoBounceBtn.disabled = hostDepth === 0;
+      els.hostUndoBounceBtn.disabled = slotBusy || hostDepth === 0;
       els.hostUndoBounceBtn.textContent = `Undo A (${hostDepth}/3)`;
     }
     if (els.donorUndoBounceBtn) {
       els.donorUndoBounceBtn.hidden = donorDepth === 0;
-      els.donorUndoBounceBtn.disabled = donorDepth === 0;
+      els.donorUndoBounceBtn.disabled = slotBusy || donorDepth === 0;
       els.donorUndoBounceBtn.textContent = `Undo B (${donorDepth}/3)`;
     }
 
@@ -3950,8 +3952,12 @@
   }
 
   async function swapSlots() {
-    if (!state.host && !state.donor) return;
+    if (state.slotMutationBusy || (!state.host && !state.donor)) return;
     clearError();
+    state.slotMutationBusy = true;
+    updateActionButtonsState();
+    const swapBtns = [els.swapSlotsBtn, els.chimeraSwapBtn].filter(Boolean);
+    swapBtns.forEach((b) => b.classList.add("is-busy-btn"));
     setStatus("busy", "Swapping Host ↔ Donor...");
     try {
       const res = await fetch("/api/swap", {
@@ -3990,6 +3996,10 @@
       }
     } catch (err) {
       showError(`Swap failed: ${err.message}`, swapSlots);
+    } finally {
+      state.slotMutationBusy = false;
+      swapBtns.forEach((b) => b.classList.remove("is-busy-btn"));
+      updateActionButtonsState();
     }
   }
 
@@ -5006,7 +5016,7 @@
       els.clipWarnDialog
     ) {
       state.pendingClipExportAction = { kind: "wav", depth: bitDepth };
-      els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} samples over 0 dBFS). Exporting ${bitDepth}-bit integer PCM will hard-clip those peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
+      els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} ${overCount === 1 ? "sample" : "samples"} over 0 dBFS). Exporting ${bitDepth}-bit integer PCM will hard-clip those peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
       els.clipWarnDialog.showModal();
       return;
     }
@@ -5113,7 +5123,7 @@
       const peakDb = state.outputTelemetry?.peakDbfs ?? -300;
       if ((overCount > 0 || peakDb > 0) && els.clipWarnDialog) {
         state.pendingClipExportAction = { kind: "stems", depth };
-        els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} samples over 0 dBFS). Exporting ${depth}-bit integer PCM stems may hard-clip hot peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
+        els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} ${overCount === 1 ? "sample" : "samples"} over 0 dBFS). Exporting ${depth}-bit integer PCM stems may hard-clip hot peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
         els.clipWarnDialog.showModal();
         return;
       }
@@ -5180,7 +5190,7 @@
       const peakDb = state.outputTelemetry?.peakDbfs ?? -300;
       if ((overCount > 0 || peakDb > 0) && els.clipWarnDialog) {
         state.pendingClipExportAction = { kind: "stems-zip", depth };
-        els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} samples over 0 dBFS). Exporting ${depth}-bit integer PCM stems (.zip) may hard-clip hot peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
+        els.clipWarnMsg.textContent = `Bypass Soft-Ceiling Limiter is enabled and output peaks reach +${Math.max(0, peakDb).toFixed(1)} dBFS (${overCount} ${overCount === 1 ? "sample" : "samples"} over 0 dBFS). Exporting ${depth}-bit integer PCM stems (.zip) may hard-clip hot peaks. Download 32-bit Float to preserve full headroom, or lower Master Output Gain.`;
         els.clipWarnDialog.showModal();
         return;
       }
@@ -5346,6 +5356,7 @@
     const maskTag = describeLayerMaskTag(currentLayerMask());
     if (state.activePresetSlug) {
       const preset = state.presets.find((p) => p.slug === state.activePresetSlug);
+      const displayName = preset?.name || state.activePresetSlug;
       const soloPresetLayer = LAYER_SOLO_PRESETS[state.activePresetSlug];
       const mod = preset
         ? paramsDiffer(raw.params, preset.params, {
@@ -5362,15 +5373,16 @@
           ? maskTag
           : null;
       if (!mod) {
-        return maskTagToAdd ? `${state.activePresetSlug} (${maskTagToAdd})` : state.activePresetSlug;
+        return maskTagToAdd ? `${displayName} (${maskTagToAdd})` : displayName;
       }
       const tagParts = maskTagToAdd ? [maskTagToAdd, ...edits] : [...edits];
       return tagParts.length > 0
-        ? `${state.activePresetSlug} (${tagParts.join(", ")})`
-        : `${state.activePresetSlug} (modified)`;
+        ? `${displayName} (${tagParts.join(", ")})`
+        : `${displayName} (modified)`;
     }
     if (wasChimera && state.activeRecipeSlug) {
       const recipe = state.chimeraRecipes.find((r) => r.slug === state.activeRecipeSlug);
+      const displayName = recipe?.name || state.activeRecipeSlug;
       const mod = recipe
         ? paramsDiffer(raw.params, recipe.params, {
             baselineExtreme: state.presetBaselineExtreme,
@@ -5383,12 +5395,12 @@
           state.bypassed.output
         : false;
       if (!mod) {
-        return maskTag ? `${state.activeRecipeSlug} (${maskTag})` : state.activeRecipeSlug;
+        return maskTag ? `${displayName} (${maskTag})` : displayName;
       }
       const tagParts = maskTag ? [maskTag, ...edits] : [...edits];
       return tagParts.length > 0
-        ? `${state.activeRecipeSlug} (${tagParts.join(", ")})`
-        : `${state.activeRecipeSlug} (modified)`;
+        ? `${displayName} (${tagParts.join(", ")})`
+        : `${displayName} (modified)`;
     }
     const base = wasChimera ? "Chimera" : "Sculpt";
     const tagParts = maskTag ? [maskTag, ...edits] : [...edits];
@@ -5396,14 +5408,13 @@
   }
 
   async function bounceToSlot(targetSlot) {
-    if (!state.host) return;
+    if (state.slotMutationBusy || !state.host) return;
     if (state.mode === "chimera" && !state.donor) return;
     clearError();
-    const bounceBtns = [els.bounceHostBtn, els.bounceDonorBtn];
-    bounceBtns.forEach((b) => {
-      b.disabled = true;
-      b.classList.add("is-busy-btn");
-    });
+    state.slotMutationBusy = true;
+    updateActionButtonsState();
+    const bounceBtns = [els.bounceHostBtn, els.bounceDonorBtn].filter(Boolean);
+    bounceBtns.forEach((b) => b.classList.add("is-busy-btn"));
     setStatus("busy", `Bouncing into ${targetSlot}...`);
     try {
       const wasChimera = state.mode === "chimera";
@@ -5455,12 +5466,14 @@
     } catch (err) {
       showError(`Bounce failed: ${err.message}`, () => bounceToSlot(targetSlot));
     } finally {
+      state.slotMutationBusy = false;
       bounceBtns.forEach((b) => b.classList.remove("is-busy-btn"));
       updateActionButtonsState();
     }
   }
 
   async function undoBounce(preferredSlot = null) {
+    if (state.slotMutationBusy) return;
     let slot = preferredSlot;
     if (!slot) {
       while (state.bounceOrderStack.length > 0) {
@@ -5483,6 +5496,10 @@
     }
     if (!slot) return;
     clearError();
+    state.slotMutationBusy = true;
+    updateActionButtonsState();
+    const undoBtns = [els.undoBounceBtn, els.hostUndoBounceBtn, els.donorUndoBounceBtn].filter(Boolean);
+    undoBtns.forEach((b) => b.classList.add("is-busy-btn"));
     setStatus("busy", `Undoing bounce on ${slot}...`);
     try {
       const res = await fetch("/api/undo-bounce", {
@@ -5520,6 +5537,10 @@
       }
     } catch (err) {
       showError(`Undo bounce failed: ${err.message}`);
+    } finally {
+      state.slotMutationBusy = false;
+      undoBtns.forEach((b) => b.classList.remove("is-busy-btn"));
+      updateActionButtonsState();
     }
   }
 
@@ -5719,11 +5740,23 @@
     setStatus("ok", statusMsg);
   }
 
+  function clearSnapshotSlot(slotKey, btn) {
+    state.snapshots[slotKey] = null;
+    if (btn) {
+      btn.classList.remove("has-snapshot");
+      btn.removeAttribute("aria-pressed");
+      btn.setAttribute("aria-label", `Save Snapshot ${slotKey}`);
+      btn.textContent = `Snap ${slotKey}`;
+    }
+  }
+
   function handleSnapshot(slotKey, btn) {
     const existing = state.snapshots[slotKey];
     if (!existing) {
       state.snapshots[slotKey] = JSON.stringify(collectRawState());
-      btn.setAttribute("aria-pressed", "true");
+      btn.classList.add("has-snapshot");
+      btn.removeAttribute("aria-pressed");
+      btn.setAttribute("aria-label", `Recall Snapshot ${slotKey} (Shift+Click to overwrite)`);
       btn.textContent = `Snap ${slotKey} ✓`;
       setStatus("ok", `Saved Snapshot ${slotKey}`);
       return;
@@ -5765,16 +5798,18 @@
     const donorHint = sanitizeSlotFilenameHint(state.donor?.path, "<exported_donor.wav>");
     const hostPath = state.host?.cli_path || (hostNeedsExport ? hostHint : "<path/to/host.wav>");
     const donorPath = state.donor?.cli_path || (donorNeedsExport ? donorHint : "<path/to/donor.wav>");
-    const parts = ["sacredwaves"];
+    const subcmd = state.mode === "chimera" ? "chimera" : "sculpt";
+    const posParts =
+      state.mode === "chimera"
+        ? [shellQuote(hostPath), shellQuote(donorPath)]
+        : [shellQuote(hostPath)];
+    const parts = [];
     if (state.mode === "chimera") {
-      parts.push("chimera", shellQuote(hostPath), shellQuote(donorPath));
       parts.push("--align", c.alignment || "loop");
       if (c.body_from_donor) parts.push("--body", String(Number(c.body_from_donor.toFixed(6))));
       if (c.drift_from_donor) parts.push("--drift", String(Number(c.drift_from_donor.toFixed(6))));
       if (c.transients_from_donor) parts.push("--transients", String(Number(c.transients_from_donor.toFixed(6))));
       if (c.dust_from_donor) parts.push("--dust", String(Number(c.dust_from_donor.toFixed(6))));
-    } else {
-      parts.push("sculpt", shellQuote(hostPath));
     }
 
     if (Math.abs(m.micro_drift_scale - 1) > 1e-4) {
@@ -5878,7 +5913,11 @@
       : "24";
     parts.push("--bit-depth", chosenDepth);
 
-    return parts.join(" ");
+    const needsEndOfOptions =
+      hostPath.startsWith("-") || (state.mode === "chimera" && donorPath.startsWith("-"));
+    return needsEndOfOptions
+      ? ["sacredwaves", subcmd, ...parts, "--", ...posParts].join(" ")
+      : ["sacredwaves", subcmd, ...posParts, ...parts].join(" ");
   }
 
   async function copyCliCommand() {
@@ -6011,16 +6050,324 @@
     );
   }
 
-  function mergeSculptParamsObj(base, overlay) {
-    const out = cloneDeep(base || state.defaults || {});
-    if (!overlay || typeof overlay !== "object") return out;
-    if (typeof overlay.extreme_physics === "boolean") out.extreme_physics = overlay.extreme_physics;
-    if (typeof overlay.output_gain_db === "number") out.output_gain_db = overlay.output_gain_db;
-    if (typeof overlay.bypass_ceiling === "boolean") out.bypass_ceiling = overlay.bypass_ceiling;
-    for (const grp of ["macros", "nonlinear", "psycho"]) {
-      if (overlay[grp] && typeof overlay[grp] === "object") {
-        out[grp] = { ...(out[grp] || {}), ...overlay[grp] };
+  const ROOT_READONLY_KEYS = [
+    "aliases",
+    "kind",
+    "slug",
+    "name",
+    "description",
+    "non_default_params",
+    "cli_flags",
+    "equivalent_command",
+    "tool_version",
+    "input_path",
+    "output_path",
+    "render_ms",
+    "sample_rate",
+    "channels",
+    "total_samples",
+    "duration_sec",
+    "rms",
+    "peak",
+    "rms_dbfs",
+    "peak_dbfs",
+    "pre_ceiling_peak_dbfs",
+    "crest_factor_db",
+    "ceiling_samples",
+    "limited_samples",
+    "over_0dbfs_samples",
+    "layer_energies",
+    "layer_percentages",
+    "per_channel",
+    "warnings",
+    "recommended_host_demo",
+    "recommended_donor_demo",
+    "clipped_samples",
+    "quantized_peak_dbfs",
+    "quantized_rms_dbfs",
+    "effective_bit_depth",
+    "parseval_layer_energies",
+    "parseval_layer_percentages",
+    "energy_estimator",
+    "stems",
+    "out_dir",
+    "count",
+    "failed_count",
+    "errors",
+    "renders",
+  ];
+  const ROOT_WRAPPED_KEYS = [
+    "schema_version",
+    "mode",
+    "preset",
+    "recipe",
+    "bit_depth",
+    "layer_mask",
+    "bypassed",
+    "params",
+    "chimera",
+  ];
+  const ROOT_BARE_KEYS = [
+    ...ROOT_WRAPPED_KEYS,
+    "extreme_physics",
+    "output_gain_db",
+    "bypass_ceiling",
+    "macros",
+    "nonlinear",
+    "psycho",
+  ];
+  const PARAMS_KEYS = [
+    "extreme_physics",
+    "output_gain_db",
+    "bypass_ceiling",
+    "macros",
+    "nonlinear",
+    "psycho",
+  ];
+  const MACROS_KEYS = [
+    "pitch_shift_erb",
+    "pitch_shift_semitones",
+    "dispersion_stretch",
+    "time_stretch",
+    "tone_body_tilt",
+    "micro_drift_scale",
+    "hit_punch",
+    "tonal_mix",
+    "dust_mix",
+    "sub_lock",
+    "blend_clash",
+  ];
+  const NONLINEAR_KEYS = [
+    "squeeze_amount",
+    "squeeze_ratio",
+    "warmth_drive",
+    "warmth_asymmetry",
+    "fracture_steps",
+    "transient_duck_tonal",
+    "tonal_excite_dust",
+    "tonal_nonlinear",
+    "transient_nonlinear",
+    "dust_nonlinear",
+    "duck_dust",
+    "duck_release_ms",
+    "preserve_transient_crest",
+    "body_squeeze",
+    "hits_squeeze",
+    "dust_squeeze",
+    "body_warmth",
+    "hits_warmth",
+    "dust_warmth",
+  ];
+  const OPTIONAL_NONLINEAR_KEYS = new Set([
+    "body_squeeze",
+    "hits_squeeze",
+    "dust_squeeze",
+    "body_warmth",
+    "hits_warmth",
+    "dust_warmth",
+  ]);
+  const BOOL_SECTION_KEYS = new Set(["preserve_transient_crest", "sub_mono_fold"]);
+  const PSYCHO_KEYS = [
+    "dissonance_gravity",
+    "roughness_boost",
+    "sub_clean_cutoff_hz",
+    "sub_clean_strength",
+    "missing_fundamental",
+    "sub_mono_fold",
+  ];
+  const CHIMERA_KEYS = [
+    "alignment",
+    "body_from_donor",
+    "drift_from_donor",
+    "transients_from_donor",
+    "dust_from_donor",
+    "extreme_physics",
+  ];
+  const LAYER_MASK_KEYS = ["tonal", "transients", "dust"];
+  const BYPASSED_KEYS = ["macros", "nonlinear", "psycho", "chimera", "output"];
+
+  const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+  function levenshteinDistance(a, b) {
+    const aChars = Array.from(a);
+    const bChars = Array.from(b);
+    const n = bChars.length;
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    let curr = new Array(n + 1).fill(0);
+    for (let i = 0; i < aChars.length; i++) {
+      curr[0] = i + 1;
+      for (let j = 0; j < n; j++) {
+        const cost = aChars[i] === bChars[j] ? 0 : 1;
+        curr[j + 1] = Math.min(curr[j] + 1, prev[j + 1] + 1, prev[j] + cost);
       }
+      [prev, curr] = [curr, prev];
+    }
+    return prev[n];
+  }
+
+  function closestKeyHint(key, candidates) {
+    const q = String(key).toLowerCase();
+    let bestCand = null;
+    let bestDist = Infinity;
+    for (const cand of candidates) {
+      const d = levenshteinDistance(q, cand);
+      if (d < bestDist) {
+        bestDist = d;
+        bestCand = cand;
+      }
+    }
+    const maxDist = Math.min(5, Math.max(2, Math.floor(q.length / 2) + 1));
+    return bestCand !== null && bestDist <= maxDist ? bestCand : null;
+  }
+
+  function validatePatchObjectKeys(obj, allowed, context, checkNested = false) {
+    const allowedSet = new Set(allowed);
+    const nestedGroups = [
+      ["macros", MACROS_KEYS],
+      ["nonlinear", NONLINEAR_KEYS],
+      ["psycho", PSYCHO_KEYS],
+      ["chimera", CHIMERA_KEYS],
+    ];
+    for (const key of Object.keys(obj)) {
+      if (allowedSet.has(key)) continue;
+      if (checkNested) {
+        for (const [section, keys] of nestedGroups) {
+          if (keys.includes(key)) {
+            throw new Error(
+              `Unknown JSON key '${key}' in ${context}; '${key}' must be nested inside '${section}' (did you mean '${section}.${key}'?)`
+            );
+          }
+        }
+        const allRefs = [
+          ...allowed,
+          ...nestedGroups.flatMap(([sec, keys]) => keys.map((k) => `${sec}.${k}`)),
+        ];
+        const hint = closestKeyHint(key, allRefs);
+        if (hint) {
+          throw new Error(`Unknown JSON key '${key}' in ${context} (did you mean '${hint}'?)`);
+        }
+      } else {
+        const hint = closestKeyHint(key, allowed);
+        if (hint) {
+          throw new Error(`Unknown JSON key '${key}' in ${context} (did you mean '${hint}'?)`);
+        }
+      }
+      throw new Error(`Unknown JSON key '${key}' in ${context}`);
+    }
+  }
+
+  function validateAndNormalizeChimeraPatch(chimeraObj) {
+    validatePatchObjectKeys(chimeraObj, CHIMERA_KEYS, "chimera", false);
+    const out = { ...chimeraObj };
+    if (Object.prototype.hasOwnProperty.call(chimeraObj, "alignment")) {
+      const rawAlign = chimeraObj.alignment;
+      if (typeof rawAlign !== "string") {
+        throw new Error("JSON field 'chimera.alignment' must be a string");
+      }
+      const norm = rawAlign.toLowerCase();
+      if (norm === "loop" || norm === "loopdonor" || norm === "loop_donor") {
+        out.alignment = "loop";
+      } else if (
+        norm === "stretch" ||
+        norm === "stretchdonortohost" ||
+        norm === "stretch_donor_to_host"
+      ) {
+        out.alignment = "stretch";
+      } else if (
+        norm === "trim" ||
+        norm === "trimorpadtohost" ||
+        norm === "trim_or_pad_to_host"
+      ) {
+        out.alignment = "trim";
+      } else {
+        throw new Error(
+          `Invalid chimera.alignment '${rawAlign}' (expected loop, stretch, or trim)`
+        );
+      }
+    }
+    for (const k of [
+      "body_from_donor",
+      "drift_from_donor",
+      "transients_from_donor",
+      "dust_from_donor",
+    ]) {
+      if (Object.prototype.hasOwnProperty.call(chimeraObj, k)) {
+        const v = chimeraObj[k];
+        if (typeof v !== "number" || !Number.isFinite(v)) {
+          throw new Error(`JSON field 'chimera.${k}' must be a finite number`);
+        }
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(chimeraObj, "extreme_physics")) {
+      if (typeof chimeraObj.extreme_physics !== "boolean") {
+        throw new Error("JSON field 'chimera.extreme_physics' must be a boolean");
+      }
+    }
+    return out;
+  }
+
+  function validateBooleanSectionMap(obj, allowedKeys, context) {
+    validatePatchObjectKeys(obj, allowedKeys, context, false);
+    for (const k of Object.keys(obj)) {
+      if (typeof obj[k] !== "boolean") {
+        throw new Error(`JSON field '${context}.${k}' must be a boolean`);
+      }
+    }
+  }
+
+  function mergeSculptParamsObj(base, overlay, opts = {}) {
+    const { allowedKeys = PARAMS_KEYS, context = "params" } = opts;
+    const out = cloneDeep(base || state.defaults || {});
+    if (overlay === null || overlay === undefined) return out;
+    if (!isPlainObject(overlay)) {
+      throw new Error(`JSON field '${context}' must be an object`);
+    }
+    validatePatchObjectKeys(overlay, allowedKeys, context, true);
+
+    if (Object.prototype.hasOwnProperty.call(overlay, "extreme_physics")) {
+      if (typeof overlay.extreme_physics !== "boolean") {
+        throw new Error(`JSON field '${context}.extreme_physics' must be a boolean`);
+      }
+      out.extreme_physics = overlay.extreme_physics;
+    }
+    if (Object.prototype.hasOwnProperty.call(overlay, "output_gain_db")) {
+      if (typeof overlay.output_gain_db !== "number" || !Number.isFinite(overlay.output_gain_db)) {
+        throw new Error(`JSON field '${context}.output_gain_db' must be a finite number`);
+      }
+      out.output_gain_db = overlay.output_gain_db;
+    }
+    if (Object.prototype.hasOwnProperty.call(overlay, "bypass_ceiling")) {
+      if (typeof overlay.bypass_ceiling !== "boolean") {
+        throw new Error(`JSON field '${context}.bypass_ceiling' must be a boolean`);
+      }
+      out.bypass_ceiling = overlay.bypass_ceiling;
+    }
+    for (const [grp, keys] of [
+      ["macros", MACROS_KEYS],
+      ["nonlinear", NONLINEAR_KEYS],
+      ["psycho", PSYCHO_KEYS],
+    ]) {
+      if (!Object.prototype.hasOwnProperty.call(overlay, grp) || overlay[grp] === null) continue;
+      const sectionObj = overlay[grp];
+      if (!isPlainObject(sectionObj)) {
+        throw new Error(`JSON field '${grp}' must be an object`);
+      }
+      validatePatchObjectKeys(sectionObj, keys, grp, false);
+      for (const k of Object.keys(sectionObj)) {
+        const v = sectionObj[k];
+        if (grp === "nonlinear" && OPTIONAL_NONLINEAR_KEYS.has(k)) {
+          if (v !== null && (typeof v !== "number" || !Number.isFinite(v))) {
+            throw new Error(`JSON field '${grp}.${k}' must be a finite number or null`);
+          }
+        } else if (BOOL_SECTION_KEYS.has(k)) {
+          if (typeof v !== "boolean") {
+            throw new Error(`JSON field '${grp}.${k}' must be a boolean`);
+          }
+        } else if (typeof v !== "number" || !Number.isFinite(v)) {
+          throw new Error(`JSON field '${grp}.${k}' must be a finite number`);
+        }
+      }
+      out[grp] = { ...(out[grp] || {}), ...sectionObj };
     }
     out.macros = out.macros || {};
     out.psycho = out.psycho || {};
@@ -6086,30 +6433,32 @@
     }
     try {
       const parsed = JSON.parse(txt);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      if (!isPlainObject(parsed)) {
         throw new Error("Patch must be a JSON object");
       }
-      const recognizedKeys = [
-        "params",
-        "macros",
-        "nonlinear",
-        "psycho",
-        "chimera",
-        "mode",
-        "preset",
-        "recipe",
-        "bypassed",
-        "layer_mask",
-        "output_gain_db",
-        "extreme_physics",
-        "bypass_ceiling",
-      ];
-      if (!recognizedKeys.some((k) => Object.prototype.hasOwnProperty.call(parsed, k))) {
-        throw new Error("Unrecognized JSON patch: missing 'params', 'preset', 'recipe', or 'chimera'");
-      }
 
-      pushUndoSnapshot();
-      resetAllParameters(false, { keepExtreme: false, keepMask: false });
+      if (
+        Object.prototype.hasOwnProperty.call(parsed, "params") &&
+        parsed.params !== null &&
+        !isPlainObject(parsed.params)
+      ) {
+        throw new Error("JSON patch 'params' field must be an object or null");
+      }
+      if (Object.prototype.hasOwnProperty.call(parsed, "chimera") && parsed.chimera !== null) {
+        if (!isPlainObject(parsed.chimera)) {
+          throw new Error("JSON patch 'chimera' field must be an object or null");
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(parsed, "bypassed") && parsed.bypassed !== null) {
+        if (!isPlainObject(parsed.bypassed)) {
+          throw new Error("JSON patch 'bypassed' field must be an object or null");
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(parsed, "layer_mask") && parsed.layer_mask !== null) {
+        if (!isPlainObject(parsed.layer_mask)) {
+          throw new Error("JSON patch 'layer_mask' field must be an object or null");
+        }
+      }
 
       let baseParams = cloneDeep(state.defaults || {});
       let baseChimera = null;
@@ -6138,11 +6487,60 @@
         }
       }
 
-      const overlayParams = parsed.params && typeof parsed.params === "object" ? parsed.params : parsed;
-      const mergedParams = mergeSculptParamsObj(baseParams, overlayParams);
+      let mergedParams;
+      if (isPlainObject(parsed.params)) {
+        validatePatchObjectKeys(
+          parsed,
+          [...ROOT_WRAPPED_KEYS, ...ROOT_READONLY_KEYS],
+          "root",
+          true
+        );
+        mergedParams = mergeSculptParamsObj(baseParams, parsed.params, {
+          allowedKeys: PARAMS_KEYS,
+          context: "params",
+        });
+      } else {
+        mergedParams = mergeSculptParamsObj(baseParams, parsed, {
+          allowedKeys: [...ROOT_BARE_KEYS, ...ROOT_READONLY_KEYS],
+          context: "root",
+        });
+      }
+
+      const normalizedChimera = isPlainObject(parsed.chimera)
+        ? validateAndNormalizeChimeraPatch(parsed.chimera)
+        : null;
+      if (isPlainObject(parsed.bypassed)) {
+        validateBooleanSectionMap(parsed.bypassed, BYPASSED_KEYS, "bypassed");
+      }
+      if (isPlainObject(parsed.layer_mask)) {
+        validateBooleanSectionMap(parsed.layer_mask, LAYER_MASK_KEYS, "layer_mask");
+      }
+
+      const recognizedKeys = [
+        "params",
+        "macros",
+        "nonlinear",
+        "psycho",
+        "chimera",
+        "mode",
+        "preset",
+        "recipe",
+        "bypassed",
+        "layer_mask",
+        "output_gain_db",
+        "extreme_physics",
+        "bypass_ceiling",
+      ];
+      if (!recognizedKeys.some((k) => Object.prototype.hasOwnProperty.call(parsed, k))) {
+        throw new Error("Unrecognized JSON patch: missing 'params', 'preset', 'recipe', or 'chimera'");
+      }
+
+      pushUndoSnapshot();
+      resetAllParameters(false, { keepExtreme: false, keepMask: false });
+
       applySculptParams(mergedParams);
 
-      if (parsed.bypassed && typeof parsed.bypassed === "object") {
+      if (isPlainObject(parsed.bypassed)) {
         applyAllBypassUi(parsed.bypassed);
       }
       applyLayerMaskFromPatch(parsed.layer_mask);
@@ -6175,10 +6573,9 @@
         updateStageBreadcrumb();
       }
 
-      const mergedChimera =
-        parsed.chimera && typeof parsed.chimera === "object"
-          ? { ...(baseChimera || state.chimeraDefaults || {}), ...parsed.chimera }
-          : baseChimera;
+      const mergedChimera = normalizedChimera
+        ? { ...(baseChimera || state.chimeraDefaults || {}), ...normalizedChimera }
+        : baseChimera;
       if (mergedChimera) {
         applyChimeraParams(mergedChimera);
       }
@@ -8109,19 +8506,19 @@
       } else if (ev.shiftKey && (ev.key === "b" || ev.key === "B")) {
         ev.preventDefault();
         flushKbUndo();
-        bounceToSlot("host");
+        if (!state.slotMutationBusy && !els.bounceHostBtn.disabled) bounceToSlot("host");
       } else if (ev.shiftKey && (ev.key === "d" || ev.key === "D")) {
         ev.preventDefault();
         flushKbUndo();
-        bounceToSlot("donor");
+        if (!state.slotMutationBusy && !els.bounceDonorBtn.disabled) bounceToSlot("donor");
       } else if (ev.shiftKey && (ev.key === "u" || ev.key === "U")) {
         ev.preventDefault();
         flushKbUndo();
-        undoBounce();
+        if (!state.slotMutationBusy && !els.undoBounceBtn.disabled) undoBounce();
       } else if (ev.shiftKey && (ev.key === "s" || ev.key === "S")) {
         ev.preventDefault();
         flushKbUndo();
-        swapSlots();
+        if (!state.slotMutationBusy && !els.swapSlotsBtn.disabled) swapSlots();
       } else if (!ev.shiftKey && (ev.key === "l" || ev.key === "L")) {
         els.loopToggle.checked = !els.loopToggle.checked;
         els.previewAudio.loop = els.loopToggle.checked;

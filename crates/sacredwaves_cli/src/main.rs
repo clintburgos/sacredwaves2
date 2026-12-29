@@ -935,6 +935,7 @@ OPTIONS:
     --only-dust                Non-destructively isolate Dust layer (alias for --solo dust)
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
+    Tip (Solo vs Preset):      --only-body / --only-hits / --only-dust (--solo body|hits|dust) applies a non-destructive LayerMask solo on top of any --preset (matching the Web UI's Body Only / Hits Only / Dust Only buttons).
     --fft-size 2048|4096       Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single input only)
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache
@@ -1046,6 +1047,7 @@ STAGE 1: CHIMERA SOURCE BLEND OPTIONS (Host x Donor):
     --only-dust                Non-destructively isolate Dust layer (alias for --solo dust)
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
+    Tip (Solo vs Preset):      --only-body / --only-hits / --only-dust (--solo body|hits|dust) applies a non-destructive LayerMask solo on top of any --preset (matching the Web UI's Body Only / Hits Only / Dust Only buttons).
     --fft-size 2048|4096       Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single host only)
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache (0 positionals = composed, 1 donor = host)
@@ -1117,6 +1119,11 @@ OPTIONS:
     -q, --quiet   Print bare slugs one per line (preset slugs by default, recipe slugs with --recipes, or 'preset/recipe\\tslug' with --all)
     -h, --help    Print help for presets
 
+TIP:
+    --only-body / --only-hits / --only-dust (--solo body|hits|dust) on sculpt/stems/chimera
+    applies a non-destructive LayerMask solo on top of any --preset (matching the Web UI's
+    Body Only / Hits Only / Dust Only buttons).
+
 {}
 {}
 {}",
@@ -1146,6 +1153,7 @@ OPTIONS:
     --only-dust                Export only Dust stem (alias for --solo dust)
     --solo body|hits|dust      Export only soloed stem layer(s) (repeatable)
     --mute body|hits|dust      Omit muted stem layer(s) (repeatable)
+    Tip (Solo vs Preset):      --only-body / --only-hits / --only-dust (--solo body|hits|dust) applies a non-destructive LayerMask solo on top of any --preset (matching the Web UI's Body Only / Hits Only / Dust Only buttons).
     --fft-size 2048|4096       Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single input only)
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache
@@ -10102,5 +10110,112 @@ mod tests {
         ] {
             assert!(prof_json.contains(key), "missing key {key} in {prof_json}");
         }
+    }
+
+    #[test]
+    fn test_round20_cli_double_dash_and_solo_tips() {
+        // 1. Solo tips appear in presets summary and help text
+        let summary = format_presets_summary();
+        assert!(summary.contains("--only-body (--solo body)"));
+        assert!(summary.contains("--only-hits (--solo hits)"));
+        assert!(summary.contains("--only-dust (--solo dust)"));
+        assert!(summary.contains("at full natural level"));
+
+        // 2. has_json_flag / has_quiet_flag stop at `--`
+        assert!(!has_json_flag(&s_vec(&["analyze", "--", "--json"])));
+        assert!(!has_quiet_flag(&s_vec(&["analyze", "--", "-q"])));
+        assert!(!has_quiet_flag(&s_vec(&["analyze", "--", "--quiet"])));
+        assert!(has_json_flag(&s_vec(&[
+            "analyze",
+            "--json",
+            "--",
+            "-leading.wav"
+        ])));
+        assert!(has_quiet_flag(&s_vec(&[
+            "analyze",
+            "-q",
+            "--",
+            "-leading.wav"
+        ])));
+
+        // 3. sanitize_filename_stem preserves leading-dash names without confusing them with stdin '-'
+        assert_eq!(sanitize_filename_stem("-leading.wav"), "-leading");
+        assert_eq!(sanitize_filename_stem("-cache.swir"), "-cache");
+        assert_eq!(sanitize_filename_stem("-"), "stdin");
+
+        // 4. Real leading-dash audio and .swir files work across analyze, sculpt, chimera, stems, and inspect-ir via `--`
+        let tmp = TempDirGuard::new("r20_dash");
+        let audio = demo_fixtures::load_demo_corner("demo:corner1_percussive").unwrap();
+        let short_audio = trim_audio(audio, Some(0.15)).unwrap();
+        let lead_host = tmp.path.join("-leading_host.wav");
+        let lead_donor = tmp.path.join("-leading_donor.wav");
+        audio_io::save_wav(&lead_host, &short_audio, ExportBitDepth::Pcm16).unwrap();
+        audio_io::save_wav(&lead_donor, &short_audio, ExportBitDepth::Pcm16).unwrap();
+
+        let prev_dir = env::current_dir().unwrap();
+        struct DirGuard(PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = env::set_current_dir(&self.0);
+            }
+        }
+        let _dir_guard = DirGuard(prev_dir);
+        env::set_current_dir(&tmp.path).unwrap();
+
+        // analyze -- -leading_host.wav --export-ir -cache.swir (export-ir flag before `--`)
+        run(&s_vec(&[
+            "analyze",
+            "--export-ir",
+            "-cache.swir",
+            "-q",
+            "--",
+            "-leading_host.wav",
+        ]))
+        .expect("analyze -- -leading_host.wav");
+        assert!(tmp.path.join("-cache.swir").is_file());
+
+        // inspect-ir -- -cache.swir
+        run(&s_vec(&["inspect-ir", "-q", "--", "-cache.swir"])).expect("inspect-ir -- -cache.swir");
+
+        // sculpt -o -out.wav -- -leading_host.wav
+        run(&s_vec(&[
+            "sculpt",
+            "-o",
+            "-out.wav",
+            "-q",
+            "--",
+            "-leading_host.wav",
+        ]))
+        .expect("sculpt -o -out.wav -- -leading_host.wav");
+        assert!(tmp.path.join("-out.wav").is_file());
+
+        // chimera -o -chimera.wav -- -leading_host.wav -leading_donor.wav
+        run(&s_vec(&[
+            "chimera",
+            "-o",
+            "-chimera.wav",
+            "-q",
+            "--",
+            "-leading_host.wav",
+            "-leading_donor.wav",
+        ]))
+        .expect("chimera -- -leading_host.wav -leading_donor.wav");
+        assert!(tmp.path.join("-chimera.wav").is_file());
+
+        // stems --out-dir -stems -- -leading_host.wav
+        run(&s_vec(&[
+            "stems",
+            "--out-dir",
+            "-stems",
+            "-q",
+            "--",
+            "-leading_host.wav",
+        ]))
+        .expect("stems -- -leading_host.wav");
+        assert!(tmp
+            .path
+            .join("-stems")
+            .join("-leading_host_body.wav")
+            .is_file());
     }
 }

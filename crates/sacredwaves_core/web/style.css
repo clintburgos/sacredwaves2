@@ -832,6 +832,7 @@ textarea::placeholder {
 }
 
 .btn[aria-pressed="true"],
+.btn.has-snapshot,
 .btn.is-all-locked,
 .sm-btn[aria-pressed="true"] {
   border-color: var(--amber);

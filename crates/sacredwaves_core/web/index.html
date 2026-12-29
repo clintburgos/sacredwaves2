@@ -466,11 +466,11 @@
           <button type="button" id="undo-btn" class="btn btn-ghost btn-compact" disabled title="Undo parameter edit (Cmd/Ctrl+Z)">Undo</button>
           <button type="button" id="redo-btn" class="btn btn-ghost btn-compact" disabled title="Redo parameter edit (Cmd/Ctrl+Shift+Z)">Redo</button>
           <span class="snap-pair">
-            <button type="button" id="snap-a-btn" class="btn btn-ghost btn-compact" title="Click to save/recall Snapshot A · Shift+Click to overwrite">Snap A</button>
+            <button type="button" id="snap-a-btn" class="btn btn-ghost btn-compact" aria-label="Save Snapshot A" title="Click to save/recall Snapshot A · Shift+Click to overwrite">Snap A</button>
             <button type="button" id="save-snap-a-btn" class="btn btn-ghost btn-compact" title="Overwrite Snapshot A with current settings" aria-label="Save Snapshot A">Save A</button>
           </span>
           <span class="snap-pair">
-            <button type="button" id="snap-b-btn" class="btn btn-ghost btn-compact" title="Click to save/recall Snapshot B · Shift+Click to overwrite">Snap B</button>
+            <button type="button" id="snap-b-btn" class="btn btn-ghost btn-compact" aria-label="Save Snapshot B" title="Click to save/recall Snapshot B · Shift+Click to overwrite">Snap B</button>
             <button type="button" id="save-snap-b-btn" class="btn btn-ghost btn-compact" title="Overwrite Snapshot B with current settings" aria-label="Save Snapshot B">Save B</button>
           </span>
           <button type="button" id="copy-cli-btn" class="btn btn-ghost btn-compact" title="Copy equivalent sacredwaves CLI command">Copy CLI Command</button>
@@ -1129,7 +1129,7 @@
     <div id="paste-patch-error" class="modal-inline-error" role="alert" hidden></div>
     <label class="dialog-field">
       <span class="lbl">Paste patch JSON (preset, params, chimera, layer_mask, bypassed)</span>
-      <textarea id="paste-patch-textarea" rows="10" placeholder='{"preset": "07_psycho_dissonance_sublock", "params": {...}}'></textarea>
+      <textarea id="paste-patch-textarea" rows="10" placeholder='{"preset": "09_dusty_lofi_cassette", "params": {...}}'></textarea>
     </label>
     <div class="dialog-actions">
       <button type="button" id="paste-patch-load-btn" class="btn btn-primary btn-compact">Load Patch</button>

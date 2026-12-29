@@ -766,7 +766,7 @@ const instrumented = rawAppJs.replace(
   sw.state.activePresetSlug = '01_unedited_rebuild';
   sw.state.solo = { tonal: true, transients: false, dust: false };
   sw.state.mute = { tonal: false, transients: false, dust: false };
-  assert.strictEqual(sw.buildDescriptiveBounceLabel(false), '01_unedited_rebuild (Body Solo)');
+  assert.strictEqual(sw.buildDescriptiveBounceLabel(false), 'Unedited Rebuild (Body Solo)');
 })();
 "#;
             let eval_out = Command::new("node")

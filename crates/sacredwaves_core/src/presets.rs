@@ -731,7 +731,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "05_body_only",
             name: "Body Only",
-            description: "Solos the tonal sustain Body while muting Hits and Dust.",
+            description: "Solos the tonal sustain Body while muting Hits and Dust. Tip: on the CLI, pass --only-body (--solo body) to apply a non-destructive LayerMask solo on top of any --preset.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 1.0,
@@ -745,7 +745,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "06_dust_only",
             name: "Dust Only",
-            description: "Solos the air, breath, and vinyl Dust layer at full natural level while muting Body and Hits.",
+            description: "Solos the air, breath, and vinyl Dust layer at full natural level while muting Body and Hits. Tip: on the CLI, pass --only-dust (--solo dust) to apply a non-destructive LayerMask solo on top of any --preset.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 0.0,
@@ -759,7 +759,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "06b_hits_only",
             name: "Hits Only",
-            description: "Solos sharp transient Hits at full natural level while muting Body and Dust.",
+            description: "Solos sharp transient Hits at full natural level while muting Body and Dust. Tip: on the CLI, pass --only-hits (--solo hits) to apply a non-destructive LayerMask solo on top of any --preset.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 0.0,

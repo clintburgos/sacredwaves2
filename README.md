@@ -170,6 +170,8 @@ Precedence: `SculptParams::default()` -> `--recipe` (`chimera`) -> `--preset` ->
 
 Built-in presets (`17` total, inspect any via `sacredwaves presets <slug>`, plus short aliases like `unedited`, `glass_bell`, `hits_only`, `extreme_glass`, `lofi`, `lofi_cassette`, `sp404`, `vhs`, `mpc12`, `industrial`): `01_unedited_rebuild`, `02_inharmonic_glass_bell`, `03_per_layer_squeeze_warmth`, `04_digital_fracture`, `05_body_only`, `06b_hits_only`, `06_dust_only`, `07_psycho_dissonance_sublock`, `08_extreme_glass_fracture`, `09_dusty_lofi_cassette`, `10_clean_sub_phone_bass`, `11_shimmer_chord_polish`, `12_sp404_vinyl_glue`, `13_vhs_wobble_pad`, `14_glacial_ambient_drone`, `15_mpc12_crunch`, `16_industrial_techno_punch`.
 
+**Non-Destructive CLI Solo Tip:** Whereas `05_body_only`, `06b_hits_only`, and `06_dust_only` zero the muted layers' mix macros, passing `--only-body`, `--only-hits`, or `--only-dust` (`--solo body|hits|dust`) applies a non-destructive `LayerMask` solo on top of any `--preset` (matching the Web UI's `Body Only` / `Hits Only` / `Dust Only` buttons).
+
 Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`, `vocal_formant_ghost`, `metallic_impact_swap`, `hyperpop_glitch_fusion`, `808_punch_graft`, `formant_choir_doubler`.
 
 ### `analyze --json` Normalization Formulas
@@ -184,6 +186,9 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
 - `sub_lr_correlation`: cosine similarity of stereo L/R sub-band (`< 100.0` Hz) tonal phasors (`dot(L, R) / sqrt(||L||^2 * ||R||^2)` over `(frame, band)` phasors `(amp * cos(inst_phase), amp * sin(inst_phase))` clamped to `[-1.0, 1.0]`, falling back to `< 100.0` Hz dust envelopes, or `1.0` for mono / silent sub).
 - `roughness_index`: energy-weighted pairwise Plomp–Levelt roughness across simultaneous active partials per `(channel, frame)`: `sum(2 * a_i * a_j * plomp_levelt_roughness(|erb_i - erb_j|)) / sum((sum a_i)^2)` clamped to `[0.0, 1.0]` (`0.0` when `< 2` partials are active).
 - `identity_null_db`: relative reconstruction error `max(-300.0, 10 * log10(sum((orig - recon)^2) / max(sum(orig^2), 1e-30)))` in dB; emits `-300.0` (`DBFS_FLOOR`) as the exact lossless sentinel when `err_sq <= 0.0`.
+- `tonal_plus_transient_capture_db`: relative reconstruction residual of Body + Hits (`LayerMask { tonal: true, transients: true, dust: false }`) relative to the original input in dB, clamped at `-300.0` dB (`null` under `--fast`).
+- `band_lr_correlation`: 48-band ERB stereo Left/Right phasor cosine similarity in `[-1.0, 1.0]` (`dot(L, R) / sqrt(||L||^2 * ||R||^2)`, falling back to dust envelopes when tonal band energy is silent, and `1.0` for mono/silent bands).
+- `band_lr_energy_weights`: 48-band ERB non-negative stereo energy weights (`sqrt(||L||^2 * ||R||^2)` when stereo, `0.5 * (||L||^2 + ||R||^2)` when single-sided, `0.0` when silent; `ir_band_energy_histogram` clamped `>= 0` for mono) used to compute dynamic sub-bass L/R correlation across any `< cutoff Hz` window.
 - `energy_estimator`, `parseval_layer_energies` & `parseval_layer_percentages`: `energy_estimator` reports `"time_domain_pcm"` in default mode (`layer_energies` / `layer_percentages` from synthesized PCM squared sums) or `"parseval_ir_fast"` under `--fast`, while `parseval_layer_energies` and `parseval_layer_percentages` in `analyze --json` are always Parseval IR metrics.
 - CLI `analyze --json` & `POST /api/analyze` unified schema (`"energy_estimator": "time_domain_pcm"`): both `sacredwaves analyze --json` (default non-`--fast` mode) and `POST /api/analyze` share `compute_pcm_macro_telemetry`, emitting unified time-domain PCM `profile.*` (including `band_energy_histogram`, `band_loudness_histogram`, `sub_cutoff_hz`: `100`, `sub_bass_ratio`, `mean_erb_centroid`, `spectral_spread_erb`, and `*_energy_ratio`) and `layer_histograms` matching `POST /api/preview` on identity rebuild (`0.0%` / `0.00 ERB` phantom diff), while preserving Parseval-IR baselines under `"ir_profile"`, `"ir_band_energy_histogram"`, and `"ir_layer_histograms"`. Under `analyze --fast --json` (`"energy_estimator": "parseval_ir_fast"`), `"profile"` and `"layer_histograms"` match the Parseval-IR baselines (`"ir_profile"` and `"ir_layer_histograms"`).
 
@@ -225,7 +230,7 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
   ```json
   { "deleted": 1, "remaining": 0 }
   ```
-- **`POST /api/analyze` Request (`200 OK` returns slot telemetry incl. `energy_estimator: "time_domain_pcm"`, unified PCM `profile` & `layer_histograms`, Parseval-IR `ir_profile`, `ir_band_energy_histogram`, `ir_layer_histograms`, `identity_null_db`, `significant_partial_count`, `sub_lr_correlation`, `fft_size`, `cli_path`):**
+- **`POST /api/analyze` Request (`200 OK` returns slot telemetry incl. `energy_estimator: "time_domain_pcm"`, unified PCM `profile` & `layer_histograms`, Parseval-IR `ir_profile`, `ir_band_energy_histogram`, `ir_layer_histograms`, `identity_null_db`, `tonal_plus_transient_capture_db`, `significant_partial_count`, `sub_lr_correlation`, `band_lr_correlation`, `band_lr_energy_weights`, `fft_size`, `cli_path`):**
   ```json
   { "path": "demo:corner1", "slot": "host", "max_seconds": 12, "fft_size": 2048 }
   ```

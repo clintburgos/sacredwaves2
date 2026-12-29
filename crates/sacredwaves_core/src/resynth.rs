@@ -7,7 +7,7 @@ use num_complex::Complex;
 use rustfft::FftPlanner;
 
 use crate::ear_space::{hz_from_erb, CosineEarFilterbank};
-use crate::nonlinear_chamber::apply_audio_warmth;
+use crate::nonlinear_chamber::AudioWarmthLut;
 use crate::types::{
     AudioBuffer, CoherentSynthesizer, DustLayer, EarFilterbank, EarGrid, LayerMask,
     LayerWarmthState, SculptParams, SoundAnatomy, SynthesizeResult, TonalLayer, TransientLayer,
@@ -227,6 +227,9 @@ fn synthesize_tonal_layer_cancellable(
         100.0
     };
     let has_warmth = warmth.drive.is_finite() && warmth.drive > 0.0;
+    let main_lut = has_warmth.then(|| AudioWarmthLut::new(warmth.drive, warmth.asymmetry));
+    let sub_lut = (has_warmth && sub_clean > 0.0 && sub_clean < 1.0)
+        .then(|| AudioWarmthLut::new(warmth.drive * (1.0 - sub_clean), warmth.asymmetry));
     let mut pre_out = if has_warmth {
         vec![vec![0.0; total_samples]; num_channels]
     } else {
@@ -279,21 +282,26 @@ fn synthesize_tonal_layer_cancellable(
                 let p1 = &pts[s + 1];
                 let t0 = (p0.frame as f64) * hop * stretch;
                 let t1 = (p1.frame as f64) * hop * stretch;
+                let inv_seg_span = if t1 > t0 + 1e-12 {
+                    1.0 / (t1 - t0)
+                } else {
+                    0.0
+                };
                 let f0 = hz_from_erb((p0.erb_smooth + p0.erb_drift).max(0.0));
                 let f1 = hz_from_erb((p1.erb_smooth + p1.erb_drift).max(0.0));
                 let a0 = (p0.amp_smooth + p0.amp_drift).max(0.0);
                 let a1 = (p1.amp_smooth + p1.amp_drift).max(0.0);
-                (t0, t1, f0, f1, a0, a1)
+                (t0, inv_seg_span, f0, f1, a0, a1)
             } else {
                 let p = &pts[pts.len() - 1];
                 let t0 = (p.frame as f64) * hop * stretch;
                 let f0 = hz_from_erb((p.erb_smooth + p.erb_drift).max(0.0));
                 let a0 = (p.amp_smooth + p.amp_drift).max(0.0);
-                (t0, t0, f0, f0, a0, a0)
+                (t0, 0.0, f0, f0, a0, a0)
             }
         };
 
-        let (mut t0, mut t1, mut f0, mut f1, mut a0, mut a1) = load_seg(seg);
+        let (mut t0, mut inv_seg_span, mut f0, mut f1, mut a0, mut a1) = load_seg(seg);
         let ch_out = &mut out[track.channel][start_sample..end_sample];
 
         for (rel, out_slot) in ch_out.iter_mut().enumerate() {
@@ -308,14 +316,14 @@ fn synthesize_tonal_layer_cancellable(
                 seg_changed = true;
             }
             if seg_changed {
-                (t0, t1, f0, f1, a0, a1) = load_seg(seg);
+                (t0, inv_seg_span, f0, f1, a0, a1) = load_seg(seg);
             }
 
             let (freq_hz, amp_total) = if seg + 1 < pts.len() {
-                let alpha = if t_n <= t0 || t1 <= t0 + 1e-12 {
+                let alpha = if t_n <= t0 || inv_seg_span == 0.0 {
                     0.0
                 } else {
-                    ((t_n - t0) / (t1 - t0)).clamp(0.0, 1.0)
+                    ((t_n - t0) * inv_seg_span).clamp(0.0, 1.0)
                 };
                 (f0 + alpha * (f1 - f0), a0 + alpha * (a1 - a0))
             } else {
@@ -350,23 +358,28 @@ fn synthesize_tonal_layer_cancellable(
 
             let raw_sample = amp_total * aa_gain * fade * phase.cos();
             if has_warmth {
-                let eff_drive = if sub_clean > 0.0 && freq_hz.is_finite() && freq_hz < cutoff_hz {
-                    warmth.drive * (1.0 - sub_clean)
-                } else {
-                    warmth.drive
-                };
-                if eff_drive <= 0.0 {
-                    if raw_sample.is_finite() {
-                        if clean_out.is_empty() {
-                            clean_out = vec![vec![0.0; total_samples]; num_channels];
+                if sub_clean > 0.0 && freq_hz.is_finite() && freq_hz < cutoff_hz {
+                    if sub_clean >= 1.0 {
+                        if raw_sample.is_finite() {
+                            if clean_out.is_empty() {
+                                clean_out = vec![vec![0.0; total_samples]; num_channels];
+                            }
+                            clean_out[track.channel][n] += raw_sample;
                         }
-                        clean_out[track.channel][n] += raw_sample;
+                    } else {
+                        if raw_sample.is_finite() {
+                            pre_out[track.channel][n] += raw_sample;
+                        }
+                        let warped = sub_lut.as_ref().expect("sub_lut").eval(raw_sample);
+                        if warped.is_finite() {
+                            *out_slot += warped;
+                        }
                     }
                 } else {
                     if raw_sample.is_finite() {
                         pre_out[track.channel][n] += raw_sample;
                     }
-                    let warped = apply_audio_warmth(eff_drive, warmth.asymmetry, raw_sample);
+                    let warped = main_lut.as_ref().expect("main_lut").eval(raw_sample);
                     if warped.is_finite() {
                         *out_slot += warped;
                     }
@@ -441,6 +454,7 @@ fn synthesize_transient_layer_cancellable(
         1.0
     };
     let has_warmth = warmth.drive.is_finite() && warmth.drive > 0.0;
+    let warmth_lut = has_warmth.then(|| AudioWarmthLut::new(warmth.drive, warmth.asymmetry));
     let mut pre_out = if has_warmth {
         vec![vec![0.0; total_samples]; num_channels]
     } else {
@@ -461,11 +475,11 @@ fn synthesize_transient_layer_cancellable(
             let pos = peak_sample_out + (i as isize - half);
             if pos >= 0 && (pos as usize) < total_samples {
                 let idx = pos as usize;
-                if has_warmth {
+                if let Some(lut) = warmth_lut.as_ref() {
                     if sample.is_finite() {
                         pre_out[event.channel][idx] += sample;
                     }
-                    let warped = apply_audio_warmth(warmth.drive, warmth.asymmetry, sample);
+                    let warped = lut.eval(sample);
                     if warped.is_finite() {
                         out[event.channel][idx] += warped;
                     }
@@ -823,6 +837,7 @@ fn synthesize_dust_layer_cancellable(
     };
     let is_unity_stretch = (stretch - 1.0).abs() < 1e-9;
     let has_warmth = warmth.drive.is_finite() && warmth.drive > 0.0;
+    let warmth_lut = has_warmth.then(|| AudioWarmthLut::new(warmth.drive, warmth.asymmetry));
 
     let stretched_frames = ((dust.num_frames as f64) * stretch).round().max(1.0) as usize;
     let min_frames_for_len = total_samples.div_ceil(hop) + 2;
@@ -924,8 +939,8 @@ fn synthesize_dust_layer_cancellable(
         }
 
         for (slot, &s_sh) in ch_out.iter_mut().zip(shaped.iter()) {
-            let s = if has_warmth {
-                apply_audio_warmth(warmth.drive, warmth.asymmetry, s_sh)
+            let s = if let Some(lut) = warmth_lut.as_ref() {
+                lut.eval(s_sh)
             } else {
                 s_sh
             };

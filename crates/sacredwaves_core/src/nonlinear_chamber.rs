@@ -71,6 +71,51 @@ pub fn apply_audio_warmth(drive: f64, asymmetry: f64, x: f64) -> f64 {
     (1.0 - beta) * g + beta * asymmetric_warmth(1.0 + drive, asymmetry, x)
 }
 
+const AUDIO_WARMTH_LUT_LEN: usize = 4097;
+const AUDIO_WARMTH_LUT_CENTER: usize = 2048;
+const AUDIO_WARMTH_LUT_SCALE: f64 = 512.0;
+const AUDIO_WARMTH_LUT_HALF_RANGE: f64 = 4.0;
+
+/// Precomputed piecewise-linear lookup table for `apply_audio_warmth` over `[-4.0, 4.0]`.
+#[derive(Clone, Debug)]
+pub(crate) struct AudioWarmthLut {
+    table: Vec<f64>,
+    drive: f64,
+    asymmetry: f64,
+}
+
+impl AudioWarmthLut {
+    /// Builds a `4097`-point lookup table over `[-4.0, 4.0]` using `apply_audio_warmth`.
+    pub(crate) fn new(drive: f64, asymmetry: f64) -> Self {
+        let mut table = Vec::with_capacity(AUDIO_WARMTH_LUT_LEN);
+        for i in 0..AUDIO_WARMTH_LUT_LEN {
+            let x = (i as f64 - AUDIO_WARMTH_LUT_CENTER as f64) / AUDIO_WARMTH_LUT_SCALE;
+            table.push(apply_audio_warmth(drive, asymmetry, x));
+        }
+        Self {
+            table,
+            drive,
+            asymmetry,
+        }
+    }
+
+    /// Evaluates the warmed sample via linear interpolation inside `(-4.0, 4.0)` and exact fallback outside.
+    #[inline]
+    pub(crate) fn eval(&self, x: f64) -> f64 {
+        if !x.is_finite() {
+            return 0.0;
+        }
+        if x.abs() < AUDIO_WARMTH_LUT_HALF_RANGE {
+            let u = x * AUDIO_WARMTH_LUT_SCALE + AUDIO_WARMTH_LUT_CENTER as f64;
+            let idx = (u as usize).min(AUDIO_WARMTH_LUT_LEN - 2);
+            let frac = (u - idx as f64).clamp(0.0, 1.0);
+            self.table[idx] * (1.0 - frac) + self.table[idx + 1] * frac
+        } else {
+            apply_audio_warmth(self.drive, self.asymmetry, x)
+        }
+    }
+}
+
 /// Nearest-grid quantization (`nearestFracture` in `NonlinearBounds.lean`) with error `<= step / 2`.
 pub fn nearest_fracture(step: f64, x: f64) -> f64 {
     if step <= 0.0 || !step.is_finite() || !x.is_finite() {
