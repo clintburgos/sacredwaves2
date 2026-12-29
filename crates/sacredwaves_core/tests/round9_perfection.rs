@@ -520,8 +520,8 @@ fn web_ui_and_core_round10_contracts() {
         ".slider-row.is-modified input[type=\"range\"]:disabled::-webkit-slider-thumb {\n  background: #64748b;",
         ".slider-row.is-modified input[type=\"range\"]:disabled::-moz-range-thumb {\n  background: #64748b;",
         ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-head label,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-val {\n  color: var(--muted-dim);\n}",
-        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb {\n  background: #64748b;",
-        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb {\n  background: #64748b;",
+        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb {\n  background: #e2e8f0;",
+        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb {\n  background: #e2e8f0;",
     ] {
         assert!(
             style_css.contains(needle),
@@ -618,7 +618,8 @@ fn web_ui_and_core_round10_contracts() {
         "setTimeout(() => triggerBrowserDownload(stem.download_url, stem.filename), idx * 180)",
         r#"json.bit_depth === "32f" || json.bit_depth === 32"#,
         r#""32-bit Float""#,
-        "`~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)} (${p.spectral_spread_erb.toFixed(2)} ERB)`",
+        "`~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)}`",
+        "const spreadTitleBase = `(${p.spectral_spread_erb.toFixed(2)} ERB)`;",
         "return `${stSign}${st.toFixed(decimals)} st`;",
         "readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;",
         r#"parts.push("--dissonance""#,
@@ -627,7 +628,6 @@ fn web_ui_and_core_round10_contracts() {
         r#"parts.push("--dust-fx""#,
         "Math.abs(getVal(\"s-clash_unified\")) > 1e-4",
         "getVal(\"s-roughness_boost\") > 1e-4",
-        "getVal(\"s-missing_fundamental\") > 1e-4",
         "sub_clean_cutoff_hz: !psychoCutoffUsed",
         r#"if (param === "sub_clean_cutoff_hz" || param === "duck_release_ms") tol = 0.04;"#,
         "Math.abs(n - Math.round(n)) > 0.04 ? n.toFixed(1) : Math.round(n)",
@@ -649,5 +649,16 @@ fn web_ui_and_core_round10_contracts() {
     assert!(
         !app_js.contains("32f-bit"),
         "app.js must never emit '32f-bit'"
+    );
+    let cutoff_used_start = app_js
+        .find("const psychoCutoffUsed =")
+        .expect("psychoCutoffUsed in app.js");
+    let cutoff_used_end = app_js[cutoff_used_start..]
+        .find(';')
+        .expect("end of psychoCutoffUsed in app.js");
+    let cutoff_used_expr = &app_js[cutoff_used_start..cutoff_used_start + cutoff_used_end];
+    assert!(
+        !cutoff_used_expr.contains("s-missing_fundamental"),
+        "psychoCutoffUsed must NOT gate on s-missing_fundamental: {cutoff_used_expr}"
     );
 }

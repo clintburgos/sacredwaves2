@@ -17,9 +17,10 @@ use sacredwaves_core::workbench_server;
 use sacredwaves_core::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams,
     DefaultChimeraComposer, DefaultMacroExtractor, DefaultMorphologyDecomposer, DustLayer, EarGrid,
-    ExportBitDepth, LayerMask, LayerWarmthState, MacroExtractor, MorphologyDecomposer,
-    PartialPoint, PartialTrack, PhaseCoherentSynthesizer, SculptParams, SoundAnatomy,
-    SynthesizeResult, TonalLayer, TransientEvent, TransientLayer, UnifiedAnatomyOperator,
+    ExportBitDepth, ExtractedMacroProfile, LayerMask, LayerWarmthState, MacroExtractor,
+    MorphologyDecomposer, PartialPoint, PartialTrack, PhaseCoherentSynthesizer, SculptParams,
+    SoundAnatomy, SynthesizeResult, TonalLayer, TransientEvent, TransientLayer,
+    UnifiedAnatomyOperator,
 };
 
 const VERSION_STR: &str = concat!("sacredwaves ", env!("CARGO_PKG_VERSION"));
@@ -215,6 +216,98 @@ fn has_json_flag(args: &[String]) -> bool {
     false
 }
 
+fn has_quiet_flag(args: &[String]) -> bool {
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if matches!(arg.as_str(), "-q" | "--quiet") {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Default)]
+struct JsonStderrBuf {
+    warnings: Vec<String>,
+    notes: Vec<String>,
+}
+
+thread_local! {
+    static JSON_STDERR_LINES_BUF: std::cell::RefCell<Option<JsonStderrBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct JsonStderrGuard {
+    active: bool,
+}
+
+impl JsonStderrGuard {
+    fn enter(active: bool) -> Self {
+        if active {
+            JSON_STDERR_LINES_BUF.with(|cell| {
+                *cell.borrow_mut() = Some(JsonStderrBuf::default());
+            });
+        }
+        Self { active }
+    }
+
+    fn take(&mut self) -> JsonStderrBuf {
+        if !self.active {
+            return JsonStderrBuf::default();
+        }
+        self.active = false;
+        JSON_STDERR_LINES_BUF.with(|cell| cell.borrow_mut().take().unwrap_or_default())
+    }
+}
+
+impl Drop for JsonStderrGuard {
+    fn drop(&mut self) {
+        if self.active {
+            JSON_STDERR_LINES_BUF.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+        }
+    }
+}
+
+fn emit_cli_warning(msg: &str, quiet: bool, json_output: bool) {
+    if json_output {
+        let buffered = JSON_STDERR_LINES_BUF.with(|cell| {
+            if let Some(ref mut buf) = *cell.borrow_mut() {
+                buf.warnings.push(msg.to_string());
+                true
+            } else {
+                false
+            }
+        });
+        if buffered {
+            return;
+        }
+    }
+    if !quiet {
+        eprintln!("warning: {msg}");
+    }
+}
+
+fn emit_cli_note(msg: &str, quiet: bool) {
+    let buffered = JSON_STDERR_LINES_BUF.with(|cell| {
+        if let Some(ref mut buf) = *cell.borrow_mut() {
+            buf.notes.push(msg.to_string());
+            true
+        } else {
+            false
+        }
+    });
+    if buffered {
+        return;
+    }
+    if !quiet {
+        eprintln!("{msg}");
+    }
+}
+
 fn format_cli_error_json(err: &CliError) -> String {
     let kind = match err.kind {
         ExitKind::Runtime => "runtime",
@@ -234,20 +327,64 @@ fn format_cli_error_json(err: &CliError) -> String {
     )
 }
 
+fn format_cli_error_json_with_warnings(err: &CliError, warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        return format_cli_error_json(err);
+    }
+    let kind = match err.kind {
+        ExitKind::Runtime => "runtime",
+        ExitKind::Usage => "usage",
+    };
+    let hint_json = err
+        .hint
+        .as_deref()
+        .map(json_str)
+        .unwrap_or_else(|| "null".to_string());
+    let warnings_refs: Vec<&str> = warnings.iter().map(|s| s.as_str()).collect();
+    let warnings_json = format_json_str_array(&warnings_refs);
+    format!(
+        "{{\"schema_version\":1,\"error\":{{\"kind\":{},\"exit_code\":{},\"message\":{},\"hint\":{}}},\"warnings\":[{}]}}",
+        json_str(kind),
+        err.kind as i32,
+        json_str(&err.message),
+        hint_json,
+        warnings_json
+    )
+}
+
 fn main() {
     let raw_args: Vec<String> = env::args().collect();
     let args = normalize_args(&raw_args[1..]);
     let json_errors = has_json_flag(&args);
-    if let Err(err) = run(&args) {
-        if json_errors {
-            eprintln!("{}", format_cli_error_json(&err));
-        } else {
-            eprintln!("error: {}", err.message);
-            if let Some(hint) = err.hint {
-                eprintln!("hint: {hint}");
+    let quiet = has_quiet_flag(&args);
+    let mut stderr_guard = JsonStderrGuard::enter(json_errors);
+    match run(&args) {
+        Ok(()) => {
+            let buf = stderr_guard.take();
+            if !quiet {
+                for w in buf.warnings {
+                    eprintln!("warning: {w}");
+                }
+                for n in buf.notes {
+                    eprintln!("{n}");
+                }
             }
         }
-        process::exit(err.kind as i32);
+        Err(err) => {
+            let buf = stderr_guard.take();
+            if json_errors {
+                eprintln!(
+                    "{}",
+                    format_cli_error_json_with_warnings(&err, &buf.warnings)
+                );
+            } else {
+                eprintln!("error: {}", err.message);
+                if let Some(hint) = err.hint {
+                    eprintln!("hint: {hint}");
+                }
+            }
+            process::exit(err.kind as i32);
+        }
     }
 }
 
@@ -367,13 +504,15 @@ fn closest_substring_or_edit<'a>(
     max_dist: usize,
 ) -> Option<&'a str> {
     let q_norm = query.trim().to_ascii_lowercase().replace('-', "_");
+    let q_chars = q_norm.chars().count();
     let mut best_edit: Option<(&'a str, usize, bool)> = None;
     let mut best_sub: Option<(&'a str, usize)> = None;
     for &cand in candidates {
         let c_norm = cand.to_ascii_lowercase().replace('-', "_");
+        let c_chars = c_norm.chars().count();
         let d = levenshtein(&q_norm, &c_norm);
-        let is_sub = q_norm.len() >= 3 && (c_norm.contains(&q_norm) || q_norm.contains(&c_norm));
-        if d <= max_dist {
+        let is_sub = q_chars >= 3 && (c_norm.contains(&q_norm) || q_norm.contains(&c_norm));
+        if d <= max_dist.min(4) && d * 5 <= q_chars.max(c_chars) * 2 && d < q_chars.min(c_chars) {
             let replace = match best_edit {
                 None => true,
                 Some((_, bd, b_sub)) => d < bd || (d == bd && is_sub && !b_sub),
@@ -402,7 +541,7 @@ fn unknown_preset_error(name: &str) -> CliError {
         }
         candidates.push(p.name);
     }
-    let hint = match closest_substring_or_edit(name, &candidates, 8) {
+    let hint = match closest_substring_or_edit(name, &candidates, 4) {
         Some(sug) => format!("did you mean '{sug}'? run 'sacredwaves presets' to list all presets"),
         None => "run 'sacredwaves presets' to list all built-in presets".to_string(),
     };
@@ -416,7 +555,7 @@ fn unknown_recipe_error(name: &str) -> CliError {
         candidates.push(r.slug);
         candidates.push(r.name);
     }
-    let hint = match closest_substring_or_edit(name, &candidates, 8) {
+    let hint = match closest_substring_or_edit(name, &candidates, 4) {
         Some(sug) => format!("did you mean '{sug}'? run 'sacredwaves presets' to list all recipes"),
         None => "run 'sacredwaves presets' to list all built-in chimera recipes".to_string(),
     };
@@ -718,8 +857,8 @@ STAGE 2: PITCH, TIME & 3-LAYER MIX [Design Phase 1]:
     --dust-mix <f64>           Air/breath/vinyl Dust texture gain multiplier (default: 1.0)
 
 STAGE 3: CHORD CLARITY & SUB-BASS [Design Phase 3]:
-    --dissonance <f64>         Sweet chord blend (<0) vs gritty interval clash (>0)
-    --roughness <f64>          Harmonic buzz & growl boost (default: 0.0)
+    --blend-clash, --dissonance <-1..1>  Harmonic Blend (-1 smooth) <-> Clash (+1 bell tension)
+    --grit, --roughness <0..1>           Chord Smooth (0) <-> Beating Grit (1) (default: 0.0)
     --sub-clean-cutoff <hz>    Sub-bass protection frequency cutoff in Hz (default: 100.0)
     --sub-lock <f64>           Lock <cutoff Hz sub bass clean from pitch/fx shifts [0..1]
     --sub-mono                 Fold stereo <cutoff Hz sub bass to mono phase alignment
@@ -754,9 +893,10 @@ STAGE 5: OUTPUT GAIN & SAFETY LIMITER:
     --bypass-ceiling           Bypass 0.9999 soft-ceiling limiter (auto-uses 32f unless --bit-depth given)
 
 SCRIPT ALIASES:
-    --drift (--micro-drift), --sub-clean (--sub-lock), --blend-clash (--dissonance),
-    --asymmetry (--warmth-bias), --tonal-nl (--body-fx), --transient-nl (--hits-fx),
-    --dust-nl (--dust-fx), --preserve-transients (--bypass-hits-fx),
+    --drift (--micro-drift), --sub-clean (--sub-lock), --dissonance (--blend-clash),
+    --roughness (--grit), --asymmetry (--warmth-bias), --tonal-nl (--body-fx),
+    --transient-nl (--hits-fx), --dust-nl (--dust-fx),
+    --preserve-transients (--bypass-hits-fx),
     --no-preserve-transients (--no-bypass-hits-fx),
     --preserve-transient-crest (--bypass-hits-squeeze),
     --no-preserve-transient-crest (--no-bypass-hits-squeeze)
@@ -824,7 +964,7 @@ HOW CHIMERA BLENDING WORKS:
 STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
     --pitch-semitones <st>, --pitch-erb <f64>, --dispersion <f64>, --time-stretch <f64>,
     --tone-tilt <f64>, --micro-drift <f64>, --punch <f64>, --tonal-mix <f64>, --dust-mix <f64>,
-    --dissonance <f64>, --roughness <f64>, --sub-lock <f64>, --sub-clean-cutoff <hz>, --sub-mono,
+    --blend-clash, --dissonance <f64>, --grit, --roughness <f64>, --sub-lock <f64>, --sub-clean-cutoff <hz>, --sub-mono,
     --missing-fund <f64>, --squeeze <f64>, --squeeze-ratio <f64>, --warmth <f64>,
     --warmth-bias <f64> (0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]),
     --fracture <f64>, --duck <f64>, --duck-dust <f64>, --duck-release-ms <ms>, --shimmer <f64>,
@@ -835,8 +975,8 @@ STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
     --output-gain-db <db>, --bypass-ceiling
 
 SCRIPT ALIASES:
-    --sub-clean (--sub-lock), --blend-clash (--dissonance), --asymmetry (--warmth-bias),
-    --tonal-nl (--body-fx), --transient-nl (--hits-fx), --dust-nl (--dust-fx),
+    --sub-clean (--sub-lock), --dissonance (--blend-clash), --roughness (--grit),
+    --asymmetry (--warmth-bias), --tonal-nl (--body-fx), --transient-nl (--hits-fx), --dust-nl (--dust-fx),
     --preserve-transients (--bypass-hits-fx), --no-preserve-transients (--no-bypass-hits-fx),
     --preserve-transient-crest (--bypass-hits-squeeze),
     --no-preserve-transient-crest (--no-bypass-hits-squeeze)
@@ -910,7 +1050,7 @@ OPTIONS:
 
 STAGE 2-5 SCULPT FLAGS:
     Supports all sculpt Stage 2-5 flags including --pitch-erb, --pitch-semitones,
-    --sub-clean / --sub-lock, --dissonance / --blend-clash, --duck-release-ms,
+    --sub-clean / --sub-lock, --blend-clash / --dissonance, --grit / --roughness, --duck-release-ms,
     --asymmetry / --warmth-bias, --body-fx / --tonal-nl, --hits-fx / --transient-nl, --dust-fx / --dust-nl,
     --bypass-hits-fx (--preserve-transients),
     --no-bypass-hits-fx (--no-preserve-transients),
@@ -2124,11 +2264,21 @@ fn splitmix64_unit(state: &mut u64) -> f64 {
     2.0 * u - 1.0
 }
 
+fn reflect_into_range(raw: f64, min: f64, max: f64) -> f64 {
+    if raw < min {
+        (min + (min - raw)).clamp(min, max)
+    } else if raw > max {
+        (max - (raw - max)).clamp(min, max)
+    } else {
+        raw
+    }
+}
+
 fn mutate_field(val: &mut f64, name: &str, amount: f64, extreme: bool, rng: &mut u64) {
     if let Some(r) = presets::find_param_range(name, extreme) {
         let span = (r.max - r.min).max(0.0);
         let delta = splitmix64_unit(rng) * amount * 0.5 * span;
-        *val = (*val + delta).clamp(r.min, r.max);
+        *val = reflect_into_range(*val + delta, r.min, r.max);
     }
 }
 
@@ -2136,7 +2286,7 @@ fn mutate_ratio_field(val: &mut f64, name: &str, amount: f64, extreme: bool, rng
     if let Some(r) = presets::find_param_range(name, extreme) {
         let u = splitmix64_unit(rng);
         let base = if *val > 1e-6 { *val } else { r.min.max(0.05) };
-        *val = (base * (u * amount).exp2()).clamp(r.min, r.max);
+        *val = reflect_into_range(base * (u * amount).exp2(), r.min, r.max);
     }
 }
 
@@ -2367,7 +2517,7 @@ fn apply_mutation(
             &mut ch.dust_from_donor,
         ] {
             let delta = splitmix64_unit(&mut rng) * amount * 0.5;
-            *field = (*field + delta).clamp(0.0, 1.0);
+            *field = reflect_into_range(*field + delta, 0.0, 1.0);
         }
     }
 }
@@ -2486,7 +2636,7 @@ impl SculptOverrides {
             "--body-warmth" => self.body_warmth = Some(parse_f64_arg(args, i, flag)?),
             "--hits-warmth" => self.hits_warmth = Some(parse_f64_arg(args, i, flag)?),
             "--dust-warmth" => self.dust_warmth = Some(parse_f64_arg(args, i, flag)?),
-            "--roughness" => self.roughness = Some(parse_f64_arg(args, i, flag)?),
+            "--roughness" | "--grit" => self.roughness = Some(parse_f64_arg(args, i, flag)?),
             "--sub-clean-cutoff" => {
                 self.sub_clean_cutoff = Some(parse_f64_arg(args, i, flag)?);
             }
@@ -2931,6 +3081,26 @@ fn check_squeeze_ratio_warning(params: &SculptParams) -> Option<String> {
     }
 }
 
+fn format_macro_profile_json(p: &ExtractedMacroProfile, indent: &str) -> String {
+    format!(
+        "{{\n{indent}  \"tonal_energy_ratio\": {},\n{indent}  \"transient_density_hz\": {},\n{indent}  \"transient_energy_ratio\": {},\n{indent}  \"dust_energy_ratio\": {},\n{indent}  \"mean_erb_centroid\": {},\n{indent}  \"mean_centroid_hz\": {},\n{indent}  \"drift_volatility\": {},\n{indent}  \"roughness_index\": {},\n{indent}  \"sub_bass_ratio\": {},\n{indent}  \"sub_cutoff_hz\": 100.0,\n{indent}  \"spectral_spread_erb\": {},\n{indent}  \"significant_partial_count\": {},\n{indent}  \"sub_lr_correlation\": {},\n{indent}  \"band_energy_histogram\": [{}],\n{indent}  \"band_loudness_histogram\": [{}]\n{indent}}}",
+        fmt_json_f64(p.tonal_energy_ratio),
+        fmt_json_f64(p.transient_density_hz),
+        fmt_json_f64(p.transient_energy_ratio),
+        fmt_json_f64(p.dust_energy_ratio),
+        fmt_json_f64(p.mean_erb_centroid),
+        fmt_json_f64(p.mean_centroid_hz),
+        fmt_json_f64(p.drift_volatility),
+        fmt_json_f64(p.roughness_index),
+        fmt_json_f64(p.sub_bass_ratio),
+        fmt_json_f64(p.spectral_spread_erb),
+        p.significant_partial_count,
+        fmt_json_f64(p.sub_lr_correlation),
+        format_json_f64_array(&p.band_energy_histogram),
+        format_json_f64_array(&p.band_loudness_histogram),
+    )
+}
+
 fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
     const VALID_FLAGS: &[&str] = &["-h", "--help", "--json", "-q", "--quiet"];
     let mut ir_path: Option<String> = None;
@@ -2984,7 +3154,7 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
 
     if json_output {
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"ir_path\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {}\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"sub_cutoff_hz\": 100.0,\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {},\n    \"band_energy_histogram\": [{}],\n    \"band_loudness_histogram\": [{}]\n  }},\n  \"ir\": {}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"ir_path\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {}\n  }},\n  \"profile\": {},\n  \"ir\": {}\n}}",
             json_str(TOOL_VERSION),
             json_str(&path.to_string_lossy()),
             anatomy.sample_rate,
@@ -3001,20 +3171,7 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
             fmt_json_f64(dust_rms),
             anatomy.dust.num_frames,
             anatomy.grid.num_bands,
-            fmt_json_f64(profile.tonal_energy_ratio),
-            fmt_json_f64(profile.transient_density_hz),
-            fmt_json_f64(profile.transient_energy_ratio),
-            fmt_json_f64(profile.dust_energy_ratio),
-            fmt_json_f64(profile.mean_erb_centroid),
-            fmt_json_f64(profile.mean_centroid_hz),
-            fmt_json_f64(profile.drift_volatility),
-            fmt_json_f64(profile.roughness_index),
-            fmt_json_f64(profile.sub_bass_ratio),
-            fmt_json_f64(profile.spectral_spread_erb),
-            profile.significant_partial_count,
-            fmt_json_f64(profile.sub_lr_correlation),
-            format_json_f64_array(&profile.band_energy_histogram),
-            format_json_f64_array(&profile.band_loudness_histogram),
+            format_macro_profile_json(&profile, "  "),
             format_ir_summary_json(&anatomy, "  "),
         );
     } else {
@@ -3167,7 +3324,9 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
     }
 
     let extractor = DefaultMacroExtractor::new();
-    let profile = extractor.extract_summary(&anatomy);
+    let ir_profile = extractor.extract_summary(&anatomy);
+    let ir_layer_histograms =
+        sacredwaves_core::macro_lenses::compute_ir_layer_histograms(&anatomy, LayerMask::default());
 
     let parseval_layer_energies = compute_anatomy_layer_energies(&anatomy);
     let parseval_layer_percentages = compute_layer_percentages(parseval_layer_energies);
@@ -3178,6 +3337,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
         layer_energies,
         energy_estimator,
         layer_histograms,
+        profile,
     ) = if fast {
         (
             0,
@@ -3185,10 +3345,8 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             None,
             parseval_layer_energies,
             "parseval_ir_fast",
-            sacredwaves_core::macro_lenses::compute_ir_layer_histograms(
-                &anatomy,
-                LayerMask::default(),
-            ),
+            ir_layer_histograms.clone(),
+            ir_profile.clone(),
         )
     } else {
         let synthesizer = PhaseCoherentSynthesizer::new();
@@ -3214,59 +3372,33 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
                 CliError::runtime("tonal+transient synthesis failed unexpectedly", None)
             })?;
         let capture_db = compute_identity_null_db(&audio, &capture_res.audio);
-        let hists = if json_output {
-            let mut layer_hists: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-            for (idx, mask) in [
-                LayerMask {
-                    tonal: true,
-                    transients: false,
-                    dust: false,
-                },
-                LayerMask {
-                    tonal: false,
-                    transients: true,
-                    dust: false,
-                },
-                LayerMask {
-                    tonal: false,
-                    transients: false,
-                    dust: true,
-                },
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let layer_res = synthesizer
-                    .synthesize_with_stats(&anatomy, 1.0, 0.0, true, mask, None)
-                    .ok_or_else(|| {
-                        CliError::runtime("layer histogram synthesis failed unexpectedly", None)
-                    })?;
-                layer_hists[idx] =
-                    sacredwaves_core::macro_lenses::compute_pcm_band_energy_histogram(
-                        &audio,
-                        &layer_res.audio,
-                        &anatomy.grid,
-                    );
-            }
-            let combined_sum: f64 = layer_hists.iter().flat_map(|v| v.iter()).sum();
-            if combined_sum > 1e-18 {
-                for h in &mut layer_hists {
-                    for v in h.iter_mut() {
-                        *v /= combined_sum;
-                    }
-                }
-            }
-            layer_hists
+        let recon_limited;
+        let tel_recon = if rebuild.pre_ceiling_peak <= 0.9999 {
+            &rebuild
         } else {
-            [Vec::new(), Vec::new(), Vec::new()]
+            recon_limited = synthesizer
+                .synthesize_with_stats(&anatomy, 1.0, 0.0, false, LayerMask::default(), None)
+                .ok_or_else(|| {
+                    CliError::runtime("limited identity synthesis failed unexpectedly", None)
+                })?;
+            &recon_limited
         };
+        let telemetry = sacredwaves_core::macro_lenses::compute_pcm_macro_telemetry(
+            &audio,
+            &tel_recon.audio,
+            &anatomy,
+            &SculptParams::default(),
+            LayerMask::default(),
+            &tel_recon.layer_energies,
+        );
         (
             rebuild.ceiling_samples,
             Some(id_null),
             Some(capture_db),
-            rebuild.layer_energies,
+            tel_recon.layer_energies,
             "time_domain_pcm",
-            hists,
+            telemetry.layer_histograms,
+            telemetry.profile,
         )
     };
     let layer_percentages = compute_layer_percentages(layer_energies);
@@ -3294,7 +3426,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             String::new()
         };
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"energy_estimator\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"parseval_layer_energies\": [{}],\n  \"parseval_layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"sub_cutoff_hz\": 100.0,\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {},\n    \"band_energy_histogram\": [{}],\n    \"band_loudness_histogram\": [{}]\n  }}{}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"energy_estimator\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"parseval_layer_energies\": [{}],\n  \"parseval_layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_band_energy_histogram\": [{}],\n  \"ir_layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_profile\": {},\n  \"profile\": {}{}\n}}",
             json_str(TOOL_VERSION),
             json_str(&input_label),
             ir_json,
@@ -3334,20 +3466,12 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             format_json_f64_array(&layer_histograms[0]),
             format_json_f64_array(&layer_histograms[1]),
             format_json_f64_array(&layer_histograms[2]),
-            fmt_json_f64(profile.tonal_energy_ratio),
-            fmt_json_f64(profile.transient_density_hz),
-            fmt_json_f64(profile.transient_energy_ratio),
-            fmt_json_f64(profile.dust_energy_ratio),
-            fmt_json_f64(profile.mean_erb_centroid),
-            fmt_json_f64(profile.mean_centroid_hz),
-            fmt_json_f64(profile.drift_volatility),
-            fmt_json_f64(profile.roughness_index),
-            fmt_json_f64(profile.sub_bass_ratio),
-            fmt_json_f64(profile.spectral_spread_erb),
-            profile.significant_partial_count,
-            fmt_json_f64(profile.sub_lr_correlation),
-            format_json_f64_array(&profile.band_energy_histogram),
-            format_json_f64_array(&profile.band_loudness_histogram),
+            format_json_f64_array(&ir_profile.band_energy_histogram),
+            format_json_f64_array(&ir_layer_histograms[0]),
+            format_json_f64_array(&ir_layer_histograms[1]),
+            format_json_f64_array(&ir_layer_histograms[2]),
+            format_macro_profile_json(&ir_profile, "  "),
+            format_macro_profile_json(&profile, "  "),
             include_ir_json
         );
     } else {
@@ -3406,7 +3530,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
         );
         if !quiet {
             out_println!(
-                "Texture & Partials:   {} main harmonic tones ({} total short segments, {} pts), Dust Level {:.2} dBFS (RMS {:.4}), Roughness {:.4} ({})",
+                "Tone, Grit & Texture: {} main harmonic tones ({} total short segments, {} pts), Dust Level {:.2} dBFS (RMS {:.4}), Grit / Beating (Roughness): {:.4} ({})",
                 profile.significant_partial_count,
                 partial_count,
                 partial_point_count,
@@ -3517,11 +3641,10 @@ fn maybe_auto_promote_float32(
 ) {
     if bypass_ceiling && !bit_depth_explicit {
         *bit_depth = ExportBitDepth::Float32;
-        if !quiet {
-            eprintln!(
-                "note: --bypass-ceiling enabled without --bit-depth; auto-promoting WAV export to 32-bit Float to preserve >0 dBFS headroom"
-            );
-        }
+        emit_cli_note(
+            "note: --bypass-ceiling enabled without --bit-depth; auto-promoting WAV export to 32-bit Float to preserve >0 dBFS headroom",
+            quiet,
+        );
     }
 }
 
@@ -3597,6 +3720,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "--hits-warmth",
         "--dust-warmth",
         "--dissonance",
+        "--grit",
         "--roughness",
         "--sub-clean-cutoff",
         "--sub-clean",
@@ -3834,10 +3958,8 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     let mask = solo_mute.resolve(json_mask);
 
     let mut warnings = overrides.collect_range_warnings(params.extreme_physics);
-    if !quiet {
-        for w in &warnings {
-            eprintln!("warning: {w}");
-        }
+    for w in &warnings {
+        emit_cli_warning(w, quiet, json_output);
     }
 
     presets::clamp_sculpt_params(&mut params);
@@ -3849,9 +3971,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     for w in sacredwaves_core::collect_sculpt_warnings(&params) {
         let msg = w.to_string();
         if !warnings.contains(&msg) {
-            if !quiet {
-                eprintln!("warning: {msg}");
-            }
+            emit_cli_warning(&msg, quiet, json_output);
             warnings.push(msg);
         }
     }
@@ -4052,18 +4172,14 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                     bit_depth_explicit,
                     item.metrics.clipped_samples,
                 ) {
-                    if !quiet {
-                        eprintln!("warning: {clip_warn}");
-                    }
+                    emit_cli_warning(&clip_warn, quiet, json_output);
                     warnings.push(clip_warn);
                 }
                 results.push(item);
             }
             Err(err) if continue_on_error && out_dir.is_some() => {
                 let msg = err.message;
-                if !quiet {
-                    eprintln!("warning: skipping '{in_label}': {msg}");
-                }
+                emit_cli_warning(&format!("skipping '{in_label}': {msg}"), quiet, json_output);
                 warnings.push(format!("skipped '{in_label}': {msg}"));
                 batch_errors.push((in_label, msg));
             }
@@ -4356,6 +4472,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--hits-warmth",
         "--dust-warmth",
         "--dissonance",
+        "--grit",
         "--roughness",
         "--sub-clean-cutoff",
         "--sub-clean",
@@ -4647,10 +4764,8 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     }
 
     let mut warnings = sculpt_ov.collect_range_warnings(params.extreme_physics);
-    if !quiet {
-        for w in &warnings {
-            eprintln!("warning: {w}");
-        }
+    for w in &warnings {
+        emit_cli_warning(w, quiet, json_output);
     }
 
     presets::clamp_sculpt_params(&mut params);
@@ -4665,9 +4780,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     for w in sacredwaves_core::collect_sculpt_warnings(&params) {
         let msg = w.to_string();
         if !warnings.contains(&msg) {
-            if !quiet {
-                eprintln!("warning: {msg}");
-            }
+            emit_cli_warning(&msg, quiet, json_output);
             warnings.push(msg);
         }
     }
@@ -4830,9 +4943,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
             if let Some(clip_warn) =
                 check_clipping_warning(bit_depth, bit_depth_explicit, item.metrics.clipped_samples)
             {
-                if !quiet {
-                    eprintln!("warning: {clip_warn}");
-                }
+                emit_cli_warning(&clip_warn, quiet, json_output);
                 warnings.push(clip_warn);
             }
             results.push(item);
@@ -4862,9 +4973,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
             if let Some(clip_warn) =
                 check_clipping_warning(bit_depth, bit_depth_explicit, item.metrics.clipped_samples)
             {
-                if !quiet {
-                    eprintln!("warning: {clip_warn}");
-                }
+                emit_cli_warning(&clip_warn, quiet, json_output);
                 warnings.push(clip_warn);
             }
             results.push(item);
@@ -4930,18 +5039,18 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                             bit_depth_explicit,
                             item.metrics.clipped_samples,
                         ) {
-                            if !quiet {
-                                eprintln!("warning: {clip_warn}");
-                            }
+                            emit_cli_warning(&clip_warn, quiet, json_output);
                             warnings.push(clip_warn);
                         }
                         results.push(item);
                     }
                     Err(err) if continue_on_error && out_dir.is_some() => {
                         let msg = err.message;
-                        if !quiet {
-                            eprintln!("warning: skipping '{host_label}': {msg}");
-                        }
+                        emit_cli_warning(
+                            &format!("skipping '{host_label}': {msg}"),
+                            quiet,
+                            json_output,
+                        );
                         warnings.push(format!("skipped '{host_label}': {msg}"));
                         batch_errors.push((host_label, msg));
                     }
@@ -5748,7 +5857,7 @@ fn format_sculpt_extra_details(p: &SculptParams, include_recipe_extras: bool) ->
 
 fn print_presets_full_table() {
     out_println!(
-        "{:<28} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>9} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>4}",
+        "{:<28} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>9} {:>7} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>4}",
         "SLUG",
         "DISP",
         "STRCH",
@@ -5760,16 +5869,16 @@ fn print_presets_full_table() {
         "SQZ",
         "RATIO",
         "WARM",
-        "ASYM",
+        "W_BIAS",
         "FRAC",
-        "DUCK",
+        "DUCKB",
         "DUCKD",
         "RELMS",
         "SHIM",
         "KEEP_SNAP",
-        "TR_NL",
-        "DISS",
-        "RGH",
+        "HITS_FX",
+        "BLEND",
+        "GRIT",
         "MFND",
         "SUBLK",
         "SUBHZ",
@@ -5782,7 +5891,7 @@ fn print_presets_full_table() {
         let n = &p.params.nonlinear;
         let y = &p.params.psycho;
         out_println!(
-            "{:<28} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>5.2} {:>9} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>5} {:>6.1} {:>4}",
+            "{:<28} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>5.2} {:>6.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>5.2} {:>9} {:>7.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>5} {:>6.1} {:>4}",
             p.slug,
             m.dispersion_stretch,
             m.time_stretch,
@@ -5817,13 +5926,13 @@ fn print_presets_full_table() {
         }
     }
     out_println!(
-        "Key: KEEP_SNAP = --bypass-hits-squeeze · DISS = --dissonance (--blend-clash) · SUBLK = --sub-clean (--sub-lock)"
+        "Key: SLUG = --preset · DISP = --dispersion (harmonic overtone stretch) · STRCH = --time-stretch (duration scale) · TILT = --tone-tilt (brightness tilt) · DRIFT = --micro-drift (vibrato/flutter scale) · BODY = --tonal-mix (Body level) · HITS = --punch (Hits level) · DUST = --dust-mix (Dust level) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · DUCKD = --duck-dust (duck Dust on Hits) · RELMS = --duck-release-ms (ducking release ms) · SHIM = --shimmer (excite Dust from Body) · KEEP_SNAP = --bypass-hits-squeeze (skip Hits squeeze) · HITS_FX = --hits-fx (Hits nonlinear mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · SUBM = --sub-mono (sub mono-fold) · GAIN = --output-gain-db (output trim dB) · EXT = --extreme (extreme bounds) · Extras: PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx · DUST_FX (dust_nl) = --dust-fx · bypass_ceiling = --bypass-ceiling · body_squeeze/hits_squeeze/dust_squeeze = --{{body,hits,dust}}-squeeze · body_warmth/hits_warmth/dust_warmth = --{{body,hits,dust}}-warmth"
     );
 }
 
 fn print_recipes_full_table() {
     out_println!(
-        "{:<24} {:<8} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6}",
+        "{:<24} {:<8} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>5} {:>5} {:>7} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6}",
         "RECIPE",
         "ALIGN",
         "BODY",
@@ -5836,13 +5945,13 @@ fn print_recipes_full_table() {
         "SQZ",
         "RATIO",
         "WARM",
-        "ASYM",
+        "W_BIAS",
         "FRAC",
-        "DUCK",
+        "DUCKB",
         "SHIM",
-        "TR_NL",
-        "DISS",
-        "RGH",
+        "HITS_FX",
+        "BLEND",
+        "GRIT",
         "MFND",
         "SUBLK",
         "SUBHZ",
@@ -5854,7 +5963,7 @@ fn print_recipes_full_table() {
         let n = &r.params.nonlinear;
         let y = &r.params.psycho;
         out_println!(
-            "{:<24} {:<8} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>6.1}",
+            "{:<24} {:<8} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>5.2} {:>6.2} {:>5.2} {:>5.2} {:>5.2} {:>7.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>6.1}",
             r.slug,
             alignment_slug(c.alignment),
             c.body_from_donor,
@@ -5884,6 +5993,9 @@ fn print_recipes_full_table() {
             out_println!("  -> {}: {}", r.slug, extras.join(", "));
         }
     }
+    out_println!(
+        "Key: RECIPE = --recipe · ALIGN = --align (loop/stretch/trim) · BODY = Stage 1 --body (donor tone shape) · DRIFT = Stage 1 --drift (donor vibrato/flutter) · HITS = Stage 1 --transients (donor Hits crossfade) · DUST = Stage 1 --dust (donor Dust crossfade) · DISP = --dispersion (harmonic overtone stretch) · TILT = --tone-tilt (brightness tilt) · MDRFT = --micro-drift (vibrato/flutter scale) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · SHIM = --shimmer (excite Dust from Body) · HITS_FX = --hits-fx (Hits nonlinear mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · GAIN = --output-gain-db (output trim dB) · Extras: EXT (extreme_physics) = --extreme · STRCH (time_stretch) = --time-stretch · hit_punch = --punch · tonal_mix = --tonal-mix · dust_mix = --dust-mix · duck_dust = --duck-dust · duck_release_ms = --duck-release-ms · KEEP_SNAP (preserve_transient_crest) = --bypass-hits-squeeze · SUBM (sub_mono_fold) = --sub-mono · PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx · DUST_FX (dust_nl) = --dust-fx"
+    );
 }
 
 fn cmd_presets(args: &[String]) -> Result<(), CliError> {
@@ -6239,6 +6351,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "--hits-warmth",
         "--dust-warmth",
         "--dissonance",
+        "--grit",
         "--roughness",
         "--sub-clean-cutoff",
         "--sub-clean",
@@ -6451,10 +6564,8 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 .to_string(),
         );
     }
-    if !quiet {
-        for w in &warnings {
-            eprintln!("warning: {w}");
-        }
+    for w in &warnings {
+        emit_cli_warning(w, quiet, json_output);
     }
 
     presets::clamp_sculpt_params(&mut params);
@@ -6466,9 +6577,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     for w in sacredwaves_core::collect_sculpt_warnings(&params) {
         let msg = w.to_string();
         if !warnings.contains(&msg) {
-            if !quiet {
-                eprintln!("warning: {msg}");
-            }
+            emit_cli_warning(&msg, quiet, json_output);
             warnings.push(msg);
         }
     }
@@ -6580,9 +6689,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                         bit_depth_explicit,
                         st.metrics.clipped_samples,
                     ) {
-                        if !quiet {
-                            eprintln!("warning: {clip_warn}");
-                        }
+                        emit_cli_warning(&clip_warn, quiet, json_output);
                         warnings.push(clip_warn);
                     }
                 }
@@ -6590,9 +6697,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
             }
             Err(err) if continue_on_error => {
                 let msg = err.message;
-                if !quiet {
-                    eprintln!("warning: skipping '{in_label}': {msg}");
-                }
+                emit_cli_warning(&format!("skipping '{in_label}': {msg}"), quiet, json_output);
                 warnings.push(format!("skipped '{in_label}': {msg}"));
                 batch_errors.push((in_label, msg));
             }
@@ -9407,5 +9512,140 @@ mod tests {
         ]))
         .expect("stems --no-bypass-hits-fx");
         assert!(stems_dir.join("corner1_percussive_hits.wav").is_file());
+    }
+
+    #[test]
+    fn test_round13_milestone_b_contracts() {
+        // 1. reflect_into_range reflects negative/overshoot deltas into [min, max]
+        assert!((reflect_into_range(-0.25, 0.0, 1.0) - 0.25).abs() < 1e-12);
+        assert!((reflect_into_range(1.3, 0.0, 1.0) - 0.7).abs() < 1e-12);
+        assert!((reflect_into_range(0.4, 0.0, 1.0) - 0.4).abs() < 1e-12);
+
+        // 2. apply_mutation on default SculptParams + ChimeraParams with seed 42 reflects 0.0-anchored fields
+        let mut sp = SculptParams {
+            extreme_physics: true,
+            ..SculptParams::default()
+        };
+        let mut cp = ChimeraParams {
+            extreme_physics: true,
+            ..ChimeraParams::default()
+        };
+        apply_mutation(&mut sp, Some(&mut cp), 0.5, 42, true);
+        assert!(cp.body_from_donor > 0.0, "body_from_donor should be > 0");
+        assert!(cp.drift_from_donor > 0.0, "drift_from_donor should be > 0");
+        assert!(
+            cp.transients_from_donor > 0.0,
+            "transients_from_donor should be > 0"
+        );
+        assert!(cp.dust_from_donor > 0.0, "dust_from_donor should be > 0");
+
+        // 3. Proportional typo-suggestion cap rejects unrelated slugs while preserving real typos
+        let err_unrelated = unknown_preset_error("unknown_slug");
+        assert!(
+            !err_unrelated
+                .hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("did you mean"),
+            "unrelated slug should not suggest a preset, got: {:?}",
+            err_unrelated.hint
+        );
+        for (typo, expected) in [
+            ("vhs_woble", "vhs_wobble"),
+            ("glss_bell", "glass_bell"),
+            ("cassete", "cassette"),
+            ("lofi_casete", "lofi_cassette"),
+            ("02_inharmonic_glas_bell", "02_inharmonic_glass_bell"),
+        ] {
+            let e = unknown_preset_error(typo);
+            assert!(
+                e.hint.as_deref().unwrap_or("").contains(expected),
+                "typo '{typo}' should suggest '{expected}', got: {:?}",
+                e.hint
+            );
+        }
+        let rec_err = unknown_recipe_error("body_x_drum_hit");
+        assert!(rec_err
+            .hint
+            .as_deref()
+            .unwrap_or("")
+            .contains("body_x_drum_hits"));
+
+        // 4. format_cli_error_json_with_warnings preserves 1-arg schema when warnings empty, appends warnings otherwise
+        let err = CliError::usage("bad arg", Some("try --help".to_string()));
+        assert_eq!(
+            format_cli_error_json_with_warnings(&err, &[]),
+            format_cli_error_json(&err)
+        );
+        let with_warn = format_cli_error_json_with_warnings(&err, &["clamped value".to_string()]);
+        assert!(with_warn.contains(r#""warnings":["clamped value"]"#));
+
+        // 5. --grit alias parsed into roughness across SculptOverrides and accepted by sculpt/chimera/stems
+        let mut ov = SculptOverrides::default();
+        let grit_args = s_vec(&["--grit", "0.42"]);
+        let mut idx = 0;
+        assert!(ov
+            .try_parse_flag(&grit_args[0], &grit_args, &mut idx, true)
+            .unwrap());
+        assert_eq!(ov.roughness, Some(0.42));
+
+        let tmp = TempDirGuard::new("r13_grit");
+        let grit_wav = tmp.path.join("grit.wav");
+        let grit_patch = tmp.path.join("grit.json");
+        run(&s_vec(&[
+            "sculpt",
+            "demo:corner1",
+            "-o",
+            grit_wav.to_str().unwrap(),
+            "--grit",
+            "0.35",
+            "--max-seconds",
+            "0.1",
+            "--write-patch",
+            grit_patch.to_str().unwrap(),
+            "-q",
+        ]))
+        .expect("sculpt --grit");
+        let (gp, _) =
+            presets::parse_sculpt_patch_json(&fs::read_to_string(&grit_patch).unwrap()).unwrap();
+        assert!((gp.psycho.roughness_boost - 0.35).abs() < 1e-12);
+
+        // 6. format_macro_profile_json includes all 15 ExtractedMacroProfile fields (incl. sub_cutoff_hz: 100.0)
+        let prof = ExtractedMacroProfile {
+            tonal_energy_ratio: 0.5,
+            transient_density_hz: 1.5,
+            transient_energy_ratio: 0.3,
+            dust_energy_ratio: 0.2,
+            mean_erb_centroid: 8.0,
+            mean_centroid_hz: 440.0,
+            drift_volatility: 0.01,
+            roughness_index: 0.05,
+            sub_bass_ratio: 0.15,
+            spectral_spread_erb: 3.0,
+            band_energy_histogram: vec![0.25, 0.75],
+            band_loudness_histogram: vec![0.5, 1.0],
+            significant_partial_count: 4,
+            sub_lr_correlation: 0.9,
+        };
+        let prof_json = format_macro_profile_json(&prof, "  ");
+        for key in [
+            "\"tonal_energy_ratio\":",
+            "\"transient_density_hz\":",
+            "\"transient_energy_ratio\":",
+            "\"dust_energy_ratio\":",
+            "\"mean_erb_centroid\":",
+            "\"mean_centroid_hz\":",
+            "\"drift_volatility\":",
+            "\"roughness_index\":",
+            "\"sub_bass_ratio\":",
+            "\"sub_cutoff_hz\": 100.0",
+            "\"spectral_spread_erb\":",
+            "\"significant_partial_count\":",
+            "\"sub_lr_correlation\":",
+            "\"band_energy_histogram\":",
+            "\"band_loudness_histogram\":",
+        ] {
+            assert!(prof_json.contains(key), "missing key {key} in {prof_json}");
+        }
     }
 }

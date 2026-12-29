@@ -421,7 +421,7 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
         );
     }
 
-    // 4. Item 6 & 16: presets --full uses KEEP_SNAP instead of CREST and emits key line
+    // 4. Item 6 & 16: presets --full uses KEEP_SNAP instead of CREST and emits complete Key legend
     let pf = Command::new(&bin)
         .args(["presets", "--full"])
         .output()
@@ -431,14 +431,35 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
     let header_line = pf_str.lines().next().expect("presets --full header");
     assert!(header_line.contains("KEEP_SNAP"));
     assert!(!header_line.contains("CREST"));
-    assert!(
-        pf_str.contains(
-            "Key: KEEP_SNAP = --bypass-hits-squeeze · DISS = --dissonance (--blend-clash) · SUBLK = --sub-clean (--sub-lock)"
-        ),
-        "expected column key line in presets --full:\n{pf_str}"
-    );
+    assert!(header_line.contains("W_BIAS"));
+    assert!(header_line.contains("DUCKB"));
+    assert!(header_line.contains("HITS_FX"));
+    assert!(header_line.contains("BLEND"));
+    assert!(header_line.contains("GRIT"));
+    let key_line = pf_str
+        .lines()
+        .find(|l| l.starts_with("Key: "))
+        .expect("expected Key: legend line in presets --full");
+    for col in header_line.split_whitespace() {
+        assert!(
+            key_line.contains(col),
+            "presets --full Key: legend missing column '{col}':\n{key_line}"
+        );
+    }
+    for mapping in [
+        "KEEP_SNAP = --bypass-hits-squeeze",
+        "BLEND = --blend-clash / --dissonance",
+        "GRIT = --grit / --roughness",
+        "SUBLK = --sub-lock / --sub-clean",
+        "W_BIAS = --warmth-bias",
+    ] {
+        assert!(
+            key_line.contains(mapping),
+            "expected '{mapping}' in presets --full Key: legend:\n{key_line}"
+        );
+    }
 
-    // 5. Item 8: inspect-ir --json profile schema parity with analyze --json
+    // 5. Item 8: inspect-ir --json profile schema parity with analyze --json ir_profile and analyze --fast --json profile
     let ir_path = tmp.0.join("parity.swir");
     let ana_json_out = Command::new(&bin)
         .args([
@@ -455,6 +476,20 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
     assert!(ana_json_out.status.success());
     let ana_j = MiniJson::parse(std::str::from_utf8(&ana_json_out.stdout).unwrap()).unwrap();
 
+    let ana_fast_out = Command::new(&bin)
+        .args([
+            "analyze",
+            "demo:corner1",
+            "--max-seconds",
+            "0.35",
+            "--fast",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(ana_fast_out.status.success());
+    let ana_fast_j = MiniJson::parse(std::str::from_utf8(&ana_fast_out.stdout).unwrap()).unwrap();
+
     let insp_out = Command::new(&bin)
         .args(["inspect-ir", ir_path.to_str().unwrap(), "--json"])
         .output()
@@ -462,7 +497,8 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
     assert!(insp_out.status.success());
     let insp_j = MiniJson::parse(std::str::from_utf8(&insp_out.stdout).unwrap()).unwrap();
 
-    let ana_prof = ana_j.get("profile").expect("analyze profile");
+    let ana_ir_prof = ana_j.get("ir_profile").expect("analyze ir_profile");
+    let ana_fast_prof = ana_fast_j.get("profile").expect("analyze --fast profile");
     let insp_prof = insp_j.get("profile").expect("inspect-ir profile");
 
     assert_eq!(
@@ -471,26 +507,36 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
     );
     assert_eq!(
         insp_prof.get("sub_cutoff_hz").and_then(JsonVal::as_f64),
-        ana_prof.get("sub_cutoff_hz").and_then(JsonVal::as_f64)
+        ana_ir_prof.get("sub_cutoff_hz").and_then(JsonVal::as_f64)
+    );
+    assert_eq!(
+        insp_prof.get("sub_cutoff_hz").and_then(JsonVal::as_f64),
+        ana_fast_prof.get("sub_cutoff_hz").and_then(JsonVal::as_f64)
     );
 
     for hist_key in ["band_energy_histogram", "band_loudness_histogram"] {
-        let a_arr = ana_prof
+        let a_arr = ana_ir_prof
             .get(hist_key)
             .and_then(JsonVal::as_arr)
-            .expect("analyze histogram");
+            .expect("analyze ir_profile histogram");
+        let f_arr = ana_fast_prof
+            .get(hist_key)
+            .and_then(JsonVal::as_arr)
+            .expect("analyze --fast profile histogram");
         let i_arr = insp_prof
             .get(hist_key)
             .and_then(JsonVal::as_arr)
             .expect("inspect-ir histogram");
-        assert_eq!(a_arr.len(), 48, "{hist_key} len in analyze");
+        assert_eq!(a_arr.len(), 48, "{hist_key} len in analyze ir_profile");
+        assert_eq!(f_arr.len(), 48, "{hist_key} len in analyze --fast");
         assert_eq!(i_arr.len(), 48, "{hist_key} len in inspect-ir");
-        for (idx, (av, iv)) in a_arr.iter().zip(i_arr).enumerate() {
+        for (idx, ((av, fv), iv)) in a_arr.iter().zip(f_arr).zip(i_arr).enumerate() {
             let a = av.as_f64().unwrap();
+            let f = fv.as_f64().unwrap();
             let i = iv.as_f64().unwrap();
             assert!(
-                (a - i).abs() < 1e-6,
-                "{hist_key}[{idx}] mismatch between analyze ({a}) and inspect-ir ({i})"
+                (a - i).abs() < 1e-6 && (f - i).abs() < 1e-6,
+                "{hist_key}[{idx}] mismatch between analyze ir_profile ({a}), --fast ({f}), and inspect-ir ({i})"
             );
         }
     }

@@ -459,7 +459,7 @@ fn cli_presets_recipes_guard_full_tables_mutate_warnings_and_wording() {
         .unwrap();
     assert_eq!(bad_rec.status.code(), Some(2));
 
-    // 2. presets --full shows FRAC / DISS / MFND; presets --all --full includes recipes table
+    // 2. presets --full shows FRAC / BLEND / GRIT / MFND; presets --all --full includes recipes table
     let full = Command::new(bin())
         .args(["presets", "--full"])
         .output()
@@ -467,7 +467,11 @@ fn cli_presets_recipes_guard_full_tables_mutate_warnings_and_wording() {
     assert!(full.status.success());
     let full_str = String::from_utf8_lossy(&full.stdout);
     assert!(full_str.contains("FRAC"), "missing FRAC in presets --full");
-    assert!(full_str.contains("DISS"), "missing DISS in presets --full");
+    assert!(
+        full_str.contains("BLEND"),
+        "missing BLEND in presets --full"
+    );
+    assert!(full_str.contains("GRIT"), "missing GRIT in presets --full");
     assert!(full_str.contains("MFND"), "missing MFND in presets --full");
 
     let all_full = Command::new(bin())

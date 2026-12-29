@@ -1453,6 +1453,55 @@ textarea::placeholder {
   display: none;
 }
 
+.preset-guide {
+  background: var(--bg-well);
+  border: 1px solid #5c7396;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.preset-guide summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+}
+
+.preset-guide[open] summary {
+  margin-bottom: 8px;
+  color: #e2ecf8;
+}
+
+.preset-guide-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 8px 14px;
+}
+
+.preset-guide-section h3 {
+  margin: 0 0 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent-strong);
+}
+
+.preset-guide-section ul {
+  margin: 0;
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.preset-guide-section li {
+  font-size: 11px;
+  color: #dbe6f5;
+  line-height: 1.35;
+}
+
 .export-status {
   font-family: var(--mono);
   font-size: 11px;
@@ -1509,14 +1558,14 @@ textarea::placeholder {
 
 .chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type="range"]::-webkit-slider-thumb,
 .chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type="range"]::-webkit-slider-thumb {
-  background: #64748b;
+  background: #e2e8f0;
   border: 2px solid #090c12;
   box-shadow: none;
 }
 
 .chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type="range"]::-moz-range-thumb,
 .chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type="range"]::-moz-range-thumb {
-  background: #64748b;
+  background: #e2e8f0;
   border: 2px solid #090c12;
   box-shadow: none;
 }

@@ -8,8 +8,8 @@ use rustfft::FftPlanner;
 use crate::ear_space::{erb_from_hz, hz_from_erb, loudness_map};
 use crate::psychoacoustics::plomp_levelt_roughness;
 use crate::types::{
-    AudioBuffer, EarGrid, ExtractedMacroProfile, LayerMask, MacroControls, MacroExtractor,
-    SoundAnatomy,
+    AudioBuffer, DustLayer, EarGrid, ExtractedMacroProfile, LayerMask, MacroControls,
+    MacroExtractor, SculptParams, SoundAnatomy, TonalLayer, TransientLayer,
 };
 
 /// Default perceptual telemetry extractor computing layer ratios, centroid, roughness, sub correlation, and histograms.
@@ -604,6 +604,203 @@ pub fn scale_layer_histogram(raw: &[f64], fallback: &[f64], target_sum: f64) -> 
         return fallback.iter().map(|&v| (v * scale).max(0.0)).collect();
     }
     vec![0.0; raw.len().max(fallback.len())]
+}
+
+/// Unified time-domain PCM macro telemetry alongside the underlying Parseval-IR profile.
+#[derive(Clone, Debug)]
+pub struct PcmMacroTelemetry {
+    /// Time-domain PCM perceptual macro profile aligned with synthesized layer energies.
+    pub profile: ExtractedMacroProfile,
+    /// Parseval-IR perceptual macro profile computed directly from `SoundAnatomy`.
+    pub ir_profile: ExtractedMacroProfile,
+    /// Normalized PCM ERB band energy histogram (identical to `profile.band_energy_histogram`).
+    pub band_energy_histogram: Vec<f64>,
+    /// Per-layer `[tonal, transients, dust]` ERB band energy histograms scaled to PCM layer ratios.
+    pub layer_histograms: [Vec<f64>; 3],
+    /// Normalized layer energy ratios and roughness `[r_tonal, r_transients, r_dust, roughness]`.
+    pub ratios: [f64; 4],
+    /// Scalar telemetry `[centroid_erb, spread_erb, drift_volatility, sub_bass_ratio, transient_density_hz, sub_lr_correlation]`.
+    pub scalars: [f64; 6],
+}
+
+/// Computes unified time-domain PCM macro telemetry and scaled per-layer histograms from `dry`, `rendered`, and `sculpted`.
+pub fn compute_pcm_macro_telemetry(
+    dry: &AudioBuffer,
+    rendered: &AudioBuffer,
+    sculpted: &SoundAnatomy,
+    params: &SculptParams,
+    mask: LayerMask,
+    layer_energies: &[f64; 3],
+) -> PcmMacroTelemetry {
+    let masked_owned;
+    let active_anatomy: &SoundAnatomy = if mask == LayerMask::default() {
+        sculpted
+    } else {
+        masked_owned = SoundAnatomy {
+            sample_rate: sculpted.sample_rate,
+            num_channels: sculpted.num_channels,
+            total_samples: sculpted.total_samples,
+            grid: sculpted.grid.clone(),
+            tonal: if mask.tonal {
+                sculpted.tonal.clone()
+            } else {
+                TonalLayer { tracks: Vec::new() }
+            },
+            transients: if mask.transients {
+                sculpted.transients.clone()
+            } else {
+                TransientLayer { events: Vec::new() }
+            },
+            dust: if mask.dust {
+                sculpted.dust.clone()
+            } else {
+                DustLayer {
+                    num_frames: 0,
+                    orig_band_envelopes: Vec::new(),
+                    band_envelopes: Vec::new(),
+                    raw_residual: Vec::new(),
+                }
+            },
+            tonal_warmth: sculpted.tonal_warmth,
+            transient_warmth: sculpted.transient_warmth,
+            dust_warmth: sculpted.dust_warmth,
+        };
+        &masked_owned
+    };
+    let ir_profile = DefaultMacroExtractor::new().extract_summary(active_anatomy);
+
+    let hist = compute_pcm_band_energy_histogram(dry, rendered, &sculpted.grid);
+
+    let e_sum = layer_energies.iter().copied().sum::<f64>();
+    let (r_tonal, r_trans, r_dust) = if e_sum > 1e-18 {
+        (
+            (layer_energies[0] / e_sum).clamp(0.0, 1.0),
+            (layer_energies[1] / e_sum).clamp(0.0, 1.0),
+            (layer_energies[2] / e_sum).clamp(0.0, 1.0),
+        )
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let roughness = if mask.tonal && ir_profile.roughness_index.is_finite() {
+        ir_profile.roughness_index.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let hist_sum: f64 = hist.iter().sum();
+    let [raw_tonal, raw_trans, raw_dust] = compute_raw_layer_histograms(sculpted, mask);
+    let layer_histograms = [
+        scale_layer_histogram(&raw_tonal, &hist, r_tonal * hist_sum),
+        scale_layer_histogram(&raw_trans, &hist, r_trans * hist_sum),
+        scale_layer_histogram(&raw_dust, &hist, r_dust * hist_sum),
+    ];
+
+    let active_cutoff = if params.psycho.sub_clean_cutoff_hz.is_finite()
+        && params.psycho.sub_clean_cutoff_hz > 0.0
+    {
+        params.psycho.sub_clean_cutoff_hz
+    } else {
+        100.0
+    };
+    let (centroid_erb, spread_erb, sub_bass_ratio) =
+        if hist_sum > 1e-18 && sculpted.grid.band_center_erb.len() == hist.len() {
+            let mut centroid = 0.0_f64;
+            for (&h, &e) in hist.iter().zip(sculpted.grid.band_center_erb.iter()) {
+                centroid += (h / hist_sum) * e;
+            }
+            let mut var = 0.0_f64;
+            for (&h, &e) in hist.iter().zip(sculpted.grid.band_center_erb.iter()) {
+                let d = e - centroid;
+                var += (h / hist_sum) * d * d;
+            }
+            let sub = if sculpted.grid.band_center_hz.len() == hist.len() {
+                hist.iter()
+                    .zip(sculpted.grid.band_center_hz.iter())
+                    .filter(|(_, &hz)| hz < active_cutoff)
+                    .map(|(&h, _)| h / hist_sum)
+                    .sum::<f64>()
+                    .clamp(0.0, 1.0)
+            } else {
+                ir_profile.sub_bass_ratio
+            };
+            (centroid, var.max(0.0).sqrt(), sub)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+
+    let drift_volatility = if mask.tonal {
+        ir_profile.drift_volatility
+    } else {
+        0.0
+    };
+    let out_dur = rendered.duration_sec();
+    let transient_density_hz =
+        if mask.transients && params.macros.hit_punch > 1e-12 && out_dur > 0.0 {
+            let active_events = sculpted
+                .transients
+                .events
+                .iter()
+                .filter(|ev| {
+                    ev.local_waveform.iter().map(|s| s * s).sum::<f64>() > 1e-18
+                        || ev.band_energies.iter().any(|&x| x > 1e-18)
+                })
+                .count();
+            (active_events as f64 / sculpted.num_channels.max(1) as f64) / out_dur
+        } else {
+            0.0
+        };
+    let raw_sub_lr = compute_sub_lr_correlation(active_anatomy, active_cutoff);
+    let sub_lr_corr = if raw_sub_lr.is_finite() {
+        raw_sub_lr.clamp(-1.0, 1.0)
+    } else {
+        1.0
+    };
+
+    let hist_max = hist.iter().copied().fold(0.0_f64, f64::max);
+    let band_loudness_histogram = if hist_max > 1e-18 {
+        hist.iter()
+            .map(|&v| loudness_map(9.0, (v / hist_max).clamp(0.0, 1.0)).clamp(0.0, 1.0))
+            .collect()
+    } else {
+        vec![0.0; hist.len()]
+    };
+    let mean_centroid_hz = if hist_sum > 1e-18 {
+        hz_from_erb(centroid_erb)
+    } else {
+        0.0
+    };
+    let profile = ExtractedMacroProfile {
+        tonal_energy_ratio: r_tonal,
+        transient_density_hz,
+        transient_energy_ratio: r_trans,
+        dust_energy_ratio: r_dust,
+        mean_erb_centroid: centroid_erb,
+        mean_centroid_hz,
+        drift_volatility,
+        roughness_index: roughness,
+        sub_bass_ratio,
+        spectral_spread_erb: spread_erb,
+        band_energy_histogram: hist.clone(),
+        band_loudness_histogram,
+        significant_partial_count: ir_profile.significant_partial_count,
+        sub_lr_correlation: sub_lr_corr,
+    };
+
+    PcmMacroTelemetry {
+        profile,
+        ir_profile,
+        band_energy_histogram: hist,
+        layer_histograms,
+        ratios: [r_tonal, r_trans, r_dust, roughness],
+        scalars: [
+            centroid_erb,
+            spread_erb,
+            drift_volatility,
+            sub_bass_ratio,
+            transient_density_hz,
+            sub_lr_corr,
+        ],
+    }
 }
 
 /// Applies Phase 1 macro warps directly inside `SoundAnatomy`.
@@ -1264,5 +1461,79 @@ mod tests {
         // Below 200 Hz both pairs contribute (+1 and -1 equal energy) -> 0.0.
         let c200 = compute_sub_lr_correlation(&a, 200.0);
         assert!(c200.abs() < 1e-12, "c200={c200}");
+    }
+
+    #[test]
+    fn compute_pcm_macro_telemetry_aligns_profile_ratios_and_layer_histograms() {
+        let a = sample_anatomy();
+        let n = 44100;
+        let samples: Vec<f64> = (0..n)
+            .map(|i| {
+                let t = i as f64 / 44100.0;
+                0.35 * (2.0 * std::f64::consts::PI * 440.0 * t).sin()
+                    + 0.25 * (2.0 * std::f64::consts::PI * 55.0 * t).sin()
+            })
+            .collect();
+        let dry = AudioBuffer {
+            sample_rate: 44100,
+            channels: vec![samples.clone()],
+        };
+        let rendered = AudioBuffer {
+            sample_rate: 44100,
+            channels: vec![samples],
+        };
+        let params = SculptParams::default();
+        let layer_energies = [0.6, 0.3, 0.1];
+
+        let tel = compute_pcm_macro_telemetry(
+            &dry,
+            &rendered,
+            &a,
+            &params,
+            LayerMask::default(),
+            &layer_energies,
+        );
+
+        assert_eq!(tel.band_energy_histogram.len(), a.grid.num_bands);
+        assert_eq!(tel.profile.band_energy_histogram, tel.band_energy_histogram);
+        assert!((tel.profile.tonal_energy_ratio - 0.6).abs() < 1e-12);
+        assert!((tel.profile.transient_energy_ratio - 0.3).abs() < 1e-12);
+        assert!((tel.profile.dust_energy_ratio - 0.1).abs() < 1e-12);
+        assert!((tel.ratios[0] - 0.6).abs() < 1e-12);
+        assert!((tel.ratios[1] - 0.3).abs() < 1e-12);
+        assert!((tel.ratios[2] - 0.1).abs() < 1e-12);
+        assert!((tel.scalars[0] - tel.profile.mean_erb_centroid).abs() < 1e-12);
+        assert!((tel.scalars[1] - tel.profile.spectral_spread_erb).abs() < 1e-12);
+        assert!((tel.scalars[2] - tel.profile.drift_volatility).abs() < 1e-12);
+        assert!((tel.scalars[3] - tel.profile.sub_bass_ratio).abs() < 1e-12);
+        assert!((tel.scalars[4] - tel.profile.transient_density_hz).abs() < 1e-12);
+        assert!((tel.scalars[5] - tel.profile.sub_lr_correlation).abs() < 1e-12);
+
+        let hist_sum: f64 = tel.band_energy_histogram.iter().sum();
+        assert!((hist_sum - 1.0).abs() < 1e-6);
+        let layer_sum: f64 = tel
+            .layer_histograms
+            .iter()
+            .flat_map(|h| h.iter().copied())
+            .sum();
+        assert!((layer_sum - hist_sum).abs() < 1e-6);
+
+        let masked = compute_pcm_macro_telemetry(
+            &dry,
+            &rendered,
+            &a,
+            &params,
+            LayerMask {
+                tonal: false,
+                transients: true,
+                dust: false,
+            },
+            &[0.0, 1.0, 0.0],
+        );
+        assert_eq!(masked.profile.drift_volatility, 0.0);
+        assert_eq!(masked.profile.roughness_index, 0.0);
+        assert_eq!(masked.ratios[3], 0.0);
+        assert!(masked.layer_histograms[0].iter().all(|&v| v == 0.0));
+        assert!(masked.layer_histograms[2].iter().all(|&v| v == 0.0));
     }
 }

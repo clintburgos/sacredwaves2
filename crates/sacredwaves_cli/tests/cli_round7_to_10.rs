@@ -518,9 +518,47 @@ fn cli_analyze_json_and_http_analyze_parity_pcm_and_fast() {
         (pcm_total_sum - 1.0).abs() < 1e-4,
         "PCM layer_histograms sum should normalize to 1.0, got {pcm_total_sum}"
     );
-    let cli_ir_hist = extract_48_hist(
+    let cli_pcm_hist = extract_48_hist(
         j_pcm
             .get("profile")
+            .and_then(|p| p.get("band_energy_histogram"))
+            .and_then(JsonVal::as_arr)
+            .unwrap(),
+    );
+    let http_pcm_hist = extract_48_hist(
+        j_http
+            .get("profile")
+            .and_then(|p| p.get("band_energy_histogram"))
+            .and_then(JsonVal::as_arr)
+            .unwrap(),
+    );
+    for (a, b) in cli_pcm_hist.iter().zip(&http_pcm_hist) {
+        assert!(
+            (a - b).abs() < 1e-6,
+            "CLI vs HTTP PCM band_energy_histogram mismatch: {a} vs {b}"
+        );
+    }
+    for (layer, cli_vec, http_vec) in [
+        ("tonal", &pcm_tonal, &http_tonal),
+        ("transients", &pcm_trans, &http_trans),
+        ("dust", &pcm_dust, &http_dust),
+    ] {
+        for (band, (a, b)) in cli_vec.iter().zip(http_vec).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-6,
+                "CLI vs HTTP PCM layer_histograms {layer}[{band}] mismatch: {a} vs {b}"
+            );
+        }
+    }
+    let cli_ir_hist = extract_48_hist(
+        j_pcm
+            .get("ir_band_energy_histogram")
+            .and_then(JsonVal::as_arr)
+            .unwrap(),
+    );
+    let cli_ir_profile_hist = extract_48_hist(
+        j_pcm
+            .get("ir_profile")
             .and_then(|p| p.get("band_energy_histogram"))
             .and_then(JsonVal::as_arr)
             .unwrap(),
@@ -528,7 +566,13 @@ fn cli_analyze_json_and_http_analyze_parity_pcm_and_fast() {
     for (a, b) in cli_ir_hist.iter().zip(&http_ir_hist) {
         assert!(
             (a - b).abs() < 1e-5,
-            "CLI vs HTTP IR band_energy_histogram mismatch: {a} vs {b}"
+            "CLI vs HTTP ir_band_energy_histogram mismatch: {a} vs {b}"
+        );
+    }
+    for (a, b) in cli_ir_profile_hist.iter().zip(&http_ir_hist) {
+        assert!(
+            (a - b).abs() < 1e-5,
+            "CLI vs HTTP ir_profile.band_energy_histogram mismatch: {a} vs {b}"
         );
     }
 

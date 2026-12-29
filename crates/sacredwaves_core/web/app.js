@@ -176,6 +176,9 @@
     activePresetSlug: null,
     activeRecipeSlug: null,
     stashedChimeraRecipeSlug: null,
+    presetBaselineExtreme: false,
+    stashedChimeraBaselineExtreme: false,
+    activePresetSummaryText: "",
     bypassed: { macros: false, nonlinear: false, psycho: false, chimera: false, output: false },
     solo: { tonal: false, transients: false, dust: false },
     mute: { tonal: false, transients: false, dust: false },
@@ -367,6 +370,7 @@
     mIdentityNull: document.getElementById("m-identity-null"),
     mTtCapture: document.getElementById("m-tt-capture"),
     mPostNull: document.getElementById("m-post-null"),
+    mErbCoords: document.getElementById("m-erb-coords"),
 
     gainStrip: document.getElementById("gain-strip"),
     gsIn: document.getElementById("gs-in"),
@@ -412,6 +416,7 @@
     presetButtons: document.getElementById("preset-buttons"),
     presetSummary: document.getElementById("preset-summary"),
     recipeButtons: document.getElementById("recipe-buttons"),
+    presetGuideList: document.getElementById("preset-guide-list"),
     userPresetButtons: document.getElementById("user-preset-buttons"),
     saveUserPresetBtn: document.getElementById("save-user-preset-btn"),
 
@@ -819,8 +824,7 @@
       subAny ||
       Boolean(els.subMonoFold?.checked) ||
       Math.abs(getVal("s-clash_unified")) > 1e-4 ||
-      getVal("s-roughness_boost") > 1e-4 ||
-      getVal("s-missing_fundamental") > 1e-4;
+      getVal("s-roughness_boost") > 1e-4;
     const anyNonlinear = squeezeAmt > 0 || warmthAmt > 0 || fractureAmt > 0 || anySqOverride || anyWarmOverride;
 
     const gated = {
@@ -1231,6 +1235,7 @@
         if ((ev.key === "r" || ev.key === "R") && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
           ev.preventDefault();
           ev.stopPropagation();
+          flushRowKbUndo();
           resetSingleSliderRow(row);
           kbSnapBefore = JSON.stringify(collectRawState());
           activeFlushKbUndo = flushRowKbUndo;
@@ -1318,6 +1323,7 @@
         if ((ev.key === "r" || ev.key === "R") && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
           ev.preventDefault();
           ev.stopPropagation();
+          flushKbUndo();
           resetSingleSliderRow(row);
         }
       };
@@ -1356,8 +1362,17 @@
     editor.setAttribute("aria-label", `Numeric value for ${labelTxt}`);
 
     let dirty = false;
+    let unitEl = null;
+    const syncUnitVisibility = () => {
+      if (!unitEl) return;
+      const txt = editor.value.trim().toLowerCase();
+      const hideUnit =
+        isOpt && (txt === "" || txt === "auto" || !/^[+-]?(\d+\.?\d*|\.\d+)$/.test(txt));
+      unitEl.hidden = hideUnit;
+    };
     editor.addEventListener("input", () => {
       dirty = true;
+      syncUnitVisibility();
     });
 
     let unitSuffix = "";
@@ -1384,10 +1399,11 @@
 
     wrap.appendChild(editor);
     if (unitSuffix) {
-      const unitEl = document.createElement("span");
+      unitEl = document.createElement("span");
       unitEl.className = "s-val-unit";
       unitEl.textContent = unitSuffix;
       wrap.appendChild(unitEl);
+      syncUnitVisibility();
     }
 
     wrap.addEventListener("dblclick", (ev) => ev.stopPropagation());
@@ -1503,11 +1519,16 @@
     if (!isChimera && !opts.skipRecipeClear) {
       if (state.activeRecipeSlug) {
         state.stashedChimeraRecipeSlug = state.activeRecipeSlug;
+        state.stashedChimeraBaselineExtreme = Boolean(state.presetBaselineExtreme);
       }
       state.activeRecipeSlug = null;
+      if (!state.activePresetSlug) {
+        state.presetBaselineExtreme = false;
+      }
     } else if (isChimera && !opts.skipRecipeClear && prevMode !== "chimera") {
       if (!state.activeRecipeSlug && !state.activePresetSlug && state.stashedChimeraRecipeSlug) {
         state.activeRecipeSlug = state.stashedChimeraRecipeSlug;
+        state.presetBaselineExtreme = Boolean(state.stashedChimeraBaselineExtreme);
       }
     }
 
@@ -1757,6 +1778,8 @@
       activePresetSlug: state.activePresetSlug,
       activeRecipeSlug: state.activeRecipeSlug,
       stashedChimeraRecipeSlug: state.stashedChimeraRecipeSlug,
+      presetBaselineExtreme: Boolean(state.presetBaselineExtreme),
+      stashedChimeraBaselineExtreme: Boolean(state.stashedChimeraBaselineExtreme),
       params,
       chimera,
       bypassed: { ...state.bypassed },
@@ -1839,9 +1862,13 @@
   }
 
   function paramsDiffer(a, b, opts = {}) {
-    const { ignoreLayerMix = false } = opts;
+    const { ignoreLayerMix = false, baselineExtreme } = opts;
     if (!a || !b) return false;
-    if (Boolean(a.extreme_physics) !== Boolean(b.extreme_physics)) return true;
+    const expectedExtreme =
+      baselineExtreme === undefined
+        ? Boolean(b.extreme_physics)
+        : Boolean(b.extreme_physics) || Boolean(baselineExtreme);
+    if (Boolean(a.extreme_physics) !== expectedExtreme) return true;
     if (Math.abs((a.output_gain_db ?? 0) - (b.output_gain_db ?? 0)) > 0.05) return true;
     if (Boolean(a.bypass_ceiling) !== Boolean(b.bypass_ceiling)) return true;
 
@@ -1934,6 +1961,21 @@
     }
   }
 
+  const DEFAULT_PRESET_SUMMARY =
+    "Hover, focus, or select a preset or recipe to read its plain-English description.";
+
+  function previewPresetSummary(item) {
+    if (!els.presetSummary || !item) return;
+    els.presetSummary.textContent = `Preview — ${item.name}: ${item.description}`;
+    els.presetSummary.hidden = false;
+  }
+
+  function restorePresetSummary() {
+    if (!els.presetSummary) return;
+    els.presetSummary.textContent = state.activePresetSummaryText || DEFAULT_PRESET_SUMMARY;
+    els.presetSummary.hidden = false;
+  }
+
   function refreshPresetModifiedBadges() {
     const raw = collectRawState();
     let activeDesc = null;
@@ -1950,7 +1992,9 @@
       if (isActive) {
         const preset = state.presets.find((p) => p.slug === slug);
         const mod = preset
-          ? paramsDiffer(raw.params, preset.params) ||
+          ? paramsDiffer(raw.params, preset.params, {
+              baselineExtreme: state.presetBaselineExtreme,
+            }) ||
             state.bypassed.macros ||
             state.bypassed.nonlinear ||
             state.bypassed.psycho ||
@@ -1974,7 +2018,9 @@
       if (isActive) {
         const recipe = state.chimeraRecipes.find((r) => r.slug === slug);
         const mod = recipe
-          ? paramsDiffer(raw.params, recipe.params) ||
+          ? paramsDiffer(raw.params, recipe.params, {
+              baselineExtreme: state.presetBaselineExtreme,
+            }) ||
             chimeraDiffers(raw.chimera, recipe.chimera) ||
             state.bypassed.chimera ||
             state.bypassed.macros ||
@@ -2009,14 +2055,8 @@
       }
     }
 
-    if (els.presetSummary) {
-      if (activeDesc) {
-        els.presetSummary.textContent = activeDesc;
-        els.presetSummary.hidden = false;
-      } else {
-        els.presetSummary.hidden = true;
-      }
-    }
+    state.activePresetSummaryText = activeDesc || "";
+    restorePresetSummary();
   }
 
   function pushUndoSnapshot(explicitJson = null) {
@@ -2053,6 +2093,12 @@
     }
     if ("stashedChimeraRecipeSlug" in obj) {
       state.stashedChimeraRecipeSlug = obj.stashedChimeraRecipeSlug ?? null;
+    }
+    if ("presetBaselineExtreme" in obj) {
+      state.presetBaselineExtreme = Boolean(obj.presetBaselineExtreme);
+    }
+    if ("stashedChimeraBaselineExtreme" in obj) {
+      state.stashedChimeraBaselineExtreme = Boolean(obj.stashedChimeraBaselineExtreme);
     }
     if (obj.params) applySculptParams(obj.params);
     if (obj.chimera) applyChimeraParams(obj.chimera);
@@ -2166,6 +2212,8 @@
     const sp = state.sculptedProfile;
 
     const spreadTag = (v) => (v < 2.5 ? "Focused" : v < 6.0 ? "Balanced" : "Wide");
+    const centroidTag = (hz) =>
+      hz < 200 ? "Warm Low" : hz < 600 ? "Low-Mid" : hz < 2000 ? "Mid" : hz < 5000 ? "Presence" : "Air / Bright";
     const roughTag = (v) => (v < 0.05 ? "Smooth" : v < 0.15 ? "Mild" : v < 0.30 ? "Gritty" : "Harsh");
     const corrTag = (v) =>
       v >= 0.85 ? "Mono" : v >= 0.35 ? "Centered" : v >= -0.20 ? "Wide" : "Out-of-phase";
@@ -2176,11 +2224,14 @@
     const dustPct = `${(p.dust_energy_ratio * 100).toFixed(1)}%`;
     const roughBase = `${p.roughness_index.toFixed(4)} (${roughTag(p.roughness_index)})`;
     const centroidHz = hzFromErb(p.mean_erb_centroid);
-    const centroidBase = `~${Math.round(centroidHz)} Hz (${p.mean_erb_centroid.toFixed(2)} ERB)`;
+    const centroidBase = `~${Math.round(centroidHz)} Hz · ${centroidTag(centroidHz)}`;
+    const centroidTitleBase = `(${p.mean_erb_centroid.toFixed(2)} ERB)`;
     const inOct = approxOctaves(p.mean_erb_centroid, p.spectral_spread_erb);
-    const spreadBase = `~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)} (${p.spectral_spread_erb.toFixed(2)} ERB)`;
+    const spreadBase = `~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)}`;
+    const spreadTitleBase = `(${p.spectral_spread_erb.toFixed(2)} ERB)`;
     const inCents = driftCents(p.mean_erb_centroid, p.drift_volatility);
-    const driftBase = `~${inCents}¢ wobble (${p.drift_volatility.toFixed(4)} ERB)`;
+    const driftBase = `~${inCents}¢ wobble`;
+    const driftTitleBase = `(${p.drift_volatility.toFixed(4)} ERB)`;
     const inSubDynamic = computeSubRatioFromHist(p.band_energy_histogram) ?? p.sub_bass_ratio;
     const subBase = `${(inSubDynamic * 100).toFixed(1)}%`;
 
@@ -2201,13 +2252,27 @@
       const outCentroidHz = hzFromErb(sp.centroidErb);
       const outOct = approxOctaves(sp.centroidErb, sp.spreadErb);
       const outCents = driftCents(sp.centroidErb, sp.driftVolatility);
-      els.mCentroid.textContent = `${Math.round(centroidHz)}→${Math.round(outCentroidHz)} Hz (${sp.centroidErb.toFixed(2)} ERB)`;
-      els.mSpread.textContent = `~${inOct.toFixed(1)}→${outOct.toFixed(1)} oct · ${spreadTag(sp.spreadErb)} (${p.spectral_spread_erb.toFixed(2)} → ${sp.spreadErb.toFixed(2)} ERB)`;
-      els.mDrift.textContent = `~${inCents}→${outCents}¢ wobble (${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB)`;
+      els.mCentroid.textContent = `${Math.round(centroidHz)}→${Math.round(outCentroidHz)} Hz · ${centroidTag(outCentroidHz)}`;
+      els.mCentroid.title = `(${p.mean_erb_centroid.toFixed(2)} → ${sp.centroidErb.toFixed(2)} ERB)`;
+      els.mSpread.textContent = `~${inOct.toFixed(1)}→${outOct.toFixed(1)} oct · ${spreadTag(sp.spreadErb)}`;
+      els.mSpread.title = `(${p.spectral_spread_erb.toFixed(2)} → ${sp.spreadErb.toFixed(2)} ERB)`;
+      els.mDrift.textContent = `~${inCents}→${outCents}¢ wobble`;
+      els.mDrift.title = `(${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB)`;
+      if (els.mErbCoords) {
+        els.mErbCoords.textContent =
+          `Brightness ${p.mean_erb_centroid.toFixed(2)}→${sp.centroidErb.toFixed(2)} ERB · Width ${p.spectral_spread_erb.toFixed(2)}→${sp.spreadErb.toFixed(2)} ERB · Drift ${p.drift_volatility.toFixed(4)}→${sp.driftVolatility.toFixed(4)} ERB`;
+      }
     } else {
       els.mCentroid.textContent = centroidBase;
+      els.mCentroid.title = centroidTitleBase;
       els.mSpread.textContent = spreadBase;
+      els.mSpread.title = spreadTitleBase;
       els.mDrift.textContent = driftBase;
+      els.mDrift.title = driftTitleBase;
+      if (els.mErbCoords) {
+        els.mErbCoords.textContent =
+          `Brightness ${p.mean_erb_centroid.toFixed(2)} ERB · Width ${p.spectral_spread_erb.toFixed(2)} ERB · Drift ${p.drift_volatility.toFixed(4)} ERB`;
+      }
     }
 
     const outSub = computeSubRatioFromHist(state.sculptedHistogram);
@@ -3055,12 +3120,13 @@
       const outDb = state.waveformEnvelope.length > 0 ? toDb(b.outPeak) : "--";
       const ceilMark = b.outPeak >= 0.9999 ? " [>=0 dBFS]" : "";
       els.canvasHoverReadout.textContent = `Bin ${idx + 1}/${bins.length} (${timeTxt}) · Input Peak: ${inDb} dBFS · Sculpted Peak: ${outDb} dBFS${ceilMark}`;
+      els.canvasHoverReadout.title = "";
       return;
     }
 
     const hz = state.host?.band_center_hz?.[idx];
     const erb = state.host?.band_center_erb?.[idx];
-    const hzTxt = typeof hz === "number" ? `${hz.toFixed(0)} Hz` : `Band ${idx + 1}`;
+    const hzTxt = typeof hz === "number" ? `~${hz.toFixed(0)} Hz` : `Band ${idx + 1}`;
     const erbTxt = typeof erb === "number" ? `${erb.toFixed(2)} ERB` : "-- ERB";
 
     if (state.canvasView === "layers") {
@@ -3087,7 +3153,8 @@
       const tDb = tonal.length > idx ? bandToDb(tonal[idx], isShared ? shared : maxT).toFixed(1) : "--";
       const hDb = hits.length > idx ? bandToDb(hits[idx], isShared ? shared : maxH).toFixed(1) : "--";
       const dDb = dust.length > idx ? bandToDb(dust[idx], isShared ? shared : maxD).toFixed(1) : "--";
-      els.canvasHoverReadout.textContent = `${hzTxt} (${erbTxt}) · Body: ${tDb} dB · Hits: ${hDb} dB · Dust: ${dDb} dB`;
+      els.canvasHoverReadout.textContent = `${hzTxt} · Body: ${tDb} dB · Hits: ${hDb} dB · Dust: ${dDb} dB`;
+      els.canvasHoverReadout.title = erbTxt;
       return;
     }
 
@@ -3108,17 +3175,19 @@
     const donorDb = donorHist.length > idx ? bandToDb(donorHist[idx], refDonor).toFixed(1) : null;
     const deltaTxt = inDb !== "--" && outDb !== "--" ? ` · Δ ${(Number(outDb) - Number(inDb)).toFixed(1)} dB` : "";
     const donorTxt = donorDb !== null && state.mode === "chimera" ? ` · Donor: ${donorDb} dB` : "";
-    els.canvasHoverReadout.textContent = `${hzTxt} (${erbTxt}) · Input: ${inDb} dB · Sculpted: ${outDb} dB${deltaTxt}${donorTxt}`;
+    els.canvasHoverReadout.textContent = `${hzTxt} · Input: ${inDb} dB · Sculpted: ${outDb} dB${deltaTxt}${donorTxt}`;
+    els.canvasHoverReadout.title = erbTxt;
   }
 
   function defaultCanvasReadoutText() {
+    if (els.canvasHoverReadout) els.canvasHoverReadout.title = "";
     if (state.canvasView === "waveform") {
       return "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect time (s) and Input vs Sculpted Peak dBFS.";
     }
     if (state.canvasView === "layers") {
-      return "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency Hz, ERB band, and Body / Hits / Dust dB.";
+      return "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency (Hz) and Body / Hits / Dust dB.";
     }
-    return "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency Hz, ERB band, and Input vs Sculpted dB.";
+    return "Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency (Hz) and Input vs Sculpted dB.";
   }
 
   function handleCanvasHover(ev) {
@@ -3346,7 +3415,8 @@
       const dp = data.profile;
       const dCents = driftCents(dp.mean_erb_centroid, dp.drift_volatility);
       els.donorTelemetrySummary.textContent =
-        `Donor Profile — Body ${(dp.tonal_energy_ratio * 100).toFixed(0)}% · Hits ${((dp.transient_energy_ratio ?? 0) * 100).toFixed(0)}% (${dp.transient_density_hz.toFixed(1)} hits/s) · Dust ${(dp.dust_energy_ratio * 100).toFixed(0)}% · Drift ~${dCents}¢ wobble (${dp.drift_volatility.toFixed(4)} ERB)`;
+        `Donor Profile — Body ${(dp.tonal_energy_ratio * 100).toFixed(0)}% · Hits ${((dp.transient_energy_ratio ?? 0) * 100).toFixed(0)}% (${dp.transient_density_hz.toFixed(1)} hits/s) · Dust ${(dp.dust_energy_ratio * 100).toFixed(0)}% · Drift ~${dCents}¢ wobble`;
+      els.donorTelemetrySummary.title = `Donor inner-ear pitch drift: ${dp.drift_volatility.toFixed(4)} ERB`;
       els.donorTelemetrySummary.hidden = false;
     }
 
@@ -4933,7 +5003,9 @@
     if (state.activePresetSlug) {
       const preset = state.presets.find((p) => p.slug === state.activePresetSlug);
       const mod = preset
-        ? paramsDiffer(raw.params, preset.params) ||
+        ? paramsDiffer(raw.params, preset.params, {
+            baselineExtreme: state.presetBaselineExtreme,
+          }) ||
           state.bypassed.macros ||
           state.bypassed.nonlinear ||
           state.bypassed.psycho ||
@@ -4947,7 +5019,9 @@
     if (wasChimera && state.activeRecipeSlug) {
       const recipe = state.chimeraRecipes.find((r) => r.slug === state.activeRecipeSlug);
       const mod = recipe
-        ? paramsDiffer(raw.params, recipe.params) ||
+        ? paramsDiffer(raw.params, recipe.params, {
+            baselineExtreme: state.presetBaselineExtreme,
+          }) ||
           chimeraDiffers(raw.chimera, recipe.chimera) ||
           state.bypassed.chimera ||
           state.bypassed.macros ||
@@ -5147,6 +5221,8 @@
     state.activePresetSlug = null;
     state.activeRecipeSlug = null;
     state.stashedChimeraRecipeSlug = null;
+    state.presetBaselineExtreme = false;
+    state.stashedChimeraBaselineExtreme = false;
     state.pitchHasBoth = false;
     state.pitchSecondaryVal = 0;
     if (state.defaults) {
@@ -5227,14 +5303,18 @@
       if (!input || input.disabled) continue;
       const { min, max, step } = getModelBounds(row);
       const cur = getSliderModelValue(row);
+      const reflect = (raw, lo, hi) =>
+        raw < lo ? Math.min(hi, lo + (lo - raw)) : raw > hi ? Math.max(lo, hi - (raw - hi)) : raw;
       let next;
       if (CURVED_PARAMS[param]) {
         const curUi = modelToUi(param, cur, min, max);
-        const nextUi = Math.min(1, Math.max(0, curUi + (rng() * 2 - 1) * intensity));
+        const rawUi = curUi + (rng() * 2 - 1) * intensity;
+        const nextUi = reflect(rawUi, 0, 1);
         next = uiToModel(param, nextUi, min, max);
       } else {
         const jitter = (rng() * 2 - 1) * intensity * (max - min);
-        next = Math.min(max, Math.max(min, Math.round((cur + jitter) / step) * step));
+        const reflected = reflect(cur + jitter, min, max);
+        next = Math.min(max, Math.max(min, Math.round(reflected / step) * step));
       }
       setSliderModelValue(row, next, false);
       const applied = getSliderModelValue(row);
@@ -5710,6 +5790,8 @@
       state.activePresetSlug = matchedPresetSlug;
       state.activeRecipeSlug = isChimera ? matchedRecipeSlug : null;
       state.stashedChimeraRecipeSlug = null;
+      state.presetBaselineExtreme = false;
+      state.stashedChimeraBaselineExtreme = false;
       setMode(isChimera ? "chimera" : "single", { skipRecipeClear: true });
       refreshPresetModifiedBadges();
       markGainStripStale();
@@ -5765,6 +5847,8 @@
       state.activePresetSlug = null;
       state.activeRecipeSlug = null;
       state.stashedChimeraRecipeSlug = null;
+      state.presetBaselineExtreme = false;
+      state.stashedChimeraBaselineExtreme = false;
       applyAllBypassUi({});
       if (parsed.layer_mask && typeof parsed.layer_mask === "object") {
         applyLayerMaskFromPatch(parsed.layer_mask);
@@ -5878,6 +5962,8 @@
         state.activePresetSlug = null;
         state.activeRecipeSlug = null;
         state.stashedChimeraRecipeSlug = null;
+        state.presetBaselineExtreme = false;
+        state.stashedChimeraBaselineExtreme = false;
         const p = entry.patch;
         applyAllBypassUi(p.bypassed || {});
         if (p.params) applySculptParams(p.params, { stickyExtreme: false });
@@ -5931,7 +6017,11 @@
       const raw = collectRawState();
       const payload = {
         mode: state.mode,
+        activePresetSlug: state.activePresetSlug,
+        activeRecipeSlug: state.activeRecipeSlug,
         stashedChimeraRecipeSlug: state.stashedChimeraRecipeSlug,
+        presetBaselineExtreme: Boolean(state.presetBaselineExtreme),
+        stashedChimeraBaselineExtreme: Boolean(state.stashedChimeraBaselineExtreme),
         pitchUnit: state.pitchUnit,
         monitorHpf: state.monitorHpf,
         locks: state.locks,
@@ -5986,9 +6076,20 @@
       if (saved.bypassed) applyAllBypassUi(saved.bypassed);
       if (saved.solo) state.solo = { ...saved.solo };
       if (saved.mute) state.mute = { ...saved.mute };
+      if (saved.activePresetSlug !== undefined) {
+        state.activePresetSlug = saved.activePresetSlug || null;
+      }
+      if (saved.activeRecipeSlug !== undefined) {
+        state.activeRecipeSlug = saved.activeRecipeSlug || null;
+      }
       if (saved.stashedChimeraRecipeSlug !== undefined) {
         state.stashedChimeraRecipeSlug = saved.stashedChimeraRecipeSlug || null;
       }
+      state.presetBaselineExtreme =
+        state.activePresetSlug || state.activeRecipeSlug
+          ? Boolean(saved.presetBaselineExtreme ?? false)
+          : false;
+      state.stashedChimeraBaselineExtreme = Boolean(saved.stashedChimeraBaselineExtreme ?? false);
       updateSoloMuteUi();
       if (saved.mode) setMode(saved.mode, { skipRecipeClear: true });
     } catch {
@@ -6188,6 +6289,10 @@
     btn.title = preset.description;
     btn.dataset.slug = preset.slug;
     btn.setAttribute("aria-pressed", "false");
+    btn.addEventListener("mouseenter", () => previewPresetSummary(preset));
+    btn.addEventListener("focus", () => previewPresetSummary(preset));
+    btn.addEventListener("mouseleave", restorePresetSummary);
+    btn.addEventListener("blur", restorePresetSummary);
     btn.addEventListener("click", async () => {
       const needsLoad = !state.host || (state.mode === "chimera" && !state.donor);
       if (needsLoad) unlockAudioContextSync();
@@ -6218,7 +6323,10 @@
               setSliderModelValue(r, 1.0, false);
               updateSliderDisplay(r);
             }
-            if (wasSoloPreset) state.activePresetSlug = null;
+            if (wasSoloPreset) {
+              state.activePresetSlug = null;
+              state.presetBaselineExtreme = false;
+            }
           }
         } else {
           state.solo = {
@@ -6250,6 +6358,8 @@
           }
           if (wasSoloPreset) {
             state.activePresetSlug = preset.slug;
+            state.presetBaselineExtreme =
+              Boolean(preset.params?.extreme_physics) || Boolean(state.extremePhysics);
           }
         }
         updateSoloMuteUi();
@@ -6260,6 +6370,9 @@
         state.activePresetSlug = preset.slug;
         state.activeRecipeSlug = null;
         state.stashedChimeraRecipeSlug = null;
+        state.stashedChimeraBaselineExtreme = false;
+        state.presetBaselineExtreme =
+          Boolean(preset.params?.extreme_physics) || Boolean(state.extremePhysics);
         state.solo = { tonal: false, transients: false, dust: false };
         state.mute = { tonal: false, transients: false, dust: false };
         updateSoloMuteUi();
@@ -6392,6 +6505,10 @@
       btn.appendChild(nameSpan);
       btn.appendChild(tag);
 
+      btn.addEventListener("mouseenter", () => previewPresetSummary(recipe));
+      btn.addEventListener("focus", () => previewPresetSummary(recipe));
+      btn.addEventListener("mouseleave", restorePresetSummary);
+      btn.addEventListener("blur", restorePresetSummary);
       btn.addEventListener("click", async () => {
         const needsLoad = !state.host || !state.donor;
         if (needsLoad) unlockAudioContextSync();
@@ -6400,6 +6517,9 @@
         state.activeRecipeSlug = recipe.slug;
         state.activePresetSlug = null;
         state.stashedChimeraRecipeSlug = null;
+        state.stashedChimeraBaselineExtreme = false;
+        state.presetBaselineExtreme =
+          Boolean(recipe.params?.extreme_physics) || Boolean(state.extremePhysics);
         state.solo = { tonal: false, transients: false, dust: false };
         state.mute = { tonal: false, transients: false, dust: false };
         updateSoloMuteUi();
@@ -6435,6 +6555,31 @@
         saveLocalState();
       });
       els.recipeButtons.appendChild(btn);
+    }
+
+    if (els.presetGuideList) {
+      els.presetGuideList.innerHTML = "";
+      const makeGuideSection = (heading, items) => {
+        if (!items || items.length === 0) return;
+        const sec = document.createElement("div");
+        sec.className = "preset-guide-section";
+        const h3 = document.createElement("h3");
+        h3.textContent = heading;
+        sec.appendChild(h3);
+        const ul = document.createElement("ul");
+        for (const item of items) {
+          const li = document.createElement("li");
+          const strong = document.createElement("strong");
+          strong.textContent = `${item.name}: `;
+          li.appendChild(strong);
+          li.appendChild(document.createTextNode(item.description || ""));
+          ul.appendChild(li);
+        }
+        sec.appendChild(ul);
+        els.presetGuideList.appendChild(sec);
+      };
+      makeGuideSection("Sculpt Presets (Stages 2–5)", state.presets);
+      makeGuideSection("Chimera Recipes (Stage 1–5 Cross-Grafts)", state.chimeraRecipes);
     }
   }
 
@@ -6802,8 +6947,16 @@
           els.renderPreviewBtn.classList.remove("is-busy-btn");
           els.renderMs.textContent = "Render: Cancelled";
           updateGainStagingStrip(false);
-          setStatus("ok", "Render cancelled");
         }
+        if (document.activeElement === els.cancelPreviewBtn) {
+          const focusTarget =
+            els.renderPreviewBtn && !els.renderPreviewBtn.disabled
+              ? els.renderPreviewBtn
+              : els.stickyPlayBtn;
+          focusTarget?.focus();
+        }
+        setStatus("ok", "Render cancelled");
+        els.cancelPreviewBtn.hidden = true;
       });
     }
 
@@ -7478,15 +7631,19 @@
         }
       } else if (ev.shiftKey && (ev.key === "b" || ev.key === "B")) {
         ev.preventDefault();
+        flushKbUndo();
         bounceToSlot("host");
       } else if (ev.shiftKey && (ev.key === "d" || ev.key === "D")) {
         ev.preventDefault();
+        flushKbUndo();
         bounceToSlot("donor");
       } else if (ev.shiftKey && (ev.key === "u" || ev.key === "U")) {
         ev.preventDefault();
+        flushKbUndo();
         undoBounce();
       } else if (ev.shiftKey && (ev.key === "s" || ev.key === "S")) {
         ev.preventDefault();
+        flushKbUndo();
         swapSlots();
       } else if (!ev.shiftKey && (ev.key === "l" || ev.key === "L")) {
         els.loopToggle.checked = !els.loopToggle.checked;
@@ -7497,25 +7654,33 @@
         saveLocalState();
         setStatus("ok", `Loop ${els.loopToggle.checked ? "On" : "Off"}`);
       } else if (!ev.shiftKey && ev.key === "1") {
+        flushKbUndo();
         toggleSolo("tonal");
       } else if (!ev.shiftKey && ev.key === "2") {
+        flushKbUndo();
         toggleSolo("transients");
       } else if (!ev.shiftKey && ev.key === "3") {
+        flushKbUndo();
         toggleSolo("dust");
       } else if (ev.shiftKey && (ev.code === "Digit1" || ev.key === "1" || ev.key === "!")) {
         ev.preventDefault();
+        flushKbUndo();
         toggleMute("tonal");
       } else if (ev.shiftKey && (ev.code === "Digit2" || ev.key === "2" || ev.key === "@")) {
         ev.preventDefault();
+        flushKbUndo();
         toggleMute("transients");
       } else if (ev.shiftKey && (ev.code === "Digit3" || ev.key === "3" || ev.key === "#")) {
         ev.preventDefault();
+        flushKbUndo();
         toggleMute("dust");
       } else if (ev.shiftKey && (ev.key === "m" || ev.key === "M")) {
         ev.preventDefault();
+        flushKbUndo();
         mutateParameters(null);
       } else if (ev.shiftKey && (ev.key === "r" || ev.key === "R")) {
         ev.preventDefault();
+        flushKbUndo();
         resetAllParameters(true);
         setStatus("ok", "Reset all controls to neutral defaults");
       } else if (ev.key === "?") {

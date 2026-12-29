@@ -63,7 +63,7 @@
         <div class="segmented segmented-sm" role="group" aria-label="Sticky Dry Wet Null Audition">
           <button type="button" id="sticky-ab-dry-btn" class="seg-btn" data-ab="dry" aria-pressed="false" disabled title="Listen to original Dry audio (Key: A)">A: Dry</button>
           <button type="button" id="sticky-ab-wet-btn" class="seg-btn active" data-ab="wet" aria-pressed="true" disabled title="Listen to sculpted Wet audio (Key: B)">B: Wet</button>
-          <button type="button" id="sticky-ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed (Wet minus Dry difference, Key: N)">Diff (Null)</button>
+          <button type="button" id="sticky-ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed — Wet minus Dry Diff (Null) check (Key: N)">What Changed</button>
         </div>
         <span class="audition-dry-pill" id="auditioning-dry-pill" hidden>Auditioning Dry (Original)</span>
         <span class="sticky-meta-badge" id="sticky-bounce-badge" hidden title="Active Slot A bounce pass"></span>
@@ -137,10 +137,10 @@
           </div>
 
           <details class="slot-advanced">
-            <summary>Advanced Analysis Settings (FFT &amp; Max Length)</summary>
+            <summary>Advanced Analysis Settings (Time/Bass Detail &amp; Max Length)</summary>
             <div class="slot-advanced-fields">
               <label class="field-fft" title="2048 keeps drum hits tight; 4096 resolves deep bass &amp; bell overtones more sharply">
-                <span class="lbl">Analysis FFT Resolution</span>
+                <span class="lbl">Time vs. Bass Detail (FFT Window Size)</span>
                 <select id="host-fft-size" aria-label="Slot A Host analysis resolution">
                   <option value="2048" selected>2048 Standard (tight drums)</option>
                   <option value="4096">4096 Hi-Res (deep bass &amp; bells)</option>
@@ -194,10 +194,10 @@
             </div>
 
             <details class="slot-advanced">
-              <summary>Advanced Analysis Settings (FFT &amp; Max Length)</summary>
+              <summary>Advanced Analysis Settings (Time/Bass Detail &amp; Max Length)</summary>
               <div class="slot-advanced-fields">
                 <label class="field-fft" title="2048 keeps drum hits tight; 4096 resolves deep bass &amp; bell overtones more sharply">
-                  <span class="lbl">Analysis FFT Resolution</span>
+                  <span class="lbl">Time vs. Bass Detail (FFT Window Size)</span>
                   <select id="donor-fft-size" aria-label="Slot B Donor analysis resolution">
                     <option value="2048" selected>2048 Standard (tight drums)</option>
                     <option value="4096">4096 Hi-Res (deep bass &amp; bells)</option>
@@ -261,7 +261,7 @@
             <div class="canvas-wrap">
               <canvas id="erb-canvas" width="840" height="205" role="img" tabindex="0" aria-label="48-band inner-ear spectrum. Load Host or Donor audio to inspect frequency energy. Use Left and Right arrow keys to inspect individual bands."></canvas>
             </div>
-            <div class="canvas-hover-readout" id="canvas-hover-readout" aria-live="polite">Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency Hz, ERB band, and Input vs Sculpted dB.</div>
+            <div class="canvas-hover-readout" id="canvas-hover-readout" aria-live="polite">Hover or focus canvas (ArrowLeft/ArrowRight) to inspect frequency (Hz) and Input vs Sculpted dB.</div>
           </div>
 
           <div class="metrics-col">
@@ -319,6 +319,10 @@
                   <dt>Live Wet−Dry Diff</dt>
                   <dd id="m-post-null">--</dd>
                 </div>
+                <div class="metric metric-wide" title="Exact inner-ear ERB coordinates for Brightness Center, Tone Width, and Pitch Drift">
+                  <dt>Inner-Ear ERB Coordinates</dt>
+                  <dd id="m-erb-coords">--</dd>
+                </div>
               </dl>
             </details>
           </div>
@@ -344,7 +348,7 @@
             <div class="segmented segmented-sm" role="group" aria-label="Dry Wet Null Audition">
               <button type="button" id="ab-dry-btn" class="seg-btn" data-ab="dry" aria-pressed="false" disabled title="Listen to original Dry audio (Key: A)">A: Dry</button>
               <button type="button" id="ab-wet-btn" class="seg-btn active" data-ab="wet" aria-pressed="true" disabled title="Listen to sculpted Wet audio (Key: B)">B: Wet</button>
-              <button type="button" id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed (Wet minus Dry difference, Key: N)">Diff (Null)</button>
+              <button type="button" id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed — Wet minus Dry Diff (Null) check (Key: N)">What Changed</button>
             </div>
             <span class="monitor-trim-readout" id="monitor-trim-readout" title="Live playback gain attenuation applied for loudness matching &amp; DAC safety">Dry 0.0 dB · Wet 0.0 dB</span>
             <label class="auto-check" title="Matches perceived ear loudness between Dry and Wet so volume jumps don't fool your ears">
@@ -427,7 +431,7 @@
           </div>
           <div id="preset-buttons" class="preset-buttons preset-groups"></div>
         </div>
-        <div class="preset-summary" id="preset-summary" aria-live="polite" hidden></div>
+        <div class="preset-summary" id="preset-summary" aria-live="polite">Hover, focus, or select a preset or recipe to read its plain-English description.</div>
         <div class="preset-bar" id="recipe-bar" title="Chimera Recipes load full Stage 1–5 cross-graft patches">
           <div class="preset-lbl-col">
             <span class="preset-lbl">Chimera Recipes:</span>
@@ -435,6 +439,10 @@
           </div>
           <div id="recipe-buttons" class="preset-buttons"></div>
         </div>
+        <details class="preset-guide" id="preset-guide">
+          <summary>All Presets &amp; Chimera Recipes Guide (tap to read without loading)</summary>
+          <div class="preset-guide-list" id="preset-guide-list"></div>
+        </details>
         <div class="preset-bar" id="user-presets-bar">
           <span class="preset-lbl">User Presets:</span>
           <div id="user-preset-buttons" class="preset-buttons"></div>
@@ -705,10 +713,10 @@
                 <p class="s-help" id="help-sub_clean_cutoff_hz">Upper frequency boundary of the green Sub-Lock protection zone (CLI: --sub-clean-cutoff).</p>
               </div>
               <label class="ceiling-check" title="Folds stereo frequencies below Sub Cutoff into phase-aligned mono for tight club/PA bass (CLI: --sub-mono)">
-                <input type="checkbox" id="sub-mono-fold">
+                <input type="checkbox" id="sub-mono-fold" aria-describedby="help-sub-mono-fold">
                 <span>Sub Mono-Fold (&lt; Cutoff Hz Stereo Alignment)</span>
               </label>
-              <p class="s-help check-help">Centers deep bass evenly in both speakers for tight club subs and headphones.</p>
+              <p class="s-help check-help" id="help-sub-mono-fold">Centers deep bass evenly in both speakers for tight club subs and headphones.</p>
             </div>
 
             <div class="slider-row" data-group="psycho" data-param="clash_unified" data-default="0">
@@ -895,10 +903,10 @@
               <p class="s-help" id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed (CLI: --dust-fx / --dust-nl).</p>
             </div>
             <label class="ceiling-check ceiling-check-full" title="Skips dynamic squeeze compression on Hits while still allowing harmonic warmth when Hits FX Mix > 0% (CLI: --bypass-hits-squeeze)">
-              <input type="checkbox" id="preserve-transient-crest">
+              <input type="checkbox" id="preserve-transient-crest" aria-describedby="help-preserve-transient-crest">
               <span>Keep Drum Snap (Skip Squeeze on Hits, Keep Warmth)</span>
             </label>
-            <p class="s-help check-help check-help-full">Skips squeezing the Hits layer so drum attacks keep their crisp natural punch.</p>
+            <p class="s-help check-help check-help-full" id="help-preserve-transient-crest">Skips squeezing the Hits layer so drum attacks keep their crisp natural punch.</p>
           </div>
           <details class="layer-fx-overrides" id="per-layer-nl-details">
             <summary>Per-Layer Squeeze &amp; Warmth Overrides (Body / Hits / Dust) <span class="override-count-badge" id="per-layer-nl-badge" hidden>Active (0)</span></summary>
@@ -999,10 +1007,10 @@
               <p class="s-help" id="help-output_gain_db">Clean volume trim before the safety peak limiter (CLI: --output-gain-db).</p>
             </div>
             <label class="ceiling-check" title="Bypasses safety peak limiter; WebAudio auditions at safe speaker and headphone volume while 32-bit Float export retains >0 dBFS headroom (CLI: --bypass-ceiling)">
-              <input type="checkbox" id="bypass-ceiling">
+              <input type="checkbox" id="bypass-ceiling" aria-describedby="help-bypass-ceiling">
               <span>Bypass Soft-Ceiling Limiter (32-bit Float Headroom)</span>
             </label>
-            <p class="s-help check-help">Turns off the safety peak limiter for raw floating-point headroom.</p>
+            <p class="s-help check-help" id="help-bypass-ceiling">Turns off the safety peak limiter for raw floating-point headroom.</p>
           </div>
         </section>
       </div>
