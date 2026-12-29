@@ -91,7 +91,7 @@
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
       <button type="button" class="bc-step" data-stage-target="chamber-macros" data-stage-key="macros">
-        <span class="bc-label">Stage 2: Pitch, Time &amp; Tone</span>
+        <span class="bc-label">Stage 2: Pitch, Time &amp; 3-Layer Mix</span>
         <span class="bc-state" id="bc-state-macros">Active</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
@@ -101,7 +101,7 @@
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
       <button type="button" class="bc-step" data-stage-target="chamber-nonlinear" data-stage-key="nonlinear">
-        <span class="bc-label">Stage 4: Warmth, Squeeze &amp; Glitch</span>
+        <span class="bc-label">Stage 4: Squeeze, Warmth &amp; Lo-Fi Grit</span>
         <span class="bc-state" id="bc-state-nonlinear">Active</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
@@ -299,7 +299,7 @@
                 <dd id="m-sub">--</dd>
               </div>
               <div class="metric metric-wide" title="Stereo Left/Right correlation below the active Sub Cutoff Hz (+1.00 = mono-solid club bass, 0 = wide, -1 = out of phase)">
-                <dt id="m-sub-corr-label">Sub-Bass Stereo Match (&lt;100 Hz)</dt>
+                <dt><span id="m-sub-corr-label">Sub-Bass Stereo Match (&lt;100 Hz)</span> <span class="metric-hint">+1 mono · 0 wide</span></dt>
                 <dd id="m-sub-corr">--</dd>
               </div>
             </dl>
@@ -308,10 +308,10 @@
               <summary>Technical Audio Check (Lossless Split &amp; Live Wet−Dry Diff)</summary>
               <dl class="diagnostics-grid">
                 <div class="metric" title="Difference between original and rebuilt sound (-300 dB = bit-for-bit identical)">
-                  <dt>Identity Null · Partials</dt>
+                  <dt>Lossless Rebuild Diff · Tracked Tones</dt>
                   <dd id="m-identity-null">--</dd>
                 </div>
-                <div class="metric" title="Share of sound energy carried by sustained Body tones + drum Hits vs Dust texture">
+                <div class="metric" title="Share of energy held by Body + Hits; more negative dB means less leftover Dust">
                   <dt>Body+Hits Capture</dt>
                   <dd id="m-tt-capture">--</dd>
                 </div>
@@ -330,7 +330,7 @@
           <div class="gs-item" title="Sculpted output peak and average loudness (RMS) after Stage 5 trim and ceiling"><span class="gs-lbl">Output Peak / RMS:</span> <span class="gs-val" id="gs-out">-- / -- dBFS</span></div>
           <div class="gs-item" title="Dynamic punch (Peak minus RMS) plus per-channel Left/Right Peak and RMS levels"><span class="gs-lbl">Punch · L/R Peak &amp; RMS:</span> <span class="gs-val" id="gs-crest-lr">-- dB · --</span></div>
           <div class="gs-item" title="Duration of the rendered audio output"><span class="gs-lbl">Rendered Duration:</span> <span class="gs-val" id="gs-dur">--</span></div>
-          <div class="gs-item" title="Shows whether the 0.9999 transparent limiter engaged, audio exceeded 0 dBFS, or controls need re-render"><span class="gs-lbl">Headroom / Ceiling:</span> <span class="gs-badge" id="gs-ceiling">Waiting</span></div>
+          <div class="gs-item" title="Shows whether the safety peak limiter engaged, audio exceeded 0 dBFS, or controls need re-render"><span class="gs-lbl">Headroom / Ceiling:</span> <span class="gs-badge" id="gs-ceiling">Waiting</span></div>
         </div>
       </section>
 
@@ -550,17 +550,17 @@
           </div>
         </section>
 
-        <!-- Stage 2: Pitch, Time & Tone (Macro Lenses) -->
+        <!-- Stage 2: Pitch, Time & 3-Layer Mix -->
         <section class="panel chamber-panel" id="chamber-macros" aria-labelledby="h-phase2">
           <div class="panel-head">
             <div>
-              <h2 id="h-phase2">Stage 2 · Pitch, Time &amp; Tone <span class="dsp-sub">(Macro Lenses)</span></h2>
+              <h2 id="h-phase2">Stage 2 · Pitch, Time &amp; 3-Layer Mix</h2>
               <p class="chamber-sub">Musical pitch shift, time stretch, brightness tilt, vibrato drift, and Body/Hits/Dust balance.</p>
             </div>
             <div class="chamber-actions">
-              <button type="button" id="mutate-macros-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="macros" aria-label="Mutate Stage 2 Pitch, Time and Tone" title="Randomize unlocked Stage 2 sliders">Mutate</button>
-              <button type="button" id="bypass-macros-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="macros" aria-pressed="false" aria-label="Bypass Stage 2 Pitch, Time and Tone" title="Bypass all Stage 2 Macro Lenses">Bypass</button>
-              <button type="button" id="reset-macros-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="macros" aria-label="Reset Stage 2 Pitch, Time and Tone" title="Reset all Stage 2 sliders to defaults">Reset</button>
+              <button type="button" id="mutate-macros-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="macros" aria-label="Mutate Stage 2 Pitch, Time and 3-Layer Mix" title="Randomize unlocked Stage 2 sliders">Mutate</button>
+              <button type="button" id="bypass-macros-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="macros" aria-pressed="false" aria-label="Bypass Stage 2 Pitch, Time and 3-Layer Mix" title="Bypass all Stage 2 Macro Lenses">Bypass</button>
+              <button type="button" id="reset-macros-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="macros" aria-label="Reset Stage 2 Pitch, Time and 3-Layer Mix" title="Reset all Stage 2 sliders to defaults">Reset</button>
             </div>
           </div>
           <div class="sliders-list">
@@ -701,6 +701,7 @@
                 <input type="checkbox" id="sub-mono-fold">
                 <span>Sub Mono-Fold (&lt; Cutoff Hz Stereo Alignment)</span>
               </label>
+              <p class="s-help check-help">Centers deep bass evenly in both speakers for tight club subs and headphones.</p>
             </div>
 
             <div class="slider-row" data-group="psycho" data-param="clash_unified" data-default="0">
@@ -739,17 +740,17 @@
           </div>
         </section>
 
-        <!-- Stage 4: Warmth, Squeeze & Glitch (Nonlinear Chamber) -->
+        <!-- Stage 4: Squeeze, Warmth & Lo-Fi Grit -->
         <section class="panel chamber-panel" id="chamber-nonlinear" aria-labelledby="h-phase4">
           <div class="panel-head">
             <div>
-              <h2 id="h-phase4">Stage 4 · Warmth, Squeeze &amp; Glitch <span class="dsp-sub">(Punch, Squeeze &amp; Tape/Tube Warmth)</span></h2>
+              <h2 id="h-phase4">Stage 4 · Squeeze, Warmth &amp; Lo-Fi Grit</h2>
               <p class="chamber-sub">Per-layer band compression, tape/tube saturation, digital stepping, and hit-driven pocket ducking.</p>
             </div>
             <div class="chamber-actions">
-              <button type="button" id="mutate-nonlinear-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="nonlinear" aria-label="Mutate Stage 4 Warmth, Squeeze and Glitch" title="Randomize unlocked Stage 4 sliders">Mutate</button>
-              <button type="button" id="bypass-nonlinear-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="nonlinear" aria-pressed="false" aria-label="Bypass Stage 4 Warmth, Squeeze and Glitch" title="Bypass all Stage 4 nonlinear effects">Bypass</button>
-              <button type="button" id="reset-nonlinear-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="nonlinear" aria-label="Reset Stage 4 Warmth, Squeeze and Glitch" title="Reset all Stage 4 sliders to defaults">Reset</button>
+              <button type="button" id="mutate-nonlinear-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="nonlinear" aria-label="Mutate Stage 4 Squeeze, Warmth and Lo-Fi Grit" title="Randomize unlocked Stage 4 sliders">Mutate</button>
+              <button type="button" id="bypass-nonlinear-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="nonlinear" aria-pressed="false" aria-label="Bypass Stage 4 Squeeze, Warmth and Lo-Fi Grit" title="Bypass all Stage 4 nonlinear effects">Bypass</button>
+              <button type="button" id="reset-nonlinear-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="nonlinear" aria-label="Reset Stage 4 Squeeze, Warmth and Lo-Fi Grit" title="Reset all Stage 4 sliders to defaults">Reset</button>
             </div>
           </div>
           <div class="sliders-list sliders-list-2col">
@@ -890,6 +891,7 @@
               <input type="checkbox" id="preserve-transient-crest">
               <span>Keep Drum Snap (Skip Squeeze on Hits, Keep Warmth)</span>
             </label>
+            <p class="s-help check-help check-help-full">Skips squeezing the Hits layer so drum attacks keep their crisp natural punch.</p>
           </div>
           <details class="layer-fx-overrides" id="per-layer-nl-details">
             <summary>Per-Layer Squeeze &amp; Warmth Overrides (Body / Hits / Dust) <span class="override-count-badge" id="per-layer-nl-badge" hidden>Active (0)</span></summary>
@@ -987,12 +989,13 @@
                 <button type="button" class="s-val" id="v-output_gain_db" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Master Output Gain: </span><span class="s-val-text">0.0 dB</span></button>
               </div>
               <input type="range" id="s-output_gain_db" min="-24" max="12" step="0.1" value="0" aria-describedby="help-output_gain_db">
-              <p class="s-help" id="help-output_gain_db">Clean volume trim before the 0.9999 transparent volume limiter (CLI: --output-gain-db).</p>
+              <p class="s-help" id="help-output_gain_db">Clean volume trim before the safety peak limiter (CLI: --output-gain-db).</p>
             </div>
-            <label class="ceiling-check" title="Bypasses 0.9999 soft-ceiling limiter; WebAudio auditions at attenuated safe DAC level while 32-bit Float export retains >0 dBFS headroom (CLI: --bypass-ceiling)">
+            <label class="ceiling-check" title="Bypasses safety peak limiter; WebAudio auditions at attenuated safe DAC level while 32-bit Float export retains >0 dBFS headroom (CLI: --bypass-ceiling)">
               <input type="checkbox" id="bypass-ceiling">
               <span>Bypass Soft-Ceiling Limiter (32-bit Float Headroom)</span>
             </label>
+            <p class="s-help check-help">Turns off the safety peak limiter for raw floating-point headroom.</p>
           </div>
         </section>
       </div>
@@ -1030,7 +1033,7 @@
     <div id="panel-shortcuts-tab" role="tabpanel" aria-labelledby="tab-shortcuts-btn">
       <dl class="shortcuts-list">
         <div><dt><kbd>Space</kbd></dt><dd>Play / Pause audition (loads demo automatically if empty)</dd></div>
-        <div><dt><kbd>A</kbd> / <kbd>B</kbd> / <kbd>N</kbd></dt><dd>Gaplessly switch Dry (Original), Wet (Sculpted), or Null (Wet − Dry)</dd></div>
+        <div><dt><kbd>A</kbd> / <kbd>B</kbd> / <kbd>N</kbd></dt><dd>Gaplessly switch Dry (Original), Wet (Sculpted), or Diff (Null · Wet − Dry)</dd></div>
         <div><dt><kbd>L</kbd></dt><dd>Toggle playback loop</dd></div>
         <div><dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Solo on Body / Hits / Dust layer</dd></div>
         <div><dt><kbd>Shift+1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Mute on Body / Hits / Dust layer</dd></div>
@@ -1062,7 +1065,7 @@
         </section>
         <section>
           <h3>3. Stage 1–5 Signal Flow</h3>
-          <p>Mapped to the 4 architecture phases in <code>DESIGN_SPEC.md</code>: <strong>Stage 1 [Phase 4] (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2 [Phase 1]</strong> adjusts pitch, time, and brightness. <strong>Stage 3 [Phase 3]</strong> locks deep sub-bass solid and smooths or sharpens chord tension. <strong>Stage 4 [Phase 2]</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5 [Output]</strong> sets output trim and 32-bit float headroom.</p>
+          <p>Mapped to the 4 architecture phases in <code>DESIGN_SPEC.md</code>: <strong>Stage 1 [Phase 4] (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2 [Design Phase 1: Macro Lenses]</strong> adjusts pitch, time, and brightness. <strong>Stage 3 [Phase 3]</strong> locks deep sub-bass solid and smooths or sharpens chord tension. <strong>Stage 4 [Phase 2]</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5 [Output]</strong> sets output trim and 32-bit float headroom.</p>
         </section>
         <section>
           <h3>4. Sub-Bass Lock &amp; 32-bit Float Headroom</h3>

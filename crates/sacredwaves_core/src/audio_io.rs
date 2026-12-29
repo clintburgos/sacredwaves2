@@ -427,9 +427,16 @@ fn decode_via_external_tool(
         SculptError::Decode(msg) => msg,
         other => other.to_string(),
     };
-    Err(SculptError::Decode(format!(
-        "{base_reason}; external fallback (afconvert/ffmpeg) failed — verify the file is valid audio (WAV/FLAC/AIFF/MP3/M4A/AAC/ALAC) or install ffmpeg"
-    )))
+    let message = if base_reason.contains(".wav") && base_reason.contains(".opus") {
+        format!(
+            "{base_reason}; external fallback (afconvert/ffmpeg) failed — verify the file is valid audio or install ffmpeg"
+        )
+    } else {
+        format!(
+            "{base_reason}; external fallback (afconvert/ffmpeg) failed — verify the file is valid audio (.wav, .m4a, .mp4, .flac, .aif, .aiff, .mp3, .caf, .aac, .ogg, .opus) or install ffmpeg"
+        )
+    };
+    Err(SculptError::Decode(message))
 }
 
 fn sanitize_sample(x: f64) -> f64 {
@@ -816,7 +823,37 @@ mod tests {
         );
 
         let err = load_audio_bytes(b"not valid audio container bytes", Some("m4a"));
-        assert!(matches!(err, Err(SculptError::Decode(_))));
+        let err_msg = match err {
+            Err(SculptError::Decode(msg)) => msg,
+            other => panic!("expected Decode error, got {other:?}"),
+        };
+        assert!(
+            !err_msg.contains("WAV/FLAC/AIFF/MP3/M4A/AAC/ALAC"),
+            "unexpected legacy format list in: {err_msg}"
+        );
+        assert_eq!(
+            err_msg.matches(".wav").count(),
+            1,
+            "expected exactly one unified 11-extension list in: {err_msg}"
+        );
+        assert_eq!(
+            err_msg.matches(".opus").count(),
+            1,
+            "expected exactly one unified 11-extension list in: {err_msg}"
+        );
+
+        let fallback_err = decode_via_external_tool(
+            Path::new("nonexistent.m4a"),
+            SculptError::Decode("codec init failed".to_string()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            !fallback_err.contains("WAV/FLAC/AIFF/MP3/M4A/AAC/ALAC"),
+            "unexpected legacy format list in: {fallback_err}"
+        );
+        assert_eq!(fallback_err.matches(".wav").count(), 1);
+        assert_eq!(fallback_err.matches(".opus").count(), 1);
     }
 
     #[test]

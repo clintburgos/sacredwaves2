@@ -1,6 +1,6 @@
 //! Zero-dependency local HTTP workbench server exposing fixture audition, sculpting, chimera grafting, and WAV export.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,15 +16,16 @@ use crate::demo_fixtures::{demo_corners, is_demo_uri, load_demo_corner, resolve_
 use crate::dust_bed::DefaultMorphologyDecomposer;
 use crate::macro_lenses::{
     compute_ir_layer_histograms, compute_pcm_band_energy_histogram, compute_raw_layer_histograms,
-    scale_layer_histogram, DefaultMacroExtractor,
+    compute_sub_lr_correlation, scale_layer_histogram, DefaultMacroExtractor,
 };
 use crate::nonlinear_chamber::collect_sculpt_warnings;
 use crate::presets::{
     builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, find_chimera_recipe,
-    find_preset, format_chimera_params_json, format_sculpt_params_json, json_escape, json_unescape,
-    merge_sculpt_patch_json, parameter_ranges, parse_chimera_params_json, parse_patch_layer_mask,
-    parse_sculpt_patch_json, validate_and_merge_chimera_json,
-    validate_and_merge_sculpt_params_json, validate_http_patch_root_keys, UnifiedAnatomyOperator,
+    find_param_range, find_preset, format_chimera_params_json, format_sculpt_params_json,
+    json_escape, json_unescape, merge_sculpt_patch_json, parameter_ranges,
+    parse_chimera_params_json, parse_patch_layer_mask, parse_sculpt_patch_json,
+    validate_and_merge_chimera_json, validate_and_merge_sculpt_params_json,
+    validate_http_patch_root_keys, UnifiedAnatomyOperator,
 };
 use crate::resynth::PhaseCoherentSynthesizer;
 use crate::types::{
@@ -46,7 +47,7 @@ const MAX_UNDO_DEPTH: usize = 3;
 const MAX_LINEAGE_CHARS: usize = 72;
 const DBFS_FLOOR: f64 = -300.0;
 const CSP_HEADER: &str = "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline';";
-const EXPOSE_HEADERS: &str = "X-Render-Ms, X-Output-Duration-Sec, X-Output-Peak-Dbfs, X-Output-Rms-Dbfs, X-Pre-Ceiling-Peak-Dbfs, X-Output-Crest-Db, X-Output-Channel-Peaks, X-Output-Channel-Rms, X-Clipped-Samples, X-Ceiling-Samples, X-Limited-Samples, X-Over-0dbfs-Samples, X-Output-Sub-Lr-Corr, X-Post-Render-Null-Db, X-Sculpted-Histogram, X-Layer-Histograms, X-Sculpted-Ratios, X-Sculpted-Profile, X-Waveform-Envelope, X-Active-Patch-Version, X-Sculpt-Warnings";
+const EXPOSE_HEADERS: &str = "X-Render-Ms, X-Output-Duration-Sec, X-Output-Peak-Dbfs, X-Output-Rms-Dbfs, X-Pre-Ceiling-Peak-Dbfs, X-Output-Crest-Db, X-Output-Channel-Peaks, X-Output-Channel-Rms, X-Clipped-Samples, X-Ceiling-Samples, X-Limited-Samples, X-Over-0dbfs-Samples, X-Input-Sub-Lr-Corr, X-Output-Sub-Lr-Corr, X-Post-Render-Null-Db, X-Sculpted-Histogram, X-Layer-Histograms, X-Sculpted-Ratios, X-Sculpted-Profile, X-Waveform-Envelope, X-Active-Patch-Version, X-Sculpt-Warnings";
 
 const COMMON_HTTP_RENDER_KEYS: &[&str] = &[
     "host_id",
@@ -100,6 +101,8 @@ struct CachedSlot {
     anatomy: SoundAnatomy,
     profile: ExtractedMacroProfile,
     ir_band_energy_histogram: Vec<f64>,
+    band_lr_correlation: Vec<f64>,
+    band_lr_energy_weights: Vec<f64>,
     layer_histograms: LayerHistograms,
 }
 
@@ -545,7 +548,7 @@ fn preset_aliases_for_slug(slug: &str) -> Vec<&'static str> {
         "05_body_only" => vec!["body_only"],
         "06_dust_only" => vec!["dust_only"],
         "06b_hits_only" => vec!["hits_only", "transients_only"],
-        "07_psycho_dissonance_sublock" => vec!["sublock"],
+        "07_psycho_dissonance_sublock" => vec!["chord_sublock", "sublock"],
         "08_extreme_glass_fracture" => vec!["extreme_glass"],
         "09_dusty_lofi_cassette" => vec!["lofi", "lofi_cassette", "cassette"],
         "10_clean_sub_phone_bass" => vec!["clean_sub"],
@@ -1449,6 +1452,14 @@ fn handle_post_analyze(
         Ok(res) => res,
         Err(msg) => return send_json_error(stream, 400, "Bad Request", &msg),
     };
+    if !is_demo_uri(path) && !resolved_path.exists() {
+        return send_json_error(
+            stream,
+            400,
+            "Bad Request",
+            &format!("Audio file not found: '{path}'"),
+        );
+    }
     let cli_path = if is_demo_uri(path) {
         Some(display_label.clone())
     } else {
@@ -1675,6 +1686,126 @@ fn compute_slice_rms(channels: &[Vec<f64>]) -> f64 {
     }
 }
 
+fn nearest_band_index(band_center_erb: &[f64], erb: f64) -> usize {
+    if band_center_erb.is_empty() {
+        return 0;
+    }
+    let mut best_idx = 0usize;
+    let mut best_dist = (band_center_erb[0] - erb).abs();
+    for (idx, &center) in band_center_erb.iter().enumerate().skip(1) {
+        let d = (center - erb).abs();
+        if d < best_dist {
+            best_dist = d;
+            best_idx = idx;
+        }
+    }
+    best_idx
+}
+
+fn compute_band_lr_correlation_and_weights(
+    anatomy: &SoundAnatomy,
+    ir_band_energy_histogram: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
+    let num_bands = anatomy.grid.num_bands;
+    if num_bands == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    if anatomy.num_channels < 2 {
+        let corr = vec![1.0; num_bands];
+        let weight = (0..num_bands)
+            .map(|b| {
+                let v = ir_band_energy_histogram.get(b).copied().unwrap_or(0.0);
+                if v.is_finite() && v > 0.0 {
+                    v
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        return (corr, weight);
+    }
+
+    let mut band_phasors: BTreeMap<(usize, usize), ([f64; 2], [f64; 2])> = BTreeMap::new();
+    for track in &anatomy.tonal.tracks {
+        if track.channel >= 2 {
+            continue;
+        }
+        for pt in &track.points {
+            let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+            if amp <= 1e-12 {
+                continue;
+            }
+            let erb = (pt.erb_smooth + pt.erb_drift).max(0.0);
+            let b = nearest_band_index(&anatomy.grid.band_center_erb, erb);
+            let entry = band_phasors
+                .entry((pt.frame, b))
+                .or_insert(([0.0; 2], [0.0; 2]));
+            let (s, c) = pt.inst_phase.sin_cos();
+            entry.0[track.channel] += amp * c;
+            entry.1[track.channel] += amp * s;
+        }
+    }
+
+    let mut dot = vec![0.0_f64; num_bands];
+    let mut norm_l = vec![0.0_f64; num_bands];
+    let mut norm_r = vec![0.0_f64; num_bands];
+    for ((_, b), (re, im)) in &band_phasors {
+        if *b < num_bands {
+            dot[*b] += re[0] * re[1] + im[0] * im[1];
+            norm_l[*b] += re[0] * re[0] + im[0] * im[0];
+            norm_r[*b] += re[1] * re[1] + im[1] * im[1];
+        }
+    }
+
+    if anatomy.dust.band_envelopes.len() >= 2 {
+        let ch_l = &anatomy.dust.band_envelopes[0];
+        let ch_r = &anatomy.dust.band_envelopes[1];
+        for ((b_dot, (b_l, b_r)), (bl, br)) in dot
+            .iter_mut()
+            .zip(norm_l.iter_mut().zip(norm_r.iter_mut()))
+            .zip(ch_l.iter().zip(ch_r.iter()))
+        {
+            if *b_l <= 1e-18 && *b_r <= 1e-18 {
+                let mut d_dot = 0.0_f64;
+                let mut d_l = 0.0_f64;
+                let mut d_r = 0.0_f64;
+                for (&vl, &vr) in bl.iter().zip(br.iter()) {
+                    let al = vl.max(0.0);
+                    let ar = vr.max(0.0);
+                    d_dot += al * ar;
+                    d_l += al * al;
+                    d_r += ar * ar;
+                }
+                *b_dot = d_dot;
+                *b_l = d_l;
+                *b_r = d_r;
+            }
+        }
+    }
+
+    let mut corr = Vec::with_capacity(num_bands);
+    let mut weight = Vec::with_capacity(num_bands);
+    for ((&d, &l), &r) in dot.iter().zip(norm_l.iter()).zip(norm_r.iter()) {
+        let c = if l > 1e-18 && r > 1e-18 {
+            (d / (l * r).sqrt()).clamp(-1.0, 1.0)
+        } else if l > 1e-18 || r > 1e-18 {
+            0.0
+        } else {
+            1.0
+        };
+        let w = if l > 1e-18 && r > 1e-18 {
+            (l * r).sqrt()
+        } else if l > 1e-18 || r > 1e-18 {
+            0.5 * (l + r)
+        } else {
+            0.0
+        };
+        corr.push(c);
+        weight.push(w);
+    }
+    (corr, weight)
+}
+
 fn analyze_and_cache(
     state: &WorkbenchState,
     slot: &str,
@@ -1686,6 +1817,8 @@ fn analyze_and_cache(
     let ir_band_energy_histogram = profile.band_energy_histogram.clone();
     profile.band_energy_histogram =
         compute_pcm_band_energy_histogram(&audio, &audio, &anatomy.grid);
+    let (band_lr_correlation, band_lr_energy_weights) =
+        compute_band_lr_correlation_and_weights(&anatomy, &ir_band_energy_histogram);
     let layer_histograms = compute_layer_histograms(&anatomy, LayerMask::default());
     let (rms_dbfs, peak_dbfs) = compute_audio_dbfs(&audio);
 
@@ -1741,6 +1874,8 @@ fn analyze_and_cache(
         anatomy,
         profile,
         ir_band_energy_histogram,
+        band_lr_correlation,
+        band_lr_energy_weights,
         layer_histograms,
     };
 
@@ -2050,8 +2185,25 @@ fn handle_post_bounce(
         clear_undo: false,
     };
 
+    let warnings = combine_warnings(&rendered.range_warnings, &rendered.params);
+    let warning_refs: Vec<&str> = warnings.iter().map(String::as_str).collect();
+    let warnings_json = serialize_str_array(&warning_refs);
+    let warnings_header = warnings.join(" | ");
+
     match analyze_and_cache(state, target_slot, rendered.synth.audio, meta) {
-        Ok(payload) => send_json_ok(stream, &payload),
+        Ok(payload) => {
+            let trimmed = payload.strip_suffix('}').unwrap_or(&payload);
+            let final_payload = format!("{trimmed},\"warnings\":{warnings_json}}}");
+            if warnings.is_empty() {
+                send_json_ok(stream, &final_payload)
+            } else {
+                send_json_ok_with_headers(
+                    stream,
+                    &final_payload,
+                    &[("X-Sculpt-Warnings", warnings_header.as_str())],
+                )
+            }
+        }
         Err(e) => send_json_error(stream, 500, "Internal Server Error", &format!("{e}")),
     }
 }
@@ -2366,7 +2518,8 @@ fn handle_post_preview(
         .active_patch_version
         .load(Ordering::SeqCst)
         .to_string();
-    let warnings = collect_sculpt_warnings(&rendered.params);
+    let warnings = combine_warnings(&rendered.range_warnings, &rendered.params);
+    let warning_refs: Vec<&str> = warnings.iter().map(String::as_str).collect();
     let warnings_header = warnings.join(" | ");
 
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -2380,6 +2533,7 @@ fn handle_post_preview(
     let ceil_header = rendered.synth.ceiling_samples.to_string();
     let limited_header = rendered.synth.limited_samples.to_string();
     let over0_header = rendered.synth.over_0dbfs_samples.to_string();
+    let input_sub_lr_corr_header = format!("{:.4}", rendered.input_sub_lr_corr);
     let sub_lr_corr_header = format!("{:.4}", profile_vals[5]);
     let post_null_header = match post_render_null_db {
         Some(v) => format!("{v:.2}"),
@@ -2399,6 +2553,7 @@ fn handle_post_preview(
         ("X-Ceiling-Samples", ceil_header.as_str()),
         ("X-Limited-Samples", limited_header.as_str()),
         ("X-Over-0dbfs-Samples", over0_header.as_str()),
+        ("X-Input-Sub-Lr-Corr", input_sub_lr_corr_header.as_str()),
         ("X-Output-Sub-Lr-Corr", sub_lr_corr_header.as_str()),
         ("X-Post-Render-Null-Db", post_null_header.as_str()),
         ("X-Sculpted-Histogram", hist_header.as_str()),
@@ -2418,9 +2573,9 @@ fn handle_post_preview(
             Some(v) => json_num(v),
             None => "null".to_string(),
         };
-        let warnings_json = serialize_str_array(&warnings);
+        let warnings_json = serialize_str_array(&warning_refs);
         let json_body = format!(
-            "{{\"render_ms\":{},\"duration_sec\":{},\"output_peak_dbfs\":{},\"output_rms_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"clipped_samples\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"post_render_null_db\":{},\"warnings\":{},\"sculpted_histogram\":{},\"layer_histograms\":{},\"sculpted_ratios\":[{},{},{},{}],\"sculpted_profile\":{{\"centroid_erb\":{},\"spread_erb\":{},\"drift_volatility\":{},\"roughness_index\":{},\"sub_bass_ratio\":{},\"transient_density_hz\":{},\"sub_lr_correlation\":{}}},\"waveform_envelope\":{}}}",
+            "{{\"render_ms\":{},\"duration_sec\":{},\"output_peak_dbfs\":{},\"output_rms_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"clipped_samples\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"post_render_null_db\":{},\"warnings\":{},\"sculpted_histogram\":{},\"layer_histograms\":{},\"sculpted_ratios\":[{},{},{},{}],\"sculpted_profile\":{{\"centroid_erb\":{},\"spread_erb\":{},\"drift_volatility\":{},\"roughness_index\":{},\"sub_bass_ratio\":{},\"transient_density_hz\":{},\"sub_lr_correlation\":{},\"input_sub_lr_correlation\":{}}},\"waveform_envelope\":{}}}",
             json_num(elapsed_ms),
             json_num(out_dur),
             json_num(out_peak_dbfs),
@@ -2448,6 +2603,7 @@ fn handle_post_preview(
             json_num(profile_vals[3]),
             json_num(profile_vals[4]),
             json_num(profile_vals[5]),
+            json_num(rendered.input_sub_lr_corr),
             json_str(&wf_header),
         );
         send_response(
@@ -2778,8 +2934,13 @@ fn handle_post_export(
     let dl_url = format!("/api/exports/{}", percent_encode_component(&safe_name));
     let sidecar_dl_url = format!("/api/exports/{}", percent_encode_component(&sidecar_name));
 
+    let warnings = combine_warnings(&rendered.range_warnings, &rendered.params);
+    let warning_refs: Vec<&str> = warnings.iter().map(String::as_str).collect();
+    let warnings_json = serialize_str_array(&warning_refs);
+    let warnings_header = warnings.join(" | ");
+
     let payload = format!(
-        "{{\"exported_path\":{},\"filename\":{},\"download_url\":{},\"sidecar_json_path\":{},\"sidecar_download_url\":{},\"bytes\":{},\"bit_depth\":{},\"duration_sec\":{},\"rms_dbfs\":{},\"peak_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"clipped_samples\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"render_ms\":{}}}",
+        "{{\"exported_path\":{},\"filename\":{},\"download_url\":{},\"sidecar_json_path\":{},\"sidecar_download_url\":{},\"bytes\":{},\"bit_depth\":{},\"duration_sec\":{},\"rms_dbfs\":{},\"peak_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"clipped_samples\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"render_ms\":{},\"warnings\":{}}}",
         json_str(&dest_path.to_string_lossy()),
         json_str(&safe_name),
         json_str(&dl_url),
@@ -2798,9 +2959,18 @@ fn handle_post_export(
         rendered.synth.ceiling_samples,
         rendered.synth.limited_samples,
         rendered.synth.over_0dbfs_samples,
-        render_ms
+        render_ms,
+        warnings_json
     );
-    send_json_ok(stream, &payload)
+    if warnings.is_empty() {
+        send_json_ok(stream, &payload)
+    } else {
+        send_json_ok_with_headers(
+            stream,
+            &payload,
+            &[("X-Sculpt-Warnings", warnings_header.as_str())],
+        )
+    }
 }
 
 fn collision_safe_filename(exports_dir: &Path, base_stem: &str, ext: &str) -> String {
@@ -3391,6 +3561,8 @@ struct PreparedSculpt {
     host_dry: AudioBuffer,
     host_label: String,
     donor_label: Option<String>,
+    input_sub_lr_corr: f64,
+    range_warnings: Vec<String>,
 }
 
 struct RenderOutput {
@@ -3401,6 +3573,123 @@ struct RenderOutput {
     host_dry: AudioBuffer,
     host_label: String,
     donor_label: Option<String>,
+    input_sub_lr_corr: f64,
+    range_warnings: Vec<String>,
+}
+
+fn check_param_range_warn(name: &str, val: f64, extreme: bool, warnings: &mut Vec<String>) {
+    let Some(r) = find_param_range(name, extreme) else {
+        return;
+    };
+    if !val.is_finite() || val < r.min || val > r.max {
+        let clamped = if val.is_finite() {
+            val.clamp(r.min, r.max)
+        } else {
+            r.min
+        };
+        let mode_hint = if extreme {
+            "extreme bounds"
+        } else if find_param_range(name, true)
+            .is_some_and(|r_ext| r_ext.min == r.min && r_ext.max == r.max)
+        {
+            "fixed bounds"
+        } else {
+            "nominal bounds without extreme_physics"
+        };
+        warnings.push(format!(
+            "{name} value {val} exceeds {mode_hint} [{} .. {}]; clamping to {clamped}",
+            r.min, r.max
+        ));
+    }
+}
+
+fn collect_preclamp_range_warnings(
+    params: &SculptParams,
+    chimera: Option<&ChimeraParams>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let ext = params.extreme_physics;
+    let m = &params.macros;
+    let n = &params.nonlinear;
+    let y = &params.psycho;
+
+    let scalar_checks: [(&str, f64); 27] = [
+        ("pitch_shift_erb", m.pitch_shift_erb),
+        ("pitch_shift_semitones", m.pitch_shift_semitones),
+        ("dispersion_stretch", m.dispersion_stretch),
+        ("time_stretch", m.time_stretch),
+        ("tone_body_tilt", m.tone_body_tilt),
+        ("micro_drift_scale", m.micro_drift_scale),
+        ("hit_punch", m.hit_punch),
+        ("tonal_mix", m.tonal_mix),
+        ("dust_mix", m.dust_mix),
+        ("squeeze_amount", n.squeeze_amount),
+        ("squeeze_ratio", n.squeeze_ratio),
+        ("warmth_drive", n.warmth_drive),
+        ("warmth_asymmetry", n.warmth_asymmetry),
+        ("fracture_steps", n.fracture_steps),
+        ("transient_duck_tonal", n.transient_duck_tonal),
+        ("tonal_excite_dust", n.tonal_excite_dust),
+        ("tonal_nonlinear", n.tonal_nonlinear),
+        ("transient_nonlinear", n.transient_nonlinear),
+        ("dust_nonlinear", n.dust_nonlinear),
+        ("duck_dust", n.duck_dust),
+        ("duck_release_ms", n.duck_release_ms),
+        ("dissonance_gravity", y.dissonance_gravity),
+        ("roughness_boost", y.roughness_boost),
+        ("sub_clean_cutoff_hz", y.sub_clean_cutoff_hz),
+        ("sub_clean_strength", y.sub_clean_strength),
+        ("missing_fundamental", y.missing_fundamental),
+        ("output_gain_db", params.output_gain_db),
+    ];
+    for (name, val) in scalar_checks {
+        check_param_range_warn(name, val, ext, &mut warnings);
+    }
+
+    let opt_checks: [(&str, Option<f64>); 6] = [
+        ("body_squeeze", n.body_squeeze),
+        ("hits_squeeze", n.hits_squeeze),
+        ("dust_squeeze", n.dust_squeeze),
+        ("body_warmth", n.body_warmth),
+        ("hits_warmth", n.hits_warmth),
+        ("dust_warmth", n.dust_warmth),
+    ];
+    for (name, maybe_val) in opt_checks {
+        if let Some(val) = maybe_val {
+            check_param_range_warn(name, val, ext, &mut warnings);
+        }
+    }
+
+    if let Some(c) = chimera {
+        for (name, val) in [
+            ("body_from_donor", c.body_from_donor),
+            ("drift_from_donor", c.drift_from_donor),
+            ("transients_from_donor", c.transients_from_donor),
+            ("dust_from_donor", c.dust_from_donor),
+        ] {
+            if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+                let clamped = if val.is_finite() {
+                    val.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                warnings.push(format!(
+                    "{name} value {val} exceeds fixed bounds [{} .. {}]; clamping to {clamped}",
+                    0.0, 1.0
+                ));
+            }
+        }
+    }
+
+    warnings
+}
+
+fn combine_warnings(range_warnings: &[String], params: &SculptParams) -> Vec<String> {
+    let mut all = range_warnings.to_vec();
+    for w in collect_sculpt_warnings(params) {
+        all.push(w.to_string());
+    }
+    all
 }
 
 fn compose_and_sculpt(
@@ -3567,10 +3856,46 @@ fn compose_and_sculpt(
         bp_chimera = bp.get("chimera").and_then(JsonValue::as_bool) == Some(true);
     }
 
-    clamp_sculpt_params(&mut sculpt_params);
-
     let want_chimera =
         !explicit_single && (explicit_chimera || chimera_base.is_some() || has_chimera);
+    let mut chimera_candidate = if want_chimera {
+        let mut cp = if bp_chimera {
+            ChimeraParams {
+                extreme_physics: sculpt_params.extreme_physics,
+                ..ChimeraParams::default()
+            }
+        } else if let Some(cp) = validated_chimera_req {
+            cp
+        } else {
+            chimera_base.unwrap_or_else(|| ChimeraParams {
+                extreme_physics: sculpt_params.extreme_physics,
+                ..ChimeraParams::default()
+            })
+        };
+        cp.extreme_physics = cp.extreme_physics || sculpt_params.extreme_physics;
+        Some(cp)
+    } else {
+        None
+    };
+
+    let range_warnings =
+        collect_preclamp_range_warnings(&sculpt_params, chimera_candidate.as_ref());
+
+    clamp_sculpt_params(&mut sculpt_params);
+    if let Some(cp) = &mut chimera_candidate {
+        for f in [
+            &mut cp.body_from_donor,
+            &mut cp.drift_from_donor,
+            &mut cp.transients_from_donor,
+            &mut cp.dust_from_donor,
+        ] {
+            *f = if f.is_finite() {
+                f.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        }
+    }
 
     let (host_anatomy, host_dry, host_label, donor_info) = {
         let guard = state.slots.lock().map_err(|_| {
@@ -3613,22 +3938,25 @@ fn compose_and_sculpt(
         )
     };
 
+    let active_cutoff = if sculpt_params.psycho.sub_clean_cutoff_hz.is_finite()
+        && sculpt_params.psycho.sub_clean_cutoff_hz > 0.0
+    {
+        sculpt_params.psycho.sub_clean_cutoff_hz
+    } else {
+        100.0
+    };
+    let raw_in_sub_lr = compute_sub_lr_correlation(&host_anatomy, active_cutoff);
+    let input_sub_lr_corr = if raw_in_sub_lr.is_finite() {
+        raw_in_sub_lr.clamp(-1.0, 1.0)
+    } else {
+        1.0
+    };
+
     let (base_anatomy, chimera_used, donor_label) = if let Some((donor, d_label)) = donor_info {
-        let mut chimera_params = if bp_chimera {
-            ChimeraParams {
-                extreme_physics: sculpt_params.extreme_physics,
-                ..ChimeraParams::default()
-            }
-        } else if let Some(cp) = validated_chimera_req {
-            cp
-        } else {
-            chimera_base.unwrap_or_else(|| ChimeraParams {
-                extreme_physics: sculpt_params.extreme_physics,
-                ..ChimeraParams::default()
-            })
-        };
-        chimera_params.extreme_physics =
-            chimera_params.extreme_physics || sculpt_params.extreme_physics;
+        let chimera_params = chimera_candidate.unwrap_or_else(|| ChimeraParams {
+            extreme_physics: sculpt_params.extreme_physics,
+            ..ChimeraParams::default()
+        });
         let composed = DefaultChimeraComposer::new()
             .compose(&host_anatomy, &donor, &chimera_params)
             .map_err(|e| {
@@ -3651,6 +3979,8 @@ fn compose_and_sculpt(
         host_dry,
         host_label,
         donor_label,
+        input_sub_lr_corr,
+        range_warnings,
     })
 }
 
@@ -3680,6 +4010,8 @@ fn render_from_request(
         host_dry: prepared.host_dry,
         host_label: prepared.host_label,
         donor_label: prepared.donor_label,
+        input_sub_lr_corr: prepared.input_sub_lr_corr,
+        range_warnings: prepared.range_warnings,
     })
 }
 
@@ -4001,6 +4333,12 @@ fn serialize_slot_response(slot: &CachedSlot, undo_depth: usize) -> String {
     out.push_str(&serialize_num_array(&slot.anatomy.grid.band_center_hz));
     out.push_str(",\"band_center_erb\":");
     out.push_str(&serialize_num_array(&slot.anatomy.grid.band_center_erb));
+    out.push_str(",\"band_bandwidth_hz\":");
+    out.push_str(&serialize_num_array(&slot.anatomy.grid.band_bandwidth_hz));
+    out.push_str(",\"band_lr_correlation\":");
+    out.push_str(&serialize_num_array(&slot.band_lr_correlation));
+    out.push_str(",\"band_lr_energy_weights\":");
+    out.push_str(&serialize_num_array(&slot.band_lr_energy_weights));
     out.push_str(",\"layer_histograms\":");
     out.push_str(&serialize_layer_histograms(&slot.layer_histograms));
     out.push_str(",\"ir_band_energy_histogram\":");
@@ -6535,6 +6873,248 @@ mod tests {
         assert!(
             corr_90 > 0.8 && corr_160 < 0.0,
             "expected sub_lr_correlation to track sub_clean_cutoff_hz: corr_90={corr_90}, corr_160={corr_160}"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn round8_missing_file_band_lr_input_corr_and_preclamp_warnings() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sacredwaves_wb_r8_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let (addr, _state) = start_test_server(&tmp_dir);
+
+        // 1. /api/presets includes chord_sublock alias on 07_psycho_dissonance_sublock
+        let (_, body_p) = http_exchange(
+            addr,
+            b"GET /api/presets HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        let presets_json = parse_json(std::str::from_utf8(&body_p).unwrap()).unwrap();
+        let p07 = presets_json
+            .get("presets")
+            .and_then(JsonValue::as_array)
+            .unwrap()
+            .iter()
+            .find(|p| {
+                p.get("slug").and_then(JsonValue::as_str) == Some("07_psycho_dissonance_sublock")
+            })
+            .unwrap();
+        let aliases07: Vec<&str> = p07
+            .get("aliases")
+            .and_then(JsonValue::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(JsonValue::as_str)
+            .collect();
+        assert_eq!(aliases07, vec!["chord_sublock", "sublock"]);
+
+        // 2. Missing file on POST /api/analyze emits explicit "Audio file not found: '<path>'"
+        let missing_path = tmp_dir.join("definitely_missing_take.wav");
+        let missing_str = missing_path.to_string_lossy().to_string();
+        let req_missing = format!("{{\"path\":{},\"slot\":\"host\"}}", json_str(&missing_str));
+        let (h_miss, b_miss) = post_json(addr, "/api/analyze", req_missing.as_bytes());
+        assert!(h_miss.starts_with("HTTP/1.1 400"));
+        let err_miss = parse_json(std::str::from_utf8(&b_miss).unwrap())
+            .unwrap()
+            .get("error")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .to_string();
+        assert_eq!(err_miss, format!("Audio file not found: '{missing_str}'"));
+
+        // 3. Stereo upload & GET /api/slots emit band_bandwidth_hz, band_lr_correlation, band_lr_energy_weights
+        let sr = 44_100u32;
+        let len = 16_384usize;
+        let mut left = Vec::with_capacity(len);
+        let mut right = Vec::with_capacity(len);
+        for n in 0..len {
+            let t = n as f64 / sr as f64;
+            let s60 = 0.25 * (2.0 * std::f64::consts::PI * 60.0 * t).sin();
+            let s130 = 0.45 * (2.0 * std::f64::consts::PI * 130.0 * t).sin();
+            left.push(s60 + s130);
+            right.push(s60 - s130);
+        }
+        let st_wav = audio_io::encode_wav_bytes(
+            &AudioBuffer {
+                sample_rate: sr,
+                channels: vec![left, right],
+            },
+            ExportBitDepth::Float32,
+        )
+        .unwrap();
+        let req_up = format!(
+            "POST /api/upload?slot=host&name=stereo_sub.wav HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            st_wav.len()
+        );
+        let mut raw_up = req_up.into_bytes();
+        raw_up.extend_from_slice(&st_wav);
+        let (h_up, b_up) = http_exchange(addr, &raw_up);
+        assert!(h_up.starts_with("HTTP/1.1 200 OK"));
+        let slot_up = parse_json(std::str::from_utf8(&b_up).unwrap()).unwrap();
+        assert_eq!(
+            slot_up
+                .get("band_bandwidth_hz")
+                .and_then(JsonValue::as_array)
+                .unwrap()
+                .len(),
+            48
+        );
+        assert_eq!(
+            slot_up
+                .get("band_lr_correlation")
+                .and_then(JsonValue::as_array)
+                .unwrap()
+                .len(),
+            48
+        );
+        assert_eq!(
+            slot_up
+                .get("band_lr_energy_weights")
+                .and_then(JsonValue::as_array)
+                .unwrap()
+                .len(),
+            48
+        );
+
+        let (h_slots, b_slots) =
+            http_exchange(addr, b"GET /api/slots HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(h_slots.starts_with("HTTP/1.1 200 OK"));
+        let slots_arr = parse_json(std::str::from_utf8(&b_slots).unwrap())
+            .unwrap()
+            .get("slots")
+            .and_then(JsonValue::as_array)
+            .unwrap()
+            .to_vec();
+        assert!(slots_arr[0].get("band_bandwidth_hz").is_some());
+        assert!(slots_arr[0].get("band_lr_correlation").is_some());
+        assert!(slots_arr[0].get("band_lr_energy_weights").is_some());
+
+        // 4. X-Input-Sub-Lr-Corr and input_sub_lr_correlation dynamically track sub_clean_cutoff_hz
+        let (h_in90, b_in90) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"mode":"single","host_id":"host","params":{"psycho":{"sub_clean_cutoff_hz":90.0,"sub_clean_strength":1.0,"sub_mono_fold":true}}}"#,
+        );
+        assert!(h_in90.starts_with("HTTP/1.1 200 OK"));
+        let expose = header_value(&h_in90, "Access-Control-Expose-Headers").unwrap();
+        assert!(expose.contains("X-Input-Sub-Lr-Corr"));
+        let in90: f64 = header_value(&h_in90, "X-Input-Sub-Lr-Corr")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let j_in90 = parse_json(std::str::from_utf8(&b_in90).unwrap()).unwrap();
+        let json_in90 = j_in90
+            .get("sculpted_profile")
+            .and_then(|p| p.get("input_sub_lr_correlation"))
+            .and_then(JsonValue::as_f64)
+            .unwrap();
+        assert!((in90 - json_in90).abs() < 1e-3);
+        assert!(
+            in90 > 0.8,
+            "expected <90 Hz input sub corr > 0.8, got {in90}"
+        );
+
+        let (h_in160, b_in160) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"mode":"single","host_id":"host","params":{"psycho":{"sub_clean_cutoff_hz":160.0,"sub_clean_strength":1.0,"sub_mono_fold":true}}}"#,
+        );
+        assert!(h_in160.starts_with("HTTP/1.1 200 OK"));
+        let in160: f64 = header_value(&h_in160, "X-Input-Sub-Lr-Corr")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let out160: f64 = header_value(&h_in160, "X-Output-Sub-Lr-Corr")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let j_in160 = parse_json(std::str::from_utf8(&b_in160).unwrap()).unwrap();
+        let json_in160 = j_in160
+            .get("sculpted_profile")
+            .and_then(|p| p.get("input_sub_lr_correlation"))
+            .and_then(JsonValue::as_f64)
+            .unwrap();
+        assert!((in160 - json_in160).abs() < 1e-3);
+        assert!(
+            in160 < 0.0 && out160 > 0.8,
+            "expected <160 Hz input corr < 0 and mono-folded output > 0.8: in160={in160}, out160={out160}"
+        );
+
+        // 5. Pre-clamp parameter warnings on /api/preview, /api/export, and /api/bounce (SculptParams + ChimeraParams)
+        let (h_pw, b_pw) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"mode":"single","host_id":"host","params":{"macros":{"pitch_shift_erb":999.0},"nonlinear":{"squeeze_amount":2.5,"body_squeeze":-0.25}}}"#,
+        );
+        assert!(h_pw.starts_with("HTTP/1.1 200 OK"));
+        let pw_hdr = header_value(&h_pw, "X-Sculpt-Warnings").unwrap();
+        assert!(pw_hdr
+            .contains("pitch_shift_erb value 999 exceeds nominal bounds without extreme_physics"));
+        assert!(pw_hdr.contains("squeeze_amount value 2.5 exceeds fixed bounds"));
+        assert!(pw_hdr.contains("body_squeeze value -0.25 exceeds fixed bounds"));
+        let pw_json = parse_json(std::str::from_utf8(&b_pw).unwrap()).unwrap();
+        assert_eq!(
+            pw_json
+                .get("warnings")
+                .and_then(JsonValue::as_array)
+                .unwrap()
+                .len(),
+            3
+        );
+
+        // Load donor and check ChimeraParams + extreme_physics warnings on /api/export and /api/bounce
+        post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner2","slot":"donor","max_seconds":0.3}"#,
+        );
+        let (h_ew, b_ew) = post_json(
+            addr,
+            "/api/export",
+            br#"{"mode":"chimera","host_id":"host","donor_id":"donor","bit_depth":24,"params":{"extreme_physics":true,"nonlinear":{"warmth_drive":99.0}},"chimera":{"body_from_donor":1.5}}"#,
+        );
+        assert!(h_ew.starts_with("HTTP/1.1 200 OK"));
+        let ew_hdr = header_value(&h_ew, "X-Sculpt-Warnings").unwrap();
+        assert!(ew_hdr
+            .contains("warmth_drive value 99 exceeds extreme bounds [0 .. 12]; clamping to 12"));
+        assert!(ew_hdr
+            .contains("body_from_donor value 1.5 exceeds fixed bounds [0 .. 1]; clamping to 1"));
+        let ew_json = parse_json(std::str::from_utf8(&b_ew).unwrap()).unwrap();
+        assert_eq!(
+            ew_json
+                .get("warnings")
+                .and_then(JsonValue::as_array)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let (h_bw, b_bw) = post_json(
+            addr,
+            "/api/bounce",
+            br#"{"target_slot":"host","mode":"chimera","host_id":"host","donor_id":"donor","params":{"macros":{"pitch_shift_erb":999.0}},"chimera":{"dust_from_donor":-0.5}}"#,
+        );
+        assert!(h_bw.starts_with("HTTP/1.1 200 OK"));
+        let bw_hdr = header_value(&h_bw, "X-Sculpt-Warnings").unwrap();
+        assert!(bw_hdr
+            .contains("pitch_shift_erb value 999 exceeds nominal bounds without extreme_physics"));
+        assert!(bw_hdr
+            .contains("dust_from_donor value -0.5 exceeds fixed bounds [0 .. 1]; clamping to 0"));
+        let bw_json = parse_json(std::str::from_utf8(&b_bw).unwrap()).unwrap();
+        assert_eq!(
+            bw_json
+                .get("warnings")
+                .and_then(JsonValue::as_array)
+                .unwrap()
+                .len(),
+            2
         );
 
         let _ = fs::remove_dir_all(&tmp_dir);

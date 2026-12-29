@@ -18,6 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/clintburgos/sacredwaves2/main/scrip
 ```powershell
 # Windows PowerShell (prebuilt x86_64 binary):
 irm https://github.com/clintburgos/sacredwaves2/releases/latest/download/sacredwaves-x86_64-pc-windows-msvc.zip -OutFile sw.zip; Expand-Archive sw.zip "$env:LOCALAPPDATA\sacredwaves" -Force; Remove-Item sw.zip; $env:PATH += ";$env:LOCALAPPDATA\sacredwaves"
+# Persist to User Path across PowerShell restarts:
+$p = "$env:LOCALAPPDATA\sacredwaves"; $u = [Environment]::GetEnvironmentVariable("Path", "User"); if (($u -split ";") -notcontains $p) { [Environment]::SetEnvironmentVariable("Path", (($u -split ";" | Where-Object { $_ }) + $p) -join ";", "User") }
 ```
 
 Or clone and install locally (requires Rust `1.85+` when building from source via `--from-source` or fallback):
@@ -37,8 +39,9 @@ cargo install --path crates/sacredwaves_cli
 No external audio files or Lean install are required. Four deterministic stereo demo fixtures (`demo:corner1`..`demo:corner4`) are built into the binary:
 
 ```sh
-# 1. Sculpt a built-in drum & sub loop into a warm lo-fi cassette render
+# 1. Sculpt a built-in drum & sub loop (or your own audio file) into a warm lo-fi cassette render
 sacredwaves sculpt demo:corner1 --preset lofi_cassette -o lofi.wav
+sacredwaves sculpt my_sample.wav --preset lofi_cassette -o my_sample_lofi.wav
 
 # 2. Launch the zero-framework local Web Workbench and open it in your browser
 sacredwaves serve --open
@@ -273,8 +276,8 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
     "params": { "output_gain_db": -1.5, "bypass_ceiling": false }
   }
   ```
-  - Without `?telemetry=json`: returns `audio/wav` (`Pcm16` by default, `Float32` when `bit_depth: 32`) plus headers `X-Render-Ms`, `X-Output-Duration-Sec`, `X-Output-Peak-Dbfs`, `X-Output-Rms-Dbfs`, `X-Pre-Ceiling-Peak-Dbfs`, `X-Output-Crest-Db`, `X-Output-Channel-Peaks`, `X-Output-Channel-Rms`, `X-Ceiling-Samples`, `X-Limited-Samples`, `X-Over-0dbfs-Samples`, `X-Post-Render-Null-Db`, `X-Active-Patch-Version`, `X-Sculpted-Histogram`, `X-Layer-Histograms`, `X-Sculpted-Ratios`, `X-Sculpted-Profile`, `X-Waveform-Envelope`, and (when applicable) `X-Sculpt-Warnings`.
-  - With `POST /api/preview?telemetry=json`: returns JSON with `render_ms`, `duration_sec`, `output_peak_dbfs`, `output_rms_dbfs`, `pre_ceiling_peak_dbfs`, `crest_factor_db`, `channel_peaks_dbfs`, `channel_rms_dbfs`, `ceiling_samples`, `limited_samples`, `over_0dbfs_samples`, `post_render_null_db`, `sculpted_histogram`, `layer_histograms`, `sculpted_ratios`, `sculpted_profile`, `waveform_envelope`, and optional `warnings`.
+  - Without `?telemetry=json`: returns `audio/wav` (`Pcm16` by default, `Float32` when `bit_depth: 32`) plus headers `X-Render-Ms`, `X-Output-Duration-Sec`, `X-Output-Peak-Dbfs`, `X-Output-Rms-Dbfs`, `X-Pre-Ceiling-Peak-Dbfs`, `X-Output-Crest-Db`, `X-Output-Channel-Peaks`, `X-Output-Channel-Rms`, `X-Clipped-Samples`, `X-Ceiling-Samples`, `X-Limited-Samples`, `X-Over-0dbfs-Samples`, `X-Input-Sub-Lr-Corr`, `X-Output-Sub-Lr-Corr`, `X-Post-Render-Null-Db`, `X-Active-Patch-Version`, `X-Sculpted-Histogram`, `X-Layer-Histograms`, `X-Sculpted-Ratios`, `X-Sculpted-Profile`, `X-Waveform-Envelope`, and (when applicable) `X-Sculpt-Warnings`.
+  - With `POST /api/preview?telemetry=json`: returns JSON with `render_ms`, `duration_sec`, `output_peak_dbfs`, `output_rms_dbfs`, `pre_ceiling_peak_dbfs`, `crest_factor_db`, `channel_peaks_dbfs`, `channel_rms_dbfs`, `clipped_samples`, `ceiling_samples`, `limited_samples`, `over_0dbfs_samples`, `post_render_null_db`, `sculpted_histogram`, `layer_histograms`, `sculpted_ratios`, `sculpted_profile` (including `sub_lr_correlation` and `input_sub_lr_correlation`), `waveform_envelope`, and optional `warnings`.
 
 ## Rust Library Quickstart
 

@@ -710,7 +710,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "04_digital_fracture",
             name: "Digital Fracture",
-            description: "Steps partial pitches and levels onto a crisp digital grid with extra air texture.",
+            description: "Steps note and overtone pitches and levels onto a crisp digital grid with extra air texture.",
             params: SculptParams {
                 macros: MacroControls {
                     dust_mix: 1.25,
@@ -740,20 +740,6 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
             },
         },
         PresetSpec {
-            slug: "06b_hits_only",
-            name: "Hits Only",
-            description: "Solos sharp transient Hits at unity gain while muting Body and Dust.",
-            params: SculptParams {
-                macros: MacroControls {
-                    tonal_mix: 0.0,
-                    hit_punch: 1.0,
-                    dust_mix: 0.0,
-                    ..MacroControls::default()
-                },
-                ..SculptParams::default()
-            },
-        },
-        PresetSpec {
             slug: "06_dust_only",
             name: "Dust Only",
             description: "Solos the air, breath, and vinyl Dust layer at unity gain while muting Body and Hits.",
@@ -762,6 +748,20 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
                     tonal_mix: 0.0,
                     hit_punch: 0.0,
                     dust_mix: 1.0,
+                    ..MacroControls::default()
+                },
+                ..SculptParams::default()
+            },
+        },
+        PresetSpec {
+            slug: "06b_hits_only",
+            name: "Hits Only",
+            description: "Solos sharp transient Hits at unity gain while muting Body and Dust.",
+            params: SculptParams {
+                macros: MacroControls {
+                    tonal_mix: 0.0,
+                    hit_punch: 1.0,
+                    dust_mix: 0.0,
                     ..MacroControls::default()
                 },
                 ..SculptParams::default()
@@ -1029,7 +1029,9 @@ pub fn find_preset(slug_or_name: &str) -> Option<PresetSpec> {
         "body_only" | "05" => Some("05_body_only"),
         "dust_only" | "06" => Some("06_dust_only"),
         "hits_only" | "transients_only" | "06b" => Some("06b_hits_only"),
-        "sublock" | "07" => Some("07_psycho_dissonance_sublock"),
+        "chord_sublock" | "07_chord_sublock" | "sublock" | "07" => {
+            Some("07_psycho_dissonance_sublock")
+        }
         "extreme_glass" | "08" => Some("08_extreme_glass_fracture"),
         "lofi" | "lofi_cassette" | "cassette" | "09" => Some("09_dusty_lofi_cassette"),
         "clean_sub" | "10" => Some("10_clean_sub_phone_bass"),
@@ -2635,6 +2637,30 @@ mod tests {
         assert!((p7.params.psycho.dissonance_gravity - 0.75).abs() < 1e-12);
         assert!((p7.params.macros.sub_lock - 1.0).abs() < 1e-12);
         assert!((p7.params.psycho.sub_clean_strength - 1.0).abs() < 1e-12);
+
+        let slugs: Vec<&str> = presets.iter().map(|p| p.slug).collect();
+        let idx05 = slugs.iter().position(|&s| s == "05_body_only").unwrap();
+        assert_eq!(
+            &slugs[idx05..idx05 + 4],
+            &[
+                "05_body_only",
+                "06_dust_only",
+                "06b_hits_only",
+                "07_psycho_dissonance_sublock"
+            ]
+        );
+        assert_eq!(
+            find_preset("chord_sublock").unwrap().slug,
+            "07_psycho_dissonance_sublock"
+        );
+        assert_eq!(
+            find_preset("07_chord_sublock").unwrap().slug,
+            "07_psycho_dissonance_sublock"
+        );
+        assert!(find_preset("04_digital_fracture")
+            .unwrap()
+            .description
+            .contains("Steps note and overtone pitches"));
 
         let p11 = find_preset("11_shimmer_chord_polish").unwrap();
         assert!((p11.params.macros.blend_clash - (-0.35)).abs() < 1e-12);

@@ -204,14 +204,14 @@ fn web_ui_round7_contracts_wcag_warmth_focus_solo_bypass_waveform_and_rehydratio
         "Difference between original and rebuilt sound (-300 dB = bit-for-bit identical)"
     ));
     assert!(index_html.contains(
-        "Share of sound energy carried by sustained Body tones + drum Hits vs Dust texture"
+        "Share of energy held by Body + Hits; more negative dB means less leftover Dust"
     ));
     assert!(index_html.contains(
         "Matches perceived ear loudness between Dry and Wet so volume jumps don't fool your ears"
     ));
     for phase in [
         "Stage 1 [Phase 4]",
-        "Stage 2 [Phase 1]",
+        "Stage 2 [Design Phase 1: Macro Lenses]",
         "Stage 3 [Phase 3]",
         "Stage 4 [Phase 2]",
         "Stage 5 [Output]",

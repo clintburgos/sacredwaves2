@@ -45,8 +45,8 @@
     body_warmth: { type: "linquad", linear: 0.25, uiStep: 0.01 },
     hits_warmth: { type: "linquad", linear: 0.25, uiStep: 0.01 },
     dust_warmth: { type: "linquad", linear: 0.25, uiStep: 0.01 },
-    time_stretch: { type: "log" },
-    dispersion_stretch: { type: "log" },
+    time_stretch: { type: "log", uiStep: 0.002 },
+    dispersion_stretch: { type: "log", uiStep: 0.003 },
     squeeze_ratio: { type: "log" },
   };
   const STAGE_LABELS = {
@@ -60,16 +60,16 @@
     pitch_shift_erb: () => (state.pitchUnit === "st" ? "st" : "ERB"),
     dispersion_stretch: () => "x",
     time_stretch: () => "x",
-    tone_body_tilt: (val = 0) => (val < -0.005 ? "Dark" : val > 0.005 ? "Bright" : "Dark/Bright"),
+    tone_body_tilt: (val = 0) => (val < -0.0004 ? "Dark" : val > 0.0004 ? "Bright" : "Dark/Bright"),
     squeeze_ratio: () => ":1",
     warmth_drive: () => "x Drive",
     body_warmth: () => "x Drive",
     hits_warmth: () => "x Drive",
     dust_warmth: () => "x Drive",
-    warmth_asymmetry: (val = 0) => (val < -0.005 ? "Tape" : val > 0.005 ? "Tube" : "Tape/Tube"),
+    warmth_asymmetry: (val = 0) => (val < -0.0004 ? "Tape" : val > 0.0004 ? "Tube" : "Tape/Tube"),
     duck_release_ms: () => "ms",
     sub_clean_cutoff_hz: () => "Hz",
-    clash_unified: (val = 0) => (val < -0.005 ? "Smooth" : val > 0.005 ? "Grit" : "Smooth/Grit"),
+    clash_unified: (val = 0) => (val < -0.0004 ? "Smooth" : val > 0.0004 ? "Grit" : "Smooth/Grit"),
     roughness_boost: () => "x Buzz",
     output_gain_db: () => "dB",
   };
@@ -80,9 +80,9 @@
   };
   const CHAMBER_NAMES = {
     chimera: "Stage 1 (Source Blend)",
-    macros: "Stage 2 (Pitch, Time & Tone)",
+    macros: "Stage 2 (Pitch, Time & 3-Layer Mix)",
     psycho: "Stage 3 (Bass & Chord Polish)",
-    nonlinear: "Stage 4 (Warmth, Squeeze & Glitch)",
+    nonlinear: "Stage 4 (Squeeze, Warmth & Lo-Fi Grit)",
     output: "Stage 5 (Output Trim & Ceiling)",
   };
   const PRESET_VIBE_GROUPS = [
@@ -637,9 +637,41 @@
     }
   }
 
-  function formatValue(param, val) {
+  function defaultValueForParam(param) {
+    const def = state.defaults;
+    if (param === "output_gain_db") return def?.output_gain_db ?? 0;
+    if (param === "sub_lock_unified") return def?.psycho?.sub_clean_strength ?? 0;
+    if (param === "clash_unified") return def?.psycho?.dissonance_gravity ?? 0;
+    if (def?.macros && typeof def.macros[param] === "number") return def.macros[param];
+    if (def?.nonlinear && typeof def.nonlinear[param] === "number") return def.nonlinear[param];
+    if (def?.psycho && typeof def.psycho[param] === "number") return def.psycho[param];
+    if (
+      param === "dispersion_stretch" ||
+      param === "time_stretch" ||
+      param === "tonal_mix" ||
+      param === "hit_punch" ||
+      param === "dust_mix" ||
+      param === "tonal_nonlinear" ||
+      param === "transient_nonlinear" ||
+      param === "dust_nonlinear" ||
+      param === "micro_drift_scale"
+    ) {
+      return 1;
+    }
+    if (param === "squeeze_ratio") return 2.5;
+    if (param === "sub_clean_cutoff_hz") return 100;
+    if (param === "duck_release_ms") return 120;
+    return 0;
+  }
+
+  function formatValue(param, val, defVal) {
+    const resolvedDef = defVal !== undefined ? Number(defVal) : defaultValueForParam(param);
     const rawN = Number(val);
     const n = cleanZero(rawN);
+    const hasSubCentPrecision = (v, d = resolvedDef) =>
+      Math.abs(v * 100 - Math.round(v * 100)) > 0.05 ||
+      (Math.abs(v - d) > 1e-7 && Math.abs(v - d) < 0.005);
+    const fmtFixed = (v, d = resolvedDef) => v.toFixed(hasSubCentPrecision(v, d) ? 3 : 2);
     switch (param) {
       case "pitch_shift_erb": {
         if (state.pitchUnit === "st") {
@@ -650,20 +682,20 @@
           const decimals = Math.abs(st * 10 - Math.round(st * 10)) > 0.02 ? 2 : 1;
           return `${stSign}${st.toFixed(decimals)} st (${erbSign}${erbApprox.toFixed(2)} ERB)`;
         }
-        const erb = cleanZero(rawN, 0.003);
+        const erb = cleanZero(rawN, 0.0004);
         const stApprox = cleanZero(erbDeltaToSemitonesAt1k(erb), 0.05);
         const erbSign = erb > 0 ? "+" : "";
         const stSign = stApprox > 0 ? "+" : "";
-        return `${erbSign}${erb.toFixed(2)} ERB (~${stSign}${stApprox.toFixed(1)} st)`;
+        return `${erbSign}${fmtFixed(erb, resolvedDef)} ERB (~${stSign}${stApprox.toFixed(1)} st)`;
       }
       case "dispersion_stretch": {
-        const d = cleanZero(rawN, 0.005);
-        return `${d.toFixed(2)}x`;
+        const d = cleanZero(rawN, 0.0004);
+        return `${fmtFixed(d, resolvedDef)}x`;
       }
       case "time_stretch": {
-        const t = cleanZero(rawN, 0.005);
-        if (Math.abs(t - 1) < 0.005) return "1.00x";
-        return t > 1 ? `${t.toFixed(2)}x slower` : `${t.toFixed(2)}x faster`;
+        const t = cleanZero(rawN, 0.0004);
+        if (Math.abs(t - 1) < 0.0004) return "1.00x";
+        return t > 1 ? `${fmtFixed(t, resolvedDef)}x slower` : `${fmtFixed(t, resolvedDef)}x faster`;
       }
       case "sub_clean_cutoff_hz":
         return `${Math.round(n)} Hz`;
@@ -684,23 +716,23 @@
       case "body_warmth":
       case "hits_warmth":
       case "dust_warmth":
-        return `${cleanZero(rawN, 0.005).toFixed(2)}x Drive`;
+        return `${fmtFixed(cleanZero(rawN, 0.0004), resolvedDef)}x Drive`;
       case "roughness_boost":
-        return `${cleanZero(rawN, 0.005).toFixed(2)}x Buzz`;
+        return `${fmtFixed(cleanZero(rawN, 0.0004), resolvedDef)}x Buzz`;
       case "tone_body_tilt": {
-        const t = cleanZero(rawN, 0.005);
+        const t = cleanZero(rawN, 0.0004);
         if (t === 0) return "0.00 Flat (Dark↔Bright)";
-        return t > 0 ? `+${t.toFixed(2)} Bright` : `${t.toFixed(2)} Dark`;
+        return t > 0 ? `+${fmtFixed(t, resolvedDef)} Bright` : `${fmtFixed(t, resolvedDef)} Dark`;
       }
       case "warmth_asymmetry": {
-        const a = cleanZero(rawN, 0.005);
+        const a = cleanZero(rawN, 0.0004);
         if (a === 0) return "0.00 Balanced (Tape↔Tube)";
-        return a > 0 ? `+${a.toFixed(2)} Tube` : `${a.toFixed(2)} Tape`;
+        return a > 0 ? `+${fmtFixed(a, resolvedDef)} Tube` : `${fmtFixed(a, resolvedDef)} Tape`;
       }
       case "clash_unified": {
-        const c = cleanZero(rawN, 0.005);
+        const c = cleanZero(rawN, 0.0004);
         if (c === 0) return "0.00 Neutral";
-        return c > 0 ? `+${c.toFixed(2)} Grit` : `${c.toFixed(2)} Smooth`;
+        return c > 0 ? `+${fmtFixed(c, resolvedDef)} Grit` : `${fmtFixed(c, resolvedDef)} Smooth`;
       }
       default:
         if (PCT_PARAMS.has(param)) {
@@ -710,7 +742,7 @@
           }
           return `${Math.round(pct)}%`;
         }
-        return cleanZero(rawN, 0.005).toFixed(2);
+        return fmtFixed(cleanZero(rawN, 0.0004), resolvedDef);
     }
   }
 
@@ -802,18 +834,18 @@
     }
 
     let tol;
-    if (param === "pitch_shift_erb") tol = 0.004;
+    if (param === "pitch_shift_erb") tol = state.pitchUnit === "erb" ? 0.0004 : 0.004;
     else if (param === "squeeze_ratio" || param === "output_gain_db") tol = 0.004;
     else if (param === "sub_clean_cutoff_hz" || param === "duck_release_ms") tol = 0.5;
     else if (PCT_PARAMS.has(param)) tol = 0.0005;
-    else tol = 0.005;
+    else tol = 0.0004;
 
     const modified = isOptionalRow(row)
       ? isOptionalActive(row)
       : Math.abs(modelVal - def) >= tol;
 
     row.classList.toggle("is-modified", modified);
-    const formatted = optionalUnset ? "Auto" : formatValue(param, modelVal);
+    const formatted = optionalUnset ? "Auto" : formatValue(param, modelVal, def);
     if (readout) {
       const textSpan = readout.querySelector(".s-val-text");
       if (textSpan) textSpan.textContent = formatted;
@@ -838,7 +870,6 @@
   }
 
   function markGainStripStale() {
-    if (!state.outputTelemetry) return;
     state.gainStripStale = true;
     updateGainStagingStrip(false);
   }
@@ -903,8 +934,12 @@
     updateGatedSliderStates();
     updateStageBreadcrumb();
     if (row.dataset.param === "sub_clean_cutoff_hz" || row.dataset.param === "sub_lock_unified") {
+      if (row.dataset.param === "sub_clean_cutoff_hz" && state.sculptedProfile) {
+        state.sculptedProfile.inputSubLrCorr = null;
+      }
       updateSubLegendLabel();
       updateSubTelemetryLabel();
+      if (state.host) renderTelemetry(state.host);
       drawHistogram();
     }
     if (row.dataset.param === "time_stretch") {
@@ -1023,6 +1058,10 @@
         }
         if (ev.shiftKey) {
           ev.preventDefault();
+          const dragBounds = getModelBounds(row);
+          const startUiVal = CURVED_PARAMS[param]
+            ? modelToUi(param, getSliderModelValue(row), dragBounds.min, dragBounds.max)
+            : Number(input.value);
           input.step = "any";
           try {
             input.setPointerCapture(ev.pointerId);
@@ -1032,7 +1071,7 @@
           shiftDragState = {
             pointerId: ev.pointerId,
             startX: ev.clientX,
-            startUiVal: Number(input.value),
+            startUiVal,
             beforeSnap: JSON.stringify(collectRawState()),
           };
         } else {
@@ -1133,6 +1172,10 @@
           }
           if (ev.altKey || ev.shiftKey) {
             ev.preventDefault();
+            const bounds = getModelBounds(row);
+            const curUi = CURVED_PARAMS[param]
+              ? modelToUi(param, getSliderModelValue(row), bounds.min, bounds.max)
+              : Number(input.value);
             input.step = "any";
             const uiMin = Number(input.min);
             const uiMax = Number(input.max);
@@ -1142,10 +1185,10 @@
             const mult = ev.altKey ? 0.1 : 10;
             const step = baseStepNum * mult;
             const dir = ev.key === "ArrowRight" || ev.key === "ArrowUp" || ev.key === "PageUp" ? 1 : -1;
-            const next = ev.key === "Home" ? uiMin : ev.key === "End" ? uiMax : Math.min(uiMax, Math.max(uiMin, Number(input.value) + dir * step));
+            const next = ev.key === "Home" ? uiMin : ev.key === "End" ? uiMax : Math.min(uiMax, Math.max(uiMin, curUi + dir * step));
             input.value = String(Number(next.toFixed(6)));
             const modelVal = CURVED_PARAMS[param]
-              ? uiToModel(param, next, getModelBounds(row).min, getModelBounds(row).max)
+              ? uiToModel(param, next, bounds.min, bounds.max)
               : next;
             row.dataset.exactModelVal = String(Number(modelVal.toFixed(6)));
             if (isOptionalRow(row)) {
@@ -1961,14 +2004,58 @@
     return total > 1e-18 ? sub / total : 0;
   }
 
+  function computeInputSubLrCorrFromSlot(slotData) {
+    const p = slotData?.profile;
+    if (!p) return null;
+    const corrArr = slotData.band_lr_correlation;
+    const weightArr = slotData.band_lr_energy_weights;
+    const hzArr = slotData.band_center_hz;
+    if (
+      Array.isArray(corrArr) &&
+      Array.isArray(weightArr) &&
+      Array.isArray(hzArr) &&
+      corrArr.length > 0 &&
+      corrArr.length === weightArr.length &&
+      corrArr.length === hzArr.length
+    ) {
+      const cutoffRow = document.querySelector('.slider-row[data-param="sub_clean_cutoff_hz"]');
+      const cutoffHz = cutoffRow ? getSliderModelValue(cutoffRow) : 100;
+      let weightedSum = 0;
+      let weightSum = 0;
+      for (let i = 0; i < corrArr.length; i++) {
+        if (hzArr[i] < cutoffHz) {
+          const w = Math.max(0, Number(weightArr[i]) || 0);
+          const c = Number(corrArr[i]);
+          if (Number.isFinite(c)) {
+            weightedSum += w * c;
+            weightSum += w;
+          }
+        }
+      }
+      return weightSum > 1e-18 ? Math.max(-1, Math.min(1, weightedSum / weightSum)) : 1.0;
+    }
+    return typeof p.sub_lr_correlation === "number" ? p.sub_lr_correlation : null;
+  }
+
+  function approxOctaves(centroidErb, spreadErb) {
+    if (centroidErb > 0.5) {
+      const lo = Math.max(20, hzFromErb(Math.max(0, centroidErb - 0.5 * spreadErb)));
+      const hi = hzFromErb(centroidErb + 0.5 * spreadErb);
+      return Math.max(0, Math.log2(hi / lo));
+    }
+    return Math.max(0, spreadErb / 3.5);
+  }
+
   function renderTelemetry(slotData) {
     if (!slotData || !slotData.profile) return;
     const p = slotData.profile;
     const r = state.sculptedRatios;
     const sp = state.sculptedProfile;
 
-    const spreadTag = (v) => (v < 2.5 ? "Focused" : v < 5.0 ? "Balanced" : "Wide");
-    const roughTag = (v) => (v < 0.03 ? "Smooth" : v < 0.12 ? "Mild" : "Gritty");
+    const spreadTag = (v) => (v < 2.5 ? "Focused" : v < 6.0 ? "Balanced" : "Wide");
+    const roughTag = (v) => (v < 0.05 ? "Smooth" : v < 0.15 ? "Mild" : v < 0.30 ? "Gritty" : "Harsh");
+    const corrTag = (v) =>
+      v >= 0.85 ? "Mono" : v >= 0.35 ? "Centered" : v >= -0.20 ? "Wide" : "Out-of-phase";
 
     const tonalPct = `${(p.tonal_energy_ratio * 100).toFixed(1)}%`;
     const transPct = `${((p.transient_energy_ratio ?? 0) * 100).toFixed(1)}%`;
@@ -1977,7 +2064,8 @@
     const roughBase = `${p.roughness_index.toFixed(4)} (${roughTag(p.roughness_index)})`;
     const centroidHz = hzFromErb(p.mean_erb_centroid);
     const centroidBase = `~${Math.round(centroidHz)} Hz (${p.mean_erb_centroid.toFixed(2)} ERB)`;
-    const spreadBase = `${p.spectral_spread_erb.toFixed(2)} ERB (${spreadTag(p.spectral_spread_erb)})`;
+    const inOct = approxOctaves(p.mean_erb_centroid, p.spectral_spread_erb);
+    const spreadBase = `${p.spectral_spread_erb.toFixed(2)} ERB (~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)})`;
     const inCents = driftCents(p.mean_erb_centroid, p.drift_volatility);
     const driftBase = `${p.drift_volatility.toFixed(4)} ERB (~${inCents}¢ wobble)`;
     const inSubDynamic = computeSubRatioFromHist(p.band_energy_histogram) ?? p.sub_bass_ratio;
@@ -1998,9 +2086,10 @@
 
     if (sp) {
       const outCentroidHz = hzFromErb(sp.centroidErb);
+      const outOct = approxOctaves(sp.centroidErb, sp.spreadErb);
       const outCents = driftCents(sp.centroidErb, sp.driftVolatility);
       els.mCentroid.textContent = `${Math.round(centroidHz)}→${Math.round(outCentroidHz)} Hz (${sp.centroidErb.toFixed(2)} ERB)`;
-      els.mSpread.textContent = `${p.spectral_spread_erb.toFixed(2)} → ${sp.spreadErb.toFixed(2)} ERB (${spreadTag(sp.spreadErb)})`;
+      els.mSpread.textContent = `${p.spectral_spread_erb.toFixed(2)} → ${sp.spreadErb.toFixed(2)} ERB (~${outOct.toFixed(1)} oct · ${spreadTag(sp.spreadErb)})`;
       els.mDrift.textContent = `${p.drift_volatility.toFixed(4)} → ${sp.driftVolatility.toFixed(4)} ERB (~${outCents}¢ wobble)`;
     } else {
       els.mCentroid.textContent = centroidBase;
@@ -2016,14 +2105,15 @@
     }
 
     if (els.mSubCorr) {
-      const inCorr = typeof p.sub_lr_correlation === "number" ? p.sub_lr_correlation : null;
+      const spCorr = sp && typeof sp.inputSubLrCorr === "number" ? sp.inputSubLrCorr : null;
+      const inCorr = spCorr !== null ? spCorr : computeInputSubLrCorrFromSlot(slotData);
       const outCorr = sp && typeof sp.subLrCorr === "number" ? sp.subLrCorr : null;
       if (slotData.channels === 1) {
         els.mSubCorr.textContent = "Mono (+1.00)";
       } else if (inCorr !== null && outCorr !== null) {
-        els.mSubCorr.textContent = `${inCorr.toFixed(2)} → ${outCorr.toFixed(2)}`;
+        els.mSubCorr.textContent = `${inCorr.toFixed(2)} → ${outCorr.toFixed(2)} (${corrTag(outCorr)})`;
       } else if (inCorr !== null) {
-        els.mSubCorr.textContent = `${inCorr.toFixed(2)}`;
+        els.mSubCorr.textContent = `${inCorr.toFixed(2)} (${corrTag(inCorr)})`;
       } else {
         els.mSubCorr.textContent = "--";
       }
@@ -2040,10 +2130,14 @@
     }
 
     if (els.mTtCapture) {
-      const capDb = typeof slotData.tonal_plus_transient_capture_db === "number"
-        ? `${slotData.tonal_plus_transient_capture_db.toFixed(1)} dB null`
-        : "--";
-      els.mTtCapture.textContent = capDb;
+      const capDb = slotData.tonal_plus_transient_capture_db;
+      const hasCapDb = typeof capDb === "number" && Number.isFinite(capDb);
+      const holdPct = hasCapDb
+        ? Math.min(100, Math.max(0, 100 * (1 - Math.pow(10, capDb / 10))))
+        : Math.min(100, Math.max(0, ((p.tonal_energy_ratio || 0) + (p.transient_energy_ratio || 0)) * 100));
+      els.mTtCapture.textContent = hasCapDb
+        ? `${holdPct.toFixed(1)}% Body+Hits (${capDb < 0 ? "−" : ""}${Math.abs(capDb).toFixed(2)} dB Dust left)`
+        : `${holdPct.toFixed(1)}% Body+Hits`;
     }
 
     if (els.mPostNull) {
@@ -2117,11 +2211,11 @@
         if (limCount > 0) {
           const prePeak = typeof o.preCeilingPeakDbfs === "number" ? o.preCeilingPeakDbfs : o.peakDbfs;
           const grDb = Math.max(0, prePeak - o.peakDbfs);
-          const grTxt = grDb < 0.05 ? "<0.1 dB GR" : `-${grDb.toFixed(1)} dB GR`;
-          els.gsCeiling.textContent = `Soft-Limited (${limCount} samples · ${grTxt})`;
+          const trimTxt = grDb < 0.05 ? "<0.1 dB trimmed" : `${grDb.toFixed(1)} dB trimmed`;
+          els.gsCeiling.textContent = `Soft-Limited (${limCount} samples · ${trimTxt})`;
           els.gsCeiling.className = "gs-badge is-limiting";
         } else {
-          els.gsCeiling.textContent = "Clean Headroom";
+          els.gsCeiling.textContent = "Safety Peak Limiter (Clean <0 dBFS)";
           els.gsCeiling.className = "gs-badge";
         }
       }
@@ -3056,7 +3150,7 @@
       updateAuditioningDryIndicator(false);
       updatePlayheadUi();
       drawHistogram();
-      return;
+      return { stoppedStaleWet: false };
     }
 
     state[slot] = data;
@@ -3090,7 +3184,18 @@
       els.donorTelemetrySummary.hidden = false;
     }
 
+    let stoppedStaleWet = false;
     if (slot === "host") {
+      const wasPlayingNonDry =
+        state.abMode !== "dry" && (state.isPlaying || !els.previewAudio.paused);
+      if (!els.autoPreview.checked && wasPlayingNonDry) {
+        stopPlayback(true);
+        stoppedStaleWet = true;
+        setStatus(
+          "ok",
+          "Host updated — playback stopped (Auto-Render off; click Play or Render Preview for Wet audio)"
+        );
+      }
       const stamp = Date.now();
       if (state.previewBlobUrl && state.previewBlobUrl.startsWith("blob:")) {
         URL.revokeObjectURL(state.previewBlobUrl);
@@ -3144,6 +3249,7 @@
     updateActionButtonsState();
     updatePlayheadUi();
     drawHistogram();
+    return { stoppedStaleWet };
   }
 
   async function fetchDryAudioBuffer(url) {
@@ -3232,9 +3338,10 @@
 
       state.bounceUndoHistory[slot] = [];
       state.bounceOrderStack = state.bounceOrderStack.filter((s) => s !== slot);
-      updateSlotUi(slot, json);
+      const uiRes = updateSlotUi(slot, json);
       finishAnalysisCount();
-      setStatus("ok", `${slot.toUpperCase()} analyzed`);
+      const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
+      setStatus("ok", `${slot.toUpperCase()} analyzed${staleNotice}`);
       const shouldRender =
         !skipAutoPreview &&
         els.autoPreview.checked &&
@@ -3308,9 +3415,10 @@
       if (slot === "donor" && state.mode !== "chimera") {
         setMode("chimera");
       }
-      updateSlotUi(slot, json);
+      const uiRes = updateSlotUi(slot, json);
       finishAnalysisCount();
-      setStatus("ok", `${slot.toUpperCase()} uploaded`);
+      const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
+      setStatus("ok", `${slot.toUpperCase()} uploaded${staleNotice}`);
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
         await renderPreview();
       }
@@ -3361,9 +3469,10 @@
         s === "host" ? "donor" : s === "donor" ? "host" : s
       );
 
-      updateSlotUi("host", json.host || null);
+      const uiRes = updateSlotUi("host", json.host || null);
       updateSlotUi("donor", json.donor || null);
-      setStatus("ok", "Swapped Host ↔ Donor");
+      const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
+      setStatus("ok", `Swapped Host ↔ Donor${staleNotice}`);
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
         await renderPreview();
       }
@@ -3561,7 +3670,7 @@
     const gains = computeAttenuatingGains();
     if (els.monitorTrimReadout) {
       if (state.abMode === "null") {
-        els.monitorTrimReadout.textContent = `Null (Wet − Dry · ${gainToDbStr(gains.wetAbs)})`;
+        els.monitorTrimReadout.textContent = `Diff (Null · Wet − Dry · ${gainToDbStr(gains.wetAbs)})`;
       } else {
         els.monitorTrimReadout.textContent = `Dry ${gainToDbStr(gains.dryAbs)} · Wet ${gainToDbStr(gains.wetAbs)}`;
       }
@@ -3891,6 +4000,10 @@
         }
         updatePlayheadUi();
       }
+      if (state.isPlaying && !isDry && state.wetAudioBuffer && !state.wetSource) {
+        startWebAudioPlayback(getPlayheadSec());
+        return;
+      }
       applyPlaybackGainMatch();
       if (state.playingRawSlot === "donor" && state.host) {
         startWebAudioPlayback(0);
@@ -3944,6 +4057,10 @@
       });
       if (!res.ok) return;
       const json = await res.json();
+      if (json.sculpted_profile && typeof json.sculpted_profile.input_sub_lr_correlation === "number" && state.sculptedProfile) {
+        state.sculptedProfile.inputSubLrCorr = json.sculpted_profile.input_sub_lr_correlation;
+        renderTelemetry(state.host);
+      }
       if (json.layer_histograms) {
         state.sculptedLayerHistograms = json.layer_histograms;
         drawHistogram();
@@ -4069,6 +4186,11 @@
       state.sculptedRatios = ratiosRaw ? ratiosRaw.split(",").map((s) => Number(s) || 0) : null;
 
       const profRaw = res.headers.get("X-Sculpted-Profile") || "";
+      const inSubCorrRaw = res.headers.get("X-Input-Sub-Lr-Corr");
+      const inSubCorr =
+        inSubCorrRaw !== null && inSubCorrRaw.trim() !== "" && Number.isFinite(Number(inSubCorrRaw))
+          ? Number(inSubCorrRaw)
+          : null;
       if (profRaw) {
         const parts = profRaw.split(",").map((s) => Number(s) || 0);
         state.sculptedProfile = parts.length >= 5
@@ -4079,6 +4201,7 @@
               subBassRatio: parts[3],
               transientDensityHz: parts[4],
               subLrCorr: parts.length >= 6 ? parts[5] : null,
+              inputSubLrCorr: inSubCorr,
             }
           : null;
       } else {
@@ -4112,16 +4235,21 @@
       };
       state.gainStripStale = false;
 
+      const playingDry = (state.isPlaying || !els.previewAudio.paused) && state.abMode === "dry";
       const wavBytes = await res.arrayBuffer();
       if (state.previewBlobUrl && state.previewBlobUrl.startsWith("blob:")) {
         URL.revokeObjectURL(state.previewBlobUrl);
       }
       if (bitDepth === 16) {
         state.previewBlobUrl = URL.createObjectURL(new Blob([wavBytes], { type: "audio/wav" }));
-        syncFallbackAudioElement(state.previewBlobUrl);
+        if (!playingDry) {
+          syncFallbackAudioElement(state.previewBlobUrl);
+        }
       } else {
         state.previewBlobUrl = "webaudio:32f";
-        syncFallbackAudioElement(null);
+        if (!playingDry) {
+          syncFallbackAudioElement(null);
+        }
       }
 
       const ctx = ensureAudioContext();
@@ -4133,7 +4261,9 @@
       const isMatchingInstant = Boolean(demoToken && state.instantDemoToken === demoToken);
       const resumeOffset = resumeOffsetOverride !== null ? resumeOffsetOverride : getPlayheadSec();
 
-      if (wasPlaying || ((autoPlay || isMatchingInstant) && !state.userPausedDuringLoad)) {
+      if (state.abMode === "dry" && wasPlaying && state.playingRawSlot !== "instant") {
+        applyPlaybackGainMatch();
+      } else if (wasPlaying || ((autoPlay || isMatchingInstant) && !state.userPausedDuringLoad)) {
         if (ctx) {
           const targetOff =
             resumeOffsetOverride !== null
@@ -4235,7 +4365,7 @@
       return;
     }
 
-    if (bypassGuard !== true && (bitDepth === 16 || bitDepth === 24) && isCeilingEffectivelyBypassed() && state.gainStripStale) {
+    if (bypassGuard !== true && (bitDepth === 16 || bitDepth === 24) && isCeilingEffectivelyBypassed() && (state.gainStripStale || !state.outputTelemetry)) {
       await renderPreview();
     }
 
@@ -4327,7 +4457,7 @@
     clearError();
     const depth = depthOverride || Number(els.stemBitDepth?.value) || (isCeilingEffectivelyBypassed() ? 32 : 24);
     if (bypassGuard !== true && (depth === 16 || depth === 24) && isCeilingEffectivelyBypassed()) {
-      if (state.gainStripStale) {
+      if (state.gainStripStale || !state.outputTelemetry) {
         await renderPreview();
       }
       const overCount = state.outputTelemetry?.over0dbfsSamples || 0;
@@ -4393,7 +4523,7 @@
     clearError();
     const depth = depthOverride || Number(els.stemBitDepth?.value) || (isCeilingEffectivelyBypassed() ? 32 : 24);
     if (bypassGuard !== true && (depth === 16 || depth === 24) && isCeilingEffectivelyBypassed()) {
-      if (state.gainStripStale) {
+      if (state.gainStripStale || !state.outputTelemetry) {
         await renderPreview();
       }
       const overCount = state.outputTelemetry?.over0dbfsSamples || 0;
@@ -4461,7 +4591,7 @@
     dust_mix: "Dust",
     sub_lock_unified: "Sub-Lock",
     sub_clean_cutoff_hz: "Sub Hz",
-    clash_unified: "Clash",
+    clash_unified: "Chord",
     roughness_boost: "Buzz",
     missing_fundamental: "Sub Harm",
     squeeze_amount: "Squeeze",
@@ -4576,7 +4706,7 @@
       if (targetSlot === "donor" && !wasChimera) {
         setMode("chimera");
       }
-      updateSlotUi(targetSlot, json);
+      const uiRes = updateSlotUi(targetSlot, json);
 
       const shouldReset = els.resetAfterBounce.checked;
       state.bounceUndoHistory[targetSlot].push({
@@ -4596,7 +4726,8 @@
         pushUndoSnapshot(preBounceSnap);
         resetAllParameters(false, { keepExtreme: true, keepMask: false });
       }
-      setStatus("ok", `Bounced to ${targetSlot.toUpperCase()}`);
+      const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
+      setStatus("ok", `Bounced to ${targetSlot.toUpperCase()}${staleNotice}`);
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
         await renderPreview();
       }
@@ -4644,11 +4775,10 @@
         return;
       }
       const bounceRec = state.bounceUndoHistory[slot]?.pop();
-      if (json.cleared === true || json.loaded === false) {
-        updateSlotUi(slot, null);
-      } else {
-        updateSlotUi(slot, json);
-      }
+      const uiRes =
+        json.cleared === true || json.loaded === false
+          ? updateSlotUi(slot, null)
+          : updateSlotUi(slot, json);
       if (bounceRec?.didReset && bounceRec.prevSnap) {
         restoreFullSnapshotObj(JSON.parse(bounceRec.prevSnap));
       }
@@ -4656,11 +4786,12 @@
         setMode("single");
       }
       updateActionButtonsState();
+      const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
       setStatus(
         "ok",
-        json.cleared === true || json.loaded === false
+        (json.cleared === true || json.loaded === false
           ? `Cleared bounced ${slot.toUpperCase()}`
-          : `Restored previous ${slot.toUpperCase()}`
+          : `Restored previous ${slot.toUpperCase()}`) + staleNotice
       );
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
         await renderPreview();
@@ -5008,7 +5139,7 @@
       schema_version: 1,
       mode: state.mode,
       preset: state.activePresetSlug || null,
-      recipe: state.activeRecipeSlug || null,
+      recipe: state.activePresetSlug ? null : state.activeRecipeSlug || null,
       bypassed: raw.bypassed,
       layer_mask: currentLayerMask(),
       params: raw.params,
@@ -5604,7 +5735,21 @@
     const clamped = Math.min(spec[1], Math.max(spec[0], nextVal));
     setSliderModelValue(pitchRow, clamped, false);
     syncSliderChange(pitchRow, { triggerRender: true, persist: true, editingInDry: true });
-    setStatus("ok", `Pitch unit: ${nextUnit === "st" ? "Semitones" : "ERB Warp"}`);
+    if (Math.abs(clamped - nextVal) > 1e-4) {
+      const unitTok = nextUnit === "st" ? "st" : "ERB";
+      const sign = clamped > 0 ? "+" : "";
+      if (!state.extremePhysics) {
+        const extSpec = getPitchRangeSpec(true, nextUnit);
+        setStatus(
+          "ok",
+          `Pitch Shift clamped to ${sign}${clamped.toFixed(1)} ${unitTok} (enable Extreme Physics for ±${extSpec[1].toFixed(1)} ${unitTok})`
+        );
+      } else {
+        setStatus("ok", `Pitch Shift clamped to ${sign}${clamped.toFixed(1)} ${unitTok}`);
+      }
+    } else {
+      setStatus("ok", `Pitch unit: ${nextUnit === "st" ? "Semitones" : "ERB Warp"}`);
+    }
   }
 
   function setMonitorHpf(enabled, persist = true) {
@@ -5713,9 +5858,7 @@
       } else {
         applyAllBypassUi({ macros: false, nonlinear: false, psycho: false, chimera: false, output: false });
         state.activePresetSlug = preset.slug;
-        if (state.mode !== "chimera") {
-          state.activeRecipeSlug = null;
-        }
+        state.activeRecipeSlug = null;
         state.solo = { tonal: false, transients: false, dust: false };
         state.mute = { tonal: false, transients: false, dust: false };
         updateSoloMuteUi();
@@ -6013,6 +6156,28 @@
       return;
     }
 
+    if (state.abMode === "dry") {
+      if (ctx) {
+        if (!state.dryAudioBuffer && state.dryBufferPromise) {
+          await state.dryBufferPromise;
+        }
+        if (!state.dryAudioBuffer && state.dryBufferUrl) {
+          await fetchDryAudioBuffer(state.dryBufferUrl);
+        }
+        if (state.dryAudioBuffer) {
+          await startWebAudioPlayback(state.playbackOffsetSec);
+          return;
+        }
+      } else if (state.dryPlayUrl) {
+        if (els.previewAudio.getAttribute("src") !== state.dryPlayUrl) {
+          syncFallbackAudioElement(state.dryPlayUrl);
+        }
+        applyPlaybackGainMatch();
+        els.previewAudio.play().catch((err) => showError(`Playback failed: ${err.message}`));
+        return;
+      }
+    }
+
     if (!state.wetAudioBuffer && !els.previewAudio.src) {
       await renderPreview({ autoPlay: true });
       return;
@@ -6043,6 +6208,8 @@
     drawHistogram();
   }
 
+  const LAYER_DISPLAY_NAMES = { tonal: "Body", transients: "Hits", dust: "Dust" };
+
   function toggleSolo(layer) {
     state.solo[layer] = !state.solo[layer];
     updateSoloMuteUi();
@@ -6051,7 +6218,7 @@
     markGainStripStale();
     saveLocalState();
     scheduleAutoPreview();
-    setStatus("ok", `${layer} Solo ${state.solo[layer] ? "On" : "Off"}`);
+    setStatus("ok", `${LAYER_DISPLAY_NAMES[layer] || layer} Solo ${state.solo[layer] ? "On" : "Off"}`);
   }
 
   function toggleMute(layer) {
@@ -6062,7 +6229,7 @@
     markGainStripStale();
     saveLocalState();
     scheduleAutoPreview();
-    setStatus("ok", `${layer} Mute ${state.mute[layer] ? "On" : "Off"}`);
+    setStatus("ok", `${LAYER_DISPLAY_NAMES[layer] || layer} Mute ${state.mute[layer] ? "On" : "Off"}`);
   }
 
   function clearSoloMute() {

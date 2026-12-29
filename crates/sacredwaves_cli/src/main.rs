@@ -346,7 +346,7 @@ fn aliases_for_slug(slug: &str) -> &'static [&'static str] {
         "05_body_only" => &["body_only"],
         "06_dust_only" => &["dust_only"],
         "06b_hits_only" => &["hits_only", "transients_only"],
-        "07_psycho_dissonance_sublock" => &["sublock"],
+        "07_psycho_dissonance_sublock" => &["chord_sublock", "sublock"],
         "08_extreme_glass_fracture" => &["extreme_glass"],
         "09_dusty_lofi_cassette" => &["lofi", "lofi_cassette", "cassette"],
         "10_clean_sub_phone_bass" => &["clean_sub"],
@@ -567,9 +567,9 @@ fn cli_flag_for_param(name: &str) -> &'static str {
         "fracture_steps" => "--fracture",
         "transient_duck_tonal" => "--duck",
         "tonal_excite_dust" => "--shimmer",
-        "tonal_nonlinear" => "--tonal-nl",
-        "transient_nonlinear" => "--transient-nl",
-        "dust_nonlinear" => "--dust-nl",
+        "tonal_nonlinear" => "--body-fx / --tonal-nl",
+        "transient_nonlinear" => "--hits-fx / --transient-nl",
+        "dust_nonlinear" => "--dust-fx / --dust-nl",
         "duck_dust" => "--duck-dust",
         "duck_release_ms" => "--duck-release-ms",
         "body_squeeze" => "--body-squeeze",
@@ -591,12 +591,13 @@ fn cli_flag_for_param(name: &str) -> &'static str {
 fn format_ranges_table() -> String {
     let normal = presets::parameter_ranges(false);
     let extreme = presets::parameter_ranges(true);
-    let mut out = String::from("PARAMETER RANGES (JSON key | CLI flag | nominal -> --extreme):\n");
+    let mut out = String::from("PARAMETER RANGES (CLI flag | JSON key | nominal -> --extreme):\n");
     for (n, e) in normal.iter().zip(extreme.iter()) {
+        let json_tag = format!("(JSON: {})", n.name);
         out.push_str(&format!(
-            "    {:<22} {:<29} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
-            n.name,
+            "    {:<27} {:<30} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
             cli_flag_for_param(n.name),
+            json_tag,
             n.min,
             n.max,
             e.min,
@@ -616,10 +617,10 @@ fn format_presets_summary() -> String {
             ""
         };
         let aliases = aliases_for_slug(p.slug);
-        let alias_str = if aliases.is_empty() {
-            String::new()
-        } else {
-            format!(" [aliases: {}]", aliases.join(", "))
+        let alias_str = match aliases.len() {
+            0 => String::new(),
+            1 => format!(" [alias: {}]", aliases[0]),
+            _ => format!(" [aliases: {}]", aliases.join(", ")),
         };
         out.push_str(&format!(
             "    {:<28} {}{}{} — {}\n",
@@ -650,7 +651,7 @@ USAGE:
 OPTIONS:
     --fft-size 2048|4096  STFT window size (default: 2048)
     --max-seconds <f64>   Trim input clip before analysis (0 = full untrimmed clip)
-    --fast                Skip the 2 identity-null resynthesis passes for faster telemetry
+    --fast                Skip the 2 identity-null checks and 3 per-layer PCM synthesis passes (uses parseval_ir_fast for energy/histograms)
     --export-ir <file>    Save binary 3-morphology SoundAnatomy IR cache to file
     --include-ir          Include serialized IR summary inside --json output
     --json                Emit schema_version 1 JSON telemetry
@@ -696,9 +697,9 @@ OPTIONS:
 
 SIGNAL FLOW (Note: Stage 1 Source Blend is handled by 'sacredwaves chimera'):
 
-STAGE 2: PITCH, TIME & TONE (Design Phase 1 / Macro Lenses):
+STAGE 2: PITCH, TIME & 3-LAYER MIX [Design Phase 1]:
     --pitch-semitones <st>     Musical transpose in semitones (2^(st/12) Hz; respects --sub-clean)
-    --pitch-erb <f64>          Perceptual ERB pitch shift (uniform auditory-scale warp; default: 0.0)
+    --pitch-erb <f64>          Shift frequencies along the ear's pitch scale (warps overtones bell-like, unlike musical --pitch-semitones; default: 0.0)
     --dispersion <f64>         Harmonic stretch: >1 bell/metallic sheen, <1 tighter harmonics (default: 1.0)
     --time-stretch <f64>       Onset-locked duration scale: >1 slower wash, <1 tighter (default: 1.0)
     --tone-tilt <f64>          Brightness tilt around 1 kHz: <0 darker/warmer, >0 brighter (default: 0.0)
@@ -707,7 +708,7 @@ STAGE 2: PITCH, TIME & TONE (Design Phase 1 / Macro Lenses):
     --tonal-mix <f64>          Sustained tonal Body gain multiplier (default: 1.0)
     --dust-mix <f64>           Air/breath/vinyl Dust texture gain multiplier (default: 1.0)
 
-STAGE 3: CHORD CLARITY & SUB-BASS LOCK (Design Phase 3) (Chord Clarity & Sub-Bass):
+STAGE 3: CHORD CLARITY & SUB-BASS [Design Phase 3]:
     --dissonance <f64>         Sweet chord blend (<0) vs gritty interval clash (>0) (alias: --blend-clash)
     --roughness <f64>          Harmonic buzz & growl boost (default: 0.0)
     --sub-clean-cutoff <hz>    Sub-bass protection frequency cutoff in Hz (default: 100.0)
@@ -715,30 +716,30 @@ STAGE 3: CHORD CLARITY & SUB-BASS LOCK (Design Phase 3) (Chord Clarity & Sub-Bas
     --sub-mono                 Fold stereo <cutoff Hz sub bass to mono phase alignment
     --missing-fund <f64>       Synthesize upper harmonics so low bass reads on small speakers
 
-STAGE 4: PUNCH, SQUEEZE, WARMTH & GRIT (Design Phase 2) (Punch, Squeeze & Tape/Tube Warmth):
-    --squeeze <f64>            Per-band dynamic compression punch [0..1] (default: 0.0)
-    --squeeze-ratio <f64>      Squeeze compression ratio >=1.0 (default: 2.5; 1.0 disables squeeze)
-    --warmth <f64>             Analog tape/tube harmonic saturation drive (default: 0.0)
-    --warmth-bias, --asymmetry <f64>  Harmonic character: <0 tape odd warmth, >0 tube even shine [-1..1]
-    --fracture <f64>           Digital grid stepping on pitch/level [0..1] (default: 0.0)
-    --duck <f64>               Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
-    --duck-release-ms <ms>     Sidechain ducking release time in ms (default: 120.0)
-    --shimmer <f64>            Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
-    --tonal-nl <f64>           Body FX mix scale (scales Squeeze, Warmth, and Fracture on Body) [0..1] (default: 1.0)
-    --transient-nl <f64>       Hits FX mix scale (scales Squeeze, Warmth, and Fracture on Hits) [0..1] (default: 1.0)
-    --bypass-hits-fx           Bypass all Hits nonlinear FX (alias: --preserve-transients)
-    --bypass-hits-squeeze      Skip Hits dynamic squeeze while keeping warmth (alias: --preserve-transient-crest)
-    --no-bypass-hits-squeeze   Re-enable Hits dynamic squeeze on presets that bypass it (aliases: --no-preserve-transient-crest, --no-preserve-transients)
-    --dust-nl <f64>            Dust FX mix scale (scales Squeeze, Warmth, and Fracture on Dust) [0..1] (default: 1.0)
-    --duck-dust <f64>          Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
-    --body-squeeze <0..1>      Override Body-only dynamic squeeze [0..1]
-    --hits-squeeze <0..1>      Override Hits-only dynamic squeeze [0..1]
-    --dust-squeeze <0..1>      Override Dust-only dynamic squeeze [0..1]
-    --body-warmth <f64>        Override Body-only saturation drive
-    --hits-warmth <f64>        Override Hits-only saturation drive
-    --dust-warmth <f64>        Override Dust-only saturation drive
+STAGE 4: SQUEEZE, WARMTH & LO-FI GRIT [Design Phase 2]:
+    --squeeze <f64>                  Per-band dynamic compression punch [0..1] (default: 0.0)
+    --squeeze-ratio <f64>            Squeeze compression ratio >=1.0 (default: 2.5; 1.0 disables squeeze)
+    --warmth <f64>                   Analog tape/tube harmonic saturation drive (default: 0.0)
+    --warmth-bias, --asymmetry <f64> Harmonic character: <0 tape odd warmth, >0 tube even shine [-1..1]
+    --fracture <f64>                 Digital grid stepping on pitch/level [0..1] (default: 0.0)
+    --duck <f64>                     Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
+    --duck-release-ms <ms>           Sidechain ducking release time in ms (default: 120.0)
+    --shimmer <f64>                  Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
+    --body-fx, --tonal-nl <f64>      Body FX mix scale (scales Squeeze, Warmth, and Fracture on Body) [0..1] (default: 1.0)
+    --hits-fx, --transient-nl <f64>  Hits FX mix scale (scales Squeeze, Warmth, and Fracture on Hits) [0..1] (default: 1.0)
+    --bypass-hits-fx                 Bypass all Hits nonlinear FX (alias: --preserve-transients)
+    --bypass-hits-squeeze            Skip Hits dynamic squeeze while keeping warmth (alias: --preserve-transient-crest)
+    --no-bypass-hits-squeeze         Re-enable Hits dynamic squeeze on presets that bypass it (aliases: --no-preserve-transient-crest, --no-preserve-transients)
+    --dust-fx, --dust-nl <f64>       Dust FX mix scale (scales Squeeze, Warmth, and Fracture on Dust) [0..1] (default: 1.0)
+    --duck-dust <f64>                Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
+    --body-squeeze <0..1>            Override Body-only dynamic squeeze [0..1]
+    --hits-squeeze <0..1>            Override Hits-only dynamic squeeze [0..1]
+    --dust-squeeze <0..1>            Override Dust-only dynamic squeeze [0..1]
+    --body-warmth <f64>              Override Body-only saturation drive
+    --hits-warmth <f64>              Override Hits-only saturation drive
+    --dust-warmth <f64>              Override Dust-only saturation drive
 
-STAGE 5: OUTPUT GAIN & CEILING:
+STAGE 5: OUTPUT GAIN & SAFETY LIMITER:
     --output-gain-db <db>      Master trim dB before soft ceiling (default: 0.0)
     --bypass-ceiling           Bypass 0.9999 soft-ceiling limiter (auto-uses 32f unless --bit-depth given)
 
@@ -807,11 +808,11 @@ STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
     --tone-tilt <f64>, --micro-drift <f64>, --punch <f64>, --tonal-mix <f64>, --dust-mix <f64>,
     --sub-lock <f64> (alias for --sub-clean), --blend-clash <f64> (alias for --dissonance),
     --squeeze <f64>, --squeeze-ratio <f64>, --warmth <f64>, --asymmetry <f64>, --warmth-bias <f64>,
-    --fracture <f64>, --duck <f64>, --duck-release-ms <ms>, --shimmer <f64>, --tonal-nl <f64>,
-    --transient-nl <f64>, --bypass-hits-fx (--preserve-transients),
+    --fracture <f64>, --duck <f64>, --duck-release-ms <ms>, --shimmer <f64>, --body-fx / --tonal-nl <f64>,
+    --hits-fx / --transient-nl <f64>, --bypass-hits-fx (--preserve-transients),
     --bypass-hits-squeeze (--preserve-transient-crest),
     --no-bypass-hits-squeeze (--no-preserve-transient-crest, --no-preserve-transients),
-    --dust-nl <f64>, --duck-dust <f64>, --body-squeeze <0..1>, --hits-squeeze <0..1>,
+    --dust-fx / --dust-nl <f64>, --duck-dust <f64>, --body-squeeze <0..1>, --hits-squeeze <0..1>,
     --dust-squeeze <0..1>, --body-warmth <f64>, --hits-warmth <f64>, --dust-warmth <f64>,
     --dissonance <f64> (alias for --blend-clash), --roughness <f64>, --sub-clean-cutoff <hz>,
     --sub-clean <f64> (alias for --sub-lock), --sub-mono, --missing-fund <f64>,
@@ -887,7 +888,8 @@ OPTIONS:
 STAGE 2-5 SCULPT FLAGS:
     Supports all sculpt Stage 2-5 flags including --pitch-erb, --pitch-semitones,
     --sub-clean / --sub-lock, --dissonance / --blend-clash, --duck-release-ms,
-    --asymmetry / --warmth-bias, --bypass-hits-fx (--preserve-transients),
+    --asymmetry / --warmth-bias, --body-fx / --tonal-nl, --hits-fx / --transient-nl, --dust-fx / --dust-nl,
+    --bypass-hits-fx (--preserve-transients),
     --bypass-hits-squeeze (--preserve-transient-crest),
     --no-bypass-hits-squeeze (--no-preserve-transient-crest, --no-preserve-transients),
     --body-squeeze, --hits-squeeze, --dust-squeeze, --body-warmth, --hits-warmth, --dust-warmth,
@@ -2425,8 +2427,10 @@ impl SculptOverrides {
             "--duck" => self.duck = Some(parse_f64_arg(args, i, flag)?),
             "--duck-release-ms" => self.duck_release_ms = Some(parse_f64_arg(args, i, flag)?),
             "--shimmer" => self.shimmer = Some(parse_f64_arg(args, i, flag)?),
-            "--tonal-nl" => self.tonal_nl = Some(parse_f64_arg(args, i, flag)?),
-            "--transient-nl" => self.transient_nl = Some(parse_f64_arg(args, i, flag)?),
+            "--tonal-nl" | "--body-fx" => self.tonal_nl = Some(parse_f64_arg(args, i, flag)?),
+            "--transient-nl" | "--hits-fx" => {
+                self.transient_nl = Some(parse_f64_arg(args, i, flag)?);
+            }
             "--preserve-transients" | "--bypass-hits-fx" => self.transient_nl = Some(0.0),
             "--preserve-transient-crest" | "--bypass-hits-squeeze" => {
                 self.preserve_transient_crest = Some(true);
@@ -2438,7 +2442,7 @@ impl SculptOverrides {
                 self.preserve_transient_crest = Some(false);
                 self.explicit_bypass_hits_squeeze = false;
             }
-            "--dust-nl" => self.dust_nl = Some(parse_f64_arg(args, i, flag)?),
+            "--dust-nl" | "--dust-fx" => self.dust_nl = Some(parse_f64_arg(args, i, flag)?),
             "--duck-dust" => self.duck_dust = Some(parse_f64_arg(args, i, flag)?),
             "--body-squeeze" => self.body_squeeze = Some(parse_f64_arg(args, i, flag)?),
             "--hits-squeeze" => self.hits_squeeze = Some(parse_f64_arg(args, i, flag)?),
@@ -2835,8 +2839,8 @@ fn format_ir_summary_json(anatomy: &SoundAnatomy, indent: &str) -> String {
 
 fn spread_label_for_erb(spread_erb: f64) -> &'static str {
     if spread_erb < 2.5 {
-        "Narrow"
-    } else if spread_erb < 5.0 {
+        "Focused"
+    } else if spread_erb < 6.0 {
         "Balanced"
     } else {
         "Wide"
@@ -2848,8 +2852,10 @@ fn roughness_label_for_index(roughness_index: f64) -> &'static str {
         "Smooth"
     } else if roughness_index < 0.15 {
         "Mild"
-    } else {
+    } else if roughness_index < 0.30 {
         "Gritty"
+    } else {
+        "Harsh"
     }
 }
 
@@ -3364,9 +3370,11 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             if let (Some(id_null), Some(capture_db)) =
                 (identity_null_db, tonal_plus_transient_capture_db)
             {
+                let hold_pct = 100.0 * (1.0 - 10_f64.powf(capture_db / 10.0)).clamp(0.0, 100.0);
                 out_println!(
-                    "3-Layer Split Accuracy: {:.2} dB difference (bit-accurate lossless rebuild; Body+Hits capture {:.2} dB)",
+                    "3-Layer Split Accuracy: {:.2} dB difference (bit-accurate lossless rebuild; Body+Hits hold {:.1}% ({:.2} dB leftover Dust; more negative dB = cleaner tonal/hit capture))",
                     id_null,
+                    hold_pct,
                     capture_db
                 );
             } else {
@@ -3519,7 +3527,9 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "--duck",
         "--duck-release-ms",
         "--shimmer",
+        "--body-fx",
         "--tonal-nl",
+        "--hits-fx",
         "--transient-nl",
         "--preserve-transients",
         "--bypass-hits-fx",
@@ -3528,6 +3538,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "--no-bypass-hits-squeeze",
         "--no-preserve-transient-crest",
         "--no-preserve-transients",
+        "--dust-fx",
         "--dust-nl",
         "--duck-dust",
         "--body-squeeze",
@@ -4259,7 +4270,9 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--duck",
         "--duck-release-ms",
         "--shimmer",
+        "--body-fx",
         "--tonal-nl",
+        "--hits-fx",
         "--transient-nl",
         "--preserve-transients",
         "--bypass-hits-fx",
@@ -4268,6 +4281,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--no-bypass-hits-squeeze",
         "--no-preserve-transient-crest",
         "--no-preserve-transients",
+        "--dust-fx",
         "--dust-nl",
         "--duck-dust",
         "--body-squeeze",
@@ -5307,14 +5321,14 @@ fn collect_non_default_entries(
     push_f64(
         &mut entries,
         "nonlinear.tonal_nonlinear",
-        "--tonal-nl",
+        "--body-fx",
         n.tonal_nonlinear,
         dn.tonal_nonlinear,
     );
     push_f64(
         &mut entries,
         "nonlinear.transient_nonlinear",
-        "--transient-nl",
+        "--hits-fx",
         n.transient_nonlinear,
         dn.transient_nonlinear,
     );
@@ -5322,13 +5336,13 @@ fn collect_non_default_entries(
         entries.push(NonDefaultEntry {
             field: "nonlinear.preserve_transient_crest",
             value: "true".to_string(),
-            cli_flag: "--preserve-transient-crest".to_string(),
+            cli_flag: "--bypass-hits-squeeze".to_string(),
         });
     }
     push_f64(
         &mut entries,
         "nonlinear.dust_nonlinear",
-        "--dust-nl",
+        "--dust-fx",
         n.dust_nonlinear,
         dn.dust_nonlinear,
     );
@@ -5451,11 +5465,11 @@ fn print_full_sculpt_params(p: &SculptParams) {
         fmt_json_f64(p.macros.dust_mix)
     );
     out_println!(
-        "  macros.sub_lock                 = {}",
+        "  macros.sub_lock                 = {} (mirrored with psycho.sub_clean_strength)",
         fmt_json_f64(p.macros.sub_lock)
     );
     out_println!(
-        "  macros.blend_clash              = {}",
+        "  macros.blend_clash              = {} (mirrored with psycho.dissonance_gravity)",
         fmt_json_f64(p.macros.blend_clash)
     );
     out_println!(
@@ -5920,10 +5934,10 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
                         } else {
                             for e in &entries {
                                 out_println!(
-                                    "  {:<34} = {:<10} ({})",
+                                    "  {:<32} (JSON: {} = {})",
+                                    e.cli_flag,
                                     e.field,
-                                    e.value,
-                                    e.cli_flag
+                                    e.value
                                 );
                             }
                         }
@@ -6019,7 +6033,7 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
                         out_println!("Non-default parameters:");
                     }
                     for e in &entries {
-                        out_println!("  {:<34} = {:<10} ({})", e.field, e.value, e.cli_flag);
+                        out_println!("  {:<32} (JSON: {} = {})", e.cli_flag, e.field, e.value);
                     }
                 }
                 if !quiet {
@@ -6129,7 +6143,9 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "--duck",
         "--duck-release-ms",
         "--shimmer",
+        "--body-fx",
         "--tonal-nl",
+        "--hits-fx",
         "--transient-nl",
         "--preserve-transients",
         "--bypass-hits-fx",
@@ -6138,6 +6154,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "--no-bypass-hits-squeeze",
         "--no-preserve-transient-crest",
         "--no-preserve-transients",
+        "--dust-fx",
         "--dust-nl",
         "--duck-dust",
         "--body-squeeze",
@@ -8984,5 +9001,157 @@ mod tests {
             "-",
         ]))
         .expect("stems --write-patch -");
+    }
+
+    #[test]
+    fn test_round8_milestone2_contracts() {
+        // 1. Unified qualitative telemetry thresholds
+        assert_eq!(roughness_label_for_index(0.0), "Smooth");
+        assert_eq!(roughness_label_for_index(0.049), "Smooth");
+        assert_eq!(roughness_label_for_index(0.05), "Mild");
+        assert_eq!(roughness_label_for_index(0.149), "Mild");
+        assert_eq!(roughness_label_for_index(0.15), "Gritty");
+        assert_eq!(roughness_label_for_index(0.299), "Gritty");
+        assert_eq!(roughness_label_for_index(0.30), "Harsh");
+        assert_eq!(roughness_label_for_index(0.85), "Harsh");
+
+        assert_eq!(spread_label_for_erb(0.5), "Focused");
+        assert_eq!(spread_label_for_erb(2.49), "Focused");
+        assert_eq!(spread_label_for_erb(2.5), "Balanced");
+        assert_eq!(spread_label_for_erb(5.99), "Balanced");
+        assert_eq!(spread_label_for_erb(6.0), "Wide");
+
+        // 2. cli_flag_for_param & format_ranges_table & collect_non_default_entries
+        assert_eq!(
+            cli_flag_for_param("tonal_nonlinear"),
+            "--body-fx / --tonal-nl"
+        );
+        assert_eq!(
+            cli_flag_for_param("transient_nonlinear"),
+            "--hits-fx / --transient-nl"
+        );
+        assert_eq!(
+            cli_flag_for_param("dust_nonlinear"),
+            "--dust-fx / --dust-nl"
+        );
+        assert_eq!(cli_flag_for_param("warmth_asymmetry"), "--warmth-bias");
+        assert_eq!(cli_flag_for_param("dissonance_gravity"), "--dissonance");
+        assert_eq!(cli_flag_for_param("sub_clean_strength"), "--sub-clean");
+
+        let ranges = format_ranges_table();
+        assert!(ranges.contains("PARAMETER RANGES (CLI flag | JSON key | nominal -> --extreme):"));
+        assert!(ranges.contains("--body-fx / --tonal-nl"));
+        assert!(ranges.contains("(JSON: tonal_nonlinear)"));
+        assert!(ranges.contains("--hits-fx / --transient-nl"));
+        assert!(ranges.contains("(JSON: transient_nonlinear)"));
+        assert!(ranges.contains("--dust-fx / --dust-nl"));
+        assert!(ranges.contains("(JSON: dust_nonlinear)"));
+
+        let mut p = SculptParams::default();
+        p.nonlinear.tonal_nonlinear = 0.6;
+        p.nonlinear.transient_nonlinear = 0.4;
+        p.nonlinear.dust_nonlinear = 0.2;
+        p.nonlinear.preserve_transient_crest = true;
+        p.nonlinear.warmth_asymmetry = -0.3;
+        p.psycho.dissonance_gravity = 0.25;
+        p.psycho.sub_clean_strength = 0.9;
+        let entries = collect_non_default_entries(&p, None);
+        let flags: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
+        assert!(flags.contains(&"--body-fx 0.6"));
+        assert!(flags.contains(&"--hits-fx 0.4"));
+        assert!(flags.contains(&"--dust-fx 0.2"));
+        assert!(flags.contains(&"--bypass-hits-squeeze"));
+        assert!(flags.contains(&"--warmth-bias -0.3"));
+        assert!(flags.contains(&"--dissonance 0.25"));
+        assert!(flags.contains(&"--sub-clean 0.9"));
+
+        // 3. Preset aliases and summary singular/plural alias rendering
+        assert_eq!(
+            aliases_for_slug("07_psycho_dissonance_sublock"),
+            &["chord_sublock", "sublock"]
+        );
+        let summary = format_presets_summary();
+        assert!(summary.contains("[alias: unedited]"));
+        assert!(summary.contains("[aliases: chord_sublock, sublock]"));
+
+        // 4. --body-fx, --hits-fx, --dust-fx work in sculpt, chimera, and stems
+        let mut ov = SculptOverrides::default();
+        let flag_args = s_vec(&["--body-fx", "0.7", "--hits-fx", "0.5", "--dust-fx", "0.3"]);
+        let mut idx = 0;
+        while idx < flag_args.len() {
+            assert!(ov
+                .try_parse_flag(&flag_args[idx], &flag_args, &mut idx, false)
+                .unwrap());
+            idx += 1;
+        }
+        assert_eq!(ov.tonal_nl, Some(0.7));
+        assert_eq!(ov.transient_nl, Some(0.5));
+        assert_eq!(ov.dust_nl, Some(0.3));
+
+        let tmp = TempDirGuard::new("r8_m2_fx_aliases");
+        let s_wav = tmp.path.join("s.wav");
+        let s_patch = tmp.path.join("s.json");
+        run(&s_vec(&[
+            "sculpt",
+            "demo:corner1",
+            "-o",
+            s_wav.to_str().unwrap(),
+            "--body-fx",
+            "0.8",
+            "--hits-fx",
+            "0.4",
+            "--dust-fx",
+            "0.2",
+            "--max-seconds",
+            "0.15",
+            "--write-patch",
+            s_patch.to_str().unwrap(),
+            "-q",
+        ]))
+        .expect("sculpt with --body-fx/--hits-fx/--dust-fx");
+        let (sp, _) =
+            presets::parse_sculpt_patch_json(&fs::read_to_string(&s_patch).unwrap()).unwrap();
+        assert!((sp.nonlinear.tonal_nonlinear - 0.8).abs() < 1e-12);
+        assert!((sp.nonlinear.transient_nonlinear - 0.4).abs() < 1e-12);
+        assert!((sp.nonlinear.dust_nonlinear - 0.2).abs() < 1e-12);
+
+        let c_wav = tmp.path.join("c.wav");
+        run(&s_vec(&[
+            "chimera",
+            "demo:corner2",
+            "demo:corner1",
+            "-o",
+            c_wav.to_str().unwrap(),
+            "--body-fx",
+            "0.6",
+            "--hits-fx",
+            "0.3",
+            "--dust-fx",
+            "0.1",
+            "--max-seconds",
+            "0.15",
+            "-q",
+        ]))
+        .expect("chimera with --body-fx/--hits-fx/--dust-fx");
+        assert!(c_wav.is_file());
+
+        let stems_dir = tmp.path.join("stems");
+        run(&s_vec(&[
+            "stems",
+            "demo:corner1",
+            "--out-dir",
+            stems_dir.to_str().unwrap(),
+            "--body-fx",
+            "0.5",
+            "--hits-fx",
+            "0.5",
+            "--dust-fx",
+            "0.5",
+            "--max-seconds",
+            "0.15",
+            "-q",
+        ]))
+        .expect("stems with --body-fx/--hits-fx/--dust-fx");
+        assert!(stems_dir.join("corner1_percussive_body.wav").is_file());
     }
 }
