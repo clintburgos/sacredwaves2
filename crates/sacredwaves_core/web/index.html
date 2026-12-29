@@ -85,27 +85,27 @@
 
     <!-- Signal Flow Region (Matches Exact DSP Execution Order: Stage 1 -> 2 -> 3 -> 4 -> 5) -->
     <nav class="signal-breadcrumb" aria-label="Signal Flow Stage Navigation">
-      <button type="button" class="bc-step" data-stage-target="chimera-panel" data-stage-key="chimera">
+      <button type="button" class="bc-step" data-stage-target="chimera-panel" data-stage-key="chimera" title="Stage 1: Source Blend (DESIGN_SPEC.md Phase 4: Chimera)">
         <span class="bc-label">Stage 1: Source Blend</span>
         <span class="bc-state" id="bc-state-chimera">Standby</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-macros" data-stage-key="macros">
+      <button type="button" class="bc-step" data-stage-target="chamber-macros" data-stage-key="macros" title="Stage 2: Pitch, Time &amp; 3-Layer Mix (DESIGN_SPEC.md Phase 1: Macro Lenses)">
         <span class="bc-label">Stage 2: Pitch, Time &amp; 3-Layer Mix</span>
         <span class="bc-state" id="bc-state-macros">Active</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho">
+      <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho" title="Stage 3: Bass &amp; Chord Polish (DESIGN_SPEC.md Phase 3: Psychoacoustics)">
         <span class="bc-label">Stage 3: Bass &amp; Chord Polish</span>
         <span class="bc-state" id="bc-state-psycho">Active</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-nonlinear" data-stage-key="nonlinear">
+      <button type="button" class="bc-step" data-stage-target="chamber-nonlinear" data-stage-key="nonlinear" title="Stage 4: Squeeze, Warmth &amp; Lo-Fi Grit (DESIGN_SPEC.md Phase 2: Nonlinear Chamber)">
         <span class="bc-label">Stage 4: Squeeze, Warmth &amp; Lo-Fi Grit</span>
         <span class="bc-state" id="bc-state-nonlinear">Active</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-output" data-stage-key="output">
+      <button type="button" class="bc-step" data-stage-target="chamber-output" data-stage-key="output" title="Stage 5: Output Trim &amp; Ceiling (Master Output Stage)">
         <span class="bc-label">Stage 5: Output Trim</span>
         <span class="bc-state" id="bc-state-output">Active</span>
       </button>
@@ -447,7 +447,7 @@
             <span class="lbl">Seed</span>
             <input type="text" id="mutate-seed-input" class="seed-input" placeholder="auto" aria-label="Mutate random seed">
           </label>
-          <span class="seed-badge" id="last-seed-badge" hidden title="Last auto-generated Mutate seed"></span>
+          <button type="button" id="last-seed-badge" class="seed-pin-btn" hidden title="Click to pin this Mutate seed into the Seed input"></button>
           <button type="button" id="lock-all-btn" class="btn btn-ghost btn-compact" title="Lock or unlock all sliders for Mutate">Lock All</button>
           <button type="button" id="undo-btn" class="btn btn-ghost btn-compact" disabled title="Undo parameter edit (Cmd/Ctrl+Z)">Undo</button>
           <button type="button" id="redo-btn" class="btn btn-ghost btn-compact" disabled title="Redo parameter edit (Cmd/Ctrl+Shift+Z)">Redo</button>
@@ -494,12 +494,13 @@
           <div class="chimera-controls-body" id="chimera-controls-body">
             <div class="align-row">
               <label for="chimera-alignment">Donor Alignment</label>
-              <select id="chimera-alignment" title="Loop repeats shorter Donor; Stretch matches Donor duration; Trim cuts or zero-pads Donor to Host length">
+              <select id="chimera-alignment" aria-describedby="help-chimera-alignment" title="Loop repeats shorter Donor; Stretch matches Donor duration; Trim cuts or zero-pads Donor to Host length">
                 <option value="loop">Loop Donor to Host</option>
                 <option value="stretch">Stretch Donor to Host</option>
                 <option value="trim">Trim / Zero-Pad to Host</option>
               </select>
             </div>
+            <p class="s-help" id="help-chimera-alignment">Loop repeats shorter Donor clips seamlessly; Stretch warps Donor duration to match Host; Trim cuts or pads Donor to Host length.</p>
 
             <div class="sliders-list">
               <div class="slider-row" data-group="chimera" data-param="body_from_donor" data-default="0">
@@ -684,7 +685,7 @@
                   <button type="button" class="s-val" id="v-sub_lock_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Sub-Bass Lock: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-sub_lock_unified" min="0" max="1" step="0.01" value="0" aria-describedby="help-sub_lock_unified">
-                <p class="s-help" id="help-sub_lock_unified">Keeps deep bass (&lt;100 Hz) clean, steady, and solid even during heavy chord or lo-fi edits (CLI: --sub-clean).</p>
+                <p class="s-help" id="help-sub_lock_unified">Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid even during heavy chord or lo-fi edits (CLI: --sub-clean).</p>
               </div>
               <div class="slider-row" data-group="psycho" data-param="sub_clean_cutoff_hz" data-default="100" data-locked="true">
                 <div class="s-head">
@@ -707,13 +708,13 @@
             <div class="slider-row" data-group="psycho" data-param="clash_unified" data-default="0">
               <div class="s-head">
                 <div class="s-label-wrap">
-                  <label for="s-clash_unified">Chord Smooth ↔ Grit</label>
+                  <label for="s-clash_unified">Chord Smooth ↔ Grit (Blend / Clash)</label>
                   <button type="button" class="lock-pin" data-lock-param="clash_unified" aria-pressed="false" aria-label="Lock Chord Smooth to Grit during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
                 <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Grit: </span><span class="s-val-text">0.00 Neutral</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Grit (+1) adds bell-like shimmer and bite. Works strongest when Bell Dispersion is near 1.00x (CLI: --dissonance).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Grit (+1) adds bell-like shimmer and bite. Works strongest when Bell Dispersion is near 1.00x (Dissonance Gravity / Blend-Clash · CLI: --dissonance / --blend-clash).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">
@@ -791,13 +792,13 @@
             <div class="slider-row" data-group="nonlinear" data-param="warmth_asymmetry" data-default="0">
               <div class="s-head">
                 <div class="s-label-wrap">
-                  <label for="s-warmth_asymmetry">Warmth Bias (Tape Odd ↔ Tube Even)</label>
+                  <label for="s-warmth_asymmetry">Warmth Bias (Tape ↔ Tube)</label>
                   <button type="button" class="lock-pin" data-lock-param="warmth_asymmetry" aria-pressed="false" aria-label="Lock Warmth Bias during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
                 <button type="button" class="s-val" id="v-warmth_asymmetry" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Warmth Bias: </span><span class="s-val-text">0.00 Balanced</span></button>
               </div>
               <input type="range" id="s-warmth_asymmetry" min="-1" max="1" step="0.01" value="0" aria-describedby="help-warmth_asymmetry">
-              <p class="s-help" id="help-warmth_asymmetry">-1.0 emphasizes odd tape saturation; +1.0 emphasizes even-order tube warmth (CLI: --asymmetry / --warmth-bias).</p>
+              <p class="s-help" id="help-warmth_asymmetry">Left (-1) adds punchy tape crunch (odd); center (0) is balanced; right (+1) adds smooth, round tube glow (even) (CLI: --asymmetry / --warmth-bias).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="fracture_steps" data-default="0">
               <div class="s-head">
@@ -808,7 +809,7 @@
                 <button type="button" class="s-val" id="v-fracture_steps" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Lo-Fi Glitch Steps: </span><span class="s-val-text">0%</span></button>
               </div>
               <input type="range" id="s-fracture_steps" min="0" max="1" step="0.01" value="0" aria-describedby="help-fracture_steps">
-              <p class="s-help" id="help-fracture_steps">Snaps partial pitches and volumes onto a crisp digital grid while honoring Sub-Lock (CLI: --fracture).</p>
+              <p class="s-help" id="help-fracture_steps">Snaps note and overtone pitches and volumes onto a crisp digital grid while honoring Sub-Lock (CLI: --fracture).</p>
             </div>
             <div class="slider-row" data-group="nonlinear" data-param="transient_duck_tonal" data-default="0">
               <div class="s-head">
@@ -1023,14 +1024,14 @@
   <dialog id="shortcuts-modal" class="shortcuts-modal" aria-labelledby="shortcuts-title">
     <div class="modal-head">
       <div class="modal-tabs" role="tablist" aria-label="Help Modal Sections">
-        <button type="button" id="tab-shortcuts-btn" class="seg-btn active" role="tab" aria-selected="true" aria-controls="panel-shortcuts-tab" tabindex="0">Shortcuts</button>
-        <button type="button" id="tab-concepts-btn" class="seg-btn" role="tab" aria-selected="false" aria-controls="panel-concepts-tab" tabindex="-1">Concept Guide</button>
+        <button type="button" id="tab-concepts-btn" class="seg-btn active" role="tab" aria-selected="true" aria-controls="panel-concepts-tab" tabindex="0">Concept Guide</button>
+        <button type="button" id="tab-shortcuts-btn" class="seg-btn" role="tab" aria-selected="false" aria-controls="panel-shortcuts-tab" tabindex="-1">Shortcuts</button>
       </div>
       <h2 id="shortcuts-title" class="sr-only">Workbench Shortcuts and Concept Guide</h2>
       <button type="button" id="close-shortcuts-btn" class="btn btn-ghost btn-compact" aria-label="Close modal">Close</button>
     </div>
 
-    <div id="panel-shortcuts-tab" role="tabpanel" aria-labelledby="tab-shortcuts-btn">
+    <div id="panel-shortcuts-tab" role="tabpanel" aria-labelledby="tab-shortcuts-btn" hidden>
       <dl class="shortcuts-list">
         <div><dt><kbd>Space</kbd></dt><dd>Play / Pause audition (loads demo automatically if empty)</dd></div>
         <div><dt><kbd>A</kbd> / <kbd>B</kbd> / <kbd>N</kbd></dt><dd>Gaplessly switch Dry (Original), Wet (Sculpted), or Diff (Null · Wet − Dry)</dd></div>
@@ -1053,7 +1054,7 @@
       </dl>
     </div>
 
-    <div id="panel-concepts-tab" role="tabpanel" aria-labelledby="tab-concepts-btn" hidden>
+    <div id="panel-concepts-tab" role="tabpanel" aria-labelledby="tab-concepts-btn">
       <div class="concept-guide">
         <section>
           <h3>1. The 3-Layer Splitter (Body · Hits · Dust)</h3>
@@ -1065,7 +1066,7 @@
         </section>
         <section>
           <h3>3. Stage 1–5 Signal Flow</h3>
-          <p>Mapped to the 4 architecture phases in <code>DESIGN_SPEC.md</code>: <strong>Stage 1 [Phase 4] (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2 [Design Phase 1: Macro Lenses]</strong> adjusts pitch, time, and brightness. <strong>Stage 3 [Phase 3]</strong> locks deep sub-bass solid and smooths or sharpens chord tension. <strong>Stage 4 [Phase 2]</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5 [Output]</strong> sets output trim and 32-bit float headroom.</p>
+          <p>Mapped to the 4 architecture phases in <code>DESIGN_SPEC.md</code>: <strong>Stage 1 [Phase 4] (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2 [Design Phase 1: Macro Lenses]</strong> adjusts pitch, time, and brightness. <strong>Stage 3 [Phase 3]</strong> locks deep sub-bass solid and smooths or sharpens chord tension via Chord Smooth ↔ Grit (Blend / Clash — sensory dissonance gravity in <code>DESIGN_SPEC.md</code>; JSON: <code>psycho.dissonance_gravity</code> ↔ <code>macros.blend_clash</code>; CLI: <code>--dissonance</code> / <code>--blend-clash</code>). <strong>Stage 4 [Phase 2]</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5 [Output]</strong> sets output trim and 32-bit float headroom.</p>
         </section>
         <section>
           <h3>4. Sub-Bass Lock &amp; 32-bit Float Headroom</h3>

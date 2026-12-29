@@ -192,7 +192,9 @@ fn web_ui_round7_contracts_wcag_warmth_focus_solo_bypass_waveform_and_rehydratio
     assert!(app_js.contains("Reset all controls to neutral defaults"));
     assert!(!index_html.contains("exact identity"));
     assert!(!app_js.contains("exact identity"));
-    assert!(index_html.contains("Keeps deep bass (&lt;100 Hz) clean, steady, and solid"));
+    assert!(index_html.contains(
+        r#"Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid"#
+    ));
     assert!(index_html.contains("Smooth (-1) pulls nearby chord tones into warm harmony"));
     assert!(index_html.contains("Bell Dispersion is near 1.00x"));
     assert!(index_html.contains("Blends Host and Donor drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits"));

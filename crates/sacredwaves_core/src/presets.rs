@@ -663,6 +663,9 @@ pub struct PresetSpec {
 }
 
 /// Returns all 17 built-in sculpting presets.
+///
+/// Preset slugs intentionally remain in numerical order (`05_body_only`, `06_dust_only`, `06b_hits_only`),
+/// while UI and layer controls always present `Body -> Hits -> Dust`.
 pub fn builtin_presets() -> Vec<PresetSpec> {
     let mut presets = vec![
         PresetSpec {
@@ -901,7 +904,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "13_vhs_wobble_pad",
             name: "VHS Wobble Pad",
-            description: "Dreamy analog tape flutter with softened highs, extra room hiss, and warm odd-harmonic saturation.",
+            description: "Dreamy analog tape flutter with softened highs, extra room hiss, and warm tape crunch (odd harmonics).",
             params: SculptParams {
                 macros: MacroControls {
                     tone_body_tilt: -0.25,

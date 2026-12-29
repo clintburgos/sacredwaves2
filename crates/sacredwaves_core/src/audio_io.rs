@@ -11,7 +11,7 @@ use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
@@ -80,15 +80,26 @@ pub fn load_audio<P: AsRef<Path>>(path: P) -> Result<AudioBuffer, SculptError> {
     }
     match decode_with_symphonia(Box::new(file), hint_ext) {
         Ok(buf) => Ok(buf),
-        Err(symphonia_err) if should_try_external_decoder(hint_ext) => {
-            decode_via_external_tool(path, symphonia_err)
+        Err(symphonia_err) => {
+            if let Ok(bytes) = fs::read(path) {
+                if let Ok(buf) = decode_audio_bytes_native(&bytes, hint_ext) {
+                    return Ok(buf);
+                }
+            }
+            if should_try_external_decoder(hint_ext) {
+                decode_via_external_tool(path, symphonia_err)
+            } else {
+                Err(symphonia_err)
+            }
         }
-        Err(err) => Err(err),
     }
 }
 
-/// Decodes an in-memory audio byte slice using an optional format extension hint (e.g. `"wav"`, `"m4a"`, `"flac"`).
-pub fn load_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioBuffer, SculptError> {
+/// Decodes an in-memory audio byte slice purely in Rust without invoking external decoders.
+pub fn decode_audio_bytes_native(
+    bytes: &[u8],
+    hint_ext: Option<&str>,
+) -> Result<AudioBuffer, SculptError> {
     if bytes.is_empty() {
         return Err(SculptError::InvalidAudio(
             "audio byte slice is empty".to_string(),
@@ -104,8 +115,37 @@ pub fn load_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioBuf
         }
     }
 
-    let owned = bytes.to_vec();
-    match decode_with_symphonia(Box::new(Cursor::new(owned)), hint_ext) {
+    if let Some(adts_buf) = normalize_adts_frames(bytes) {
+        return decode_adts_frames(adts_buf);
+    }
+
+    match decode_with_symphonia(Box::new(Cursor::new(bytes.to_vec())), hint_ext) {
+        Ok(buf) => Ok(buf),
+        Err(symphonia_err) => {
+            if is_aac_hint(hint_ext) {
+                if let Some(adts_buf) = find_and_normalize_adts_frames(bytes) {
+                    if let Ok(buf) = decode_adts_frames(adts_buf) {
+                        return Ok(buf);
+                    }
+                }
+            }
+            Err(symphonia_err)
+        }
+    }
+}
+
+/// Decodes an in-memory audio byte slice using an optional format extension hint (e.g. `"wav"`, `"m4a"`, `"flac"`).
+pub fn load_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioBuffer, SculptError> {
+    if bytes.is_empty() {
+        return Err(SculptError::InvalidAudio(
+            "audio byte slice is empty".to_string(),
+        ));
+    }
+
+    let looks_like_wav = is_wav_hint(hint_ext)
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE");
+
+    match decode_audio_bytes_native(bytes, hint_ext) {
         Ok(buf) => Ok(buf),
         Err(symphonia_err) if !looks_like_wav && should_try_external_decoder(hint_ext) => {
             let ext = infer_temp_ext(bytes, hint_ext);
@@ -358,6 +398,12 @@ fn is_wav_hint(hint_ext: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+fn is_aac_hint(hint_ext: Option<&str>) -> bool {
+    hint_ext
+        .map(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case("aac"))
+        .unwrap_or(false)
+}
+
 fn should_try_external_decoder(hint_ext: Option<&str>) -> bool {
     match hint_ext.map(|e| e.trim_start_matches('.').to_ascii_lowercase()) {
         None => true,
@@ -531,6 +577,105 @@ fn decode_wav_reader<R: Read>(reader: R) -> Result<AudioBuffer, SculptError> {
     })
 }
 
+fn skip_id3v2_prefix(bytes: &[u8]) -> &[u8] {
+    if bytes.len() >= 10 && bytes.starts_with(b"ID3") {
+        let b = &bytes[6..10];
+        if (b[0] | b[1] | b[2] | b[3]) & 0x80 == 0 {
+            let tag_size = ((b[0] as usize) << 21)
+                | ((b[1] as usize) << 14)
+                | ((b[2] as usize) << 7)
+                | (b[3] as usize);
+            let footer = if (bytes[5] & 0x10) != 0 { 10 } else { 0 };
+            let total = 10usize.saturating_add(tag_size).saturating_add(footer);
+            if total <= bytes.len() {
+                return &bytes[total..];
+            }
+        }
+    }
+    bytes
+}
+
+fn normalize_adts_frames_slice(slice: &[u8]) -> Option<Vec<u8>> {
+    if slice.len() < 7 || slice[0] != 0xff || (slice[1] & 0xf6) != 0xf0 {
+        return None;
+    }
+
+    let mut pos = 0usize;
+    let mut out = Vec::with_capacity(slice.len());
+    let mut frame_count = 0usize;
+
+    while pos < slice.len() {
+        if pos + 7 > slice.len() {
+            return None;
+        }
+        let b = &slice[pos..];
+        if b[0] != 0xff || (b[1] & 0xf6) != 0xf0 {
+            return None;
+        }
+
+        let has_crc = (b[1] & 0x01) == 0;
+        let hdr_size = if has_crc { 9 } else { 7 };
+        let frame_len =
+            (((b[3] as usize) & 0x03) << 11) | ((b[4] as usize) << 3) | ((b[5] as usize) >> 5);
+        if frame_len < hdr_size || pos + frame_len > slice.len() {
+            return None;
+        }
+
+        let mut hdr = [0u8; 7];
+        hdr.copy_from_slice(&b[..7]);
+        hdr[1] = 0xf1;
+        if has_crc {
+            let new_len = frame_len - 2;
+            hdr[3] = (hdr[3] & 0xfc) | ((new_len >> 11) as u8 & 0x03);
+            hdr[4] = (new_len >> 3) as u8;
+            hdr[5] = ((new_len as u8 & 0x07) << 5) | (hdr[5] & 0x1f);
+            out.extend_from_slice(&hdr);
+            out.extend_from_slice(&b[9..frame_len]);
+        } else {
+            out.extend_from_slice(&hdr);
+            out.extend_from_slice(&b[7..frame_len]);
+        }
+
+        pos += frame_len;
+        frame_count += 1;
+    }
+
+    if frame_count == 0 {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn normalize_adts_frames(bytes: &[u8]) -> Option<Vec<u8>> {
+    normalize_adts_frames_slice(skip_id3v2_prefix(bytes))
+}
+
+fn find_and_normalize_adts_frames(bytes: &[u8]) -> Option<Vec<u8>> {
+    let slice = skip_id3v2_prefix(bytes);
+    if let Some(adts) = normalize_adts_frames_slice(slice) {
+        return Some(adts);
+    }
+    let limit = slice.len().min(4096);
+    for i in 1..limit {
+        if slice[i] == 0xff && i + 7 <= slice.len() && (slice[i + 1] & 0xf6) == 0xf0 {
+            if let Some(adts) = normalize_adts_frames_slice(&slice[i..]) {
+                return Some(adts);
+            }
+        }
+    }
+    None
+}
+
+fn decode_adts_frames(adts_buf: Vec<u8>) -> Result<AudioBuffer, SculptError> {
+    let mss = MediaSourceStream::new(Box::new(Cursor::new(adts_buf)), Default::default());
+    let format: Box<dyn symphonia::core::formats::FormatReader> = Box::new(
+        symphonia::default::formats::AdtsReader::try_new(mss, &FormatOptions::default())
+            .map_err(|e| SculptError::Decode(e.to_string()))?,
+    );
+    decode_format_reader(format)
+}
+
 fn decode_with_symphonia(
     source: Box<dyn MediaSource>,
     hint_ext: Option<&str>,
@@ -559,7 +704,12 @@ fn decode_with_symphonia(
             other => SculptError::Decode(other.to_string()),
         })?;
 
-    let mut format = probed.format;
+    decode_format_reader(probed.format)
+}
+
+fn decode_format_reader(
+    mut format: Box<dyn symphonia::core::formats::FormatReader>,
+) -> Result<AudioBuffer, SculptError> {
     let track = format
         .tracks()
         .iter()
@@ -922,6 +1072,51 @@ mod tests {
         assert!(
             bad_err.contains(".wav") && bad_err.contains(".opus"),
             "got: {bad_err}"
+        );
+    }
+
+    #[test]
+    fn decode_audio_bytes_native_handles_adts_and_preserves_decode_error() {
+        assert!(matches!(
+            decode_audio_bytes_native(&[], Some("aac")),
+            Err(SculptError::InvalidAudio(_))
+        ));
+
+        // MPEG-2 ADTS header + 2-byte payload (frame_len = 9)
+        let mpeg2_frame = [0xff, 0xf9, 0x50, 0x80, 0x01, 0x20, 0x00, 0xaa, 0xbb];
+        let norm_mpeg2 = normalize_adts_frames(&mpeg2_frame).expect("MPEG-2 ADTS normalizes");
+        assert_eq!(norm_mpeg2[1], 0xf1);
+        assert_eq!(
+            norm_mpeg2,
+            [0xff, 0xf1, 0x50, 0x80, 0x01, 0x20, 0x00, 0xaa, 0xbb]
+        );
+
+        // CRC-protected MPEG-4 ADTS frame (protection_absent=0, frame_len=11, 2-byte CRC stripped -> 9)
+        let crc_frame = [
+            0xff, 0xf0, 0x50, 0x80, 0x01, 0x60, 0x00, 0x12, 0x34, 0xaa, 0xbb,
+        ];
+        let norm_crc = normalize_adts_frames(&crc_frame).expect("CRC ADTS normalizes");
+        assert_eq!(
+            norm_crc,
+            [0xff, 0xf1, 0x50, 0x80, 0x01, 0x20, 0x00, 0xaa, 0xbb]
+        );
+
+        // ID3v2 header (syncsafe size 3) preceding ADTS frame
+        let mut id3_wrapped = vec![b'I', b'D', b'3', 4, 0, 0, 0, 0, 0, 3, b'T', b'A', b'G'];
+        id3_wrapped.extend_from_slice(&mpeg2_frame);
+        let norm_id3 = normalize_adts_frames(&id3_wrapped).expect("ID3v2 + ADTS normalizes");
+        assert_eq!(norm_id3, norm_mpeg2);
+
+        // Non-ADTS garbage `.aac` preserves unified 11-extension SculptError::Decode without external tools
+        let err_msg = match decode_audio_bytes_native(b"not-valid-aac-bytes", Some("aac")) {
+            Err(SculptError::Decode(msg)) => msg,
+            other => panic!("expected SculptError::Decode, got {other:?}"),
+        };
+        assert_eq!(err_msg.matches(".wav").count(), 1, "got: {err_msg}");
+        assert_eq!(err_msg.matches(".opus").count(), 1, "got: {err_msg}");
+        assert!(
+            !err_msg.contains("external fallback"),
+            "native decoder must not invoke external fallback: {err_msg}"
         );
     }
 }

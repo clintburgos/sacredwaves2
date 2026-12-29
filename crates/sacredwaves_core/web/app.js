@@ -358,6 +358,7 @@
     mSub: document.getElementById("m-sub"),
     mSubCorrLabel: document.getElementById("m-sub-corr-label"),
     mSubCorr: document.getElementById("m-sub-corr"),
+    helpSubCutoffLabel: document.getElementById("help-sub-cutoff-label"),
     mIdentityNull: document.getElementById("m-identity-null"),
     mTtCapture: document.getElementById("m-tt-capture"),
     mPostNull: document.getElementById("m-post-null"),
@@ -937,8 +938,7 @@
       if (row.dataset.param === "sub_clean_cutoff_hz" && state.sculptedProfile) {
         state.sculptedProfile.inputSubLrCorr = null;
       }
-      updateSubLegendLabel();
-      updateSubTelemetryLabel();
+      updateSubCutoffLabels();
       if (state.host) renderTelemetry(state.host);
       drawHistogram();
     }
@@ -971,25 +971,24 @@
     }
     updatePerLayerNlBadge();
     updateGatedSliderStates();
-    updateSubLegendLabel();
-    updateSubTelemetryLabel();
+    updateSubCutoffLabels();
     updateStageBreadcrumb();
   }
 
-  function updateSubLegendLabel() {
+  function updateSubCutoffLabels() {
     const row = document.querySelector('.slider-row[data-param="sub_clean_cutoff_hz"]');
     const hz = row ? Math.round(getSliderModelValue(row)) : 100;
-    els.legendSubLabel.textContent = `<${hz} Hz Sub-Lock Zone`;
-  }
-
-  function updateSubTelemetryLabel() {
-    const row = document.querySelector('.slider-row[data-param="sub_clean_cutoff_hz"]');
-    const hz = row ? Math.round(getSliderModelValue(row)) : 100;
+    if (els.legendSubLabel) {
+      els.legendSubLabel.textContent = `<${hz} Hz Sub-Lock Zone`;
+    }
     if (els.mSubLabel) {
       els.mSubLabel.textContent = `Sub-Bass (<${hz} Hz)`;
     }
     if (els.mSubCorrLabel) {
       els.mSubCorrLabel.textContent = `Sub-Bass Stereo Match (<${hz} Hz)`;
+    }
+    if (els.helpSubCutoffLabel) {
+      els.helpSubCutoffLabel.textContent = `(<${hz} Hz)`;
     }
   }
 
@@ -1670,6 +1669,8 @@
     }
 
     return {
+      activePresetSlug: state.activePresetSlug,
+      activeRecipeSlug: state.activeRecipeSlug,
       params,
       chimera,
       bypassed: { ...state.bypassed },
@@ -1951,11 +1952,17 @@
 
   function restoreFullSnapshotObj(obj) {
     if (!obj) return;
+    if ("activePresetSlug" in obj && obj.activePresetSlug !== undefined) {
+      state.activePresetSlug = obj.activePresetSlug;
+    }
+    if ("activeRecipeSlug" in obj && obj.activeRecipeSlug !== undefined) {
+      state.activeRecipeSlug = obj.activeRecipeSlug;
+    }
     if (obj.params) applySculptParams(obj.params);
     if (obj.chimera) applyChimeraParams(obj.chimera);
     if (obj.bypassed) applyAllBypassUi(obj.bypassed);
     if (obj.solo) state.solo = { ...obj.solo };
-    if (obj.mute) state.mute = { ...obj.mute };
+    if (obj.mute) state.mute = { ...state.mute };
     updateSoloMuteUi();
     updateLayerButtonStates();
     updateAllSliderDisplays();
@@ -3471,6 +3478,9 @@
 
       const uiRes = updateSlotUi("host", json.host || null);
       updateSlotUi("donor", json.donor || null);
+      if (state.mode === "single" && state.donor) {
+        setMode("chimera");
+      }
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
       setStatus("ok", `Swapped Host ↔ Donor${staleNotice}`);
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
@@ -4041,6 +4051,23 @@
     if (!state.host) return;
     if (state.mode === "chimera" && !state.donor) return;
 
+    if (state.previewAbort) {
+      ++state.activePreviewReqId;
+      state.previewAbort.abort();
+      state.previewAbort = null;
+      clearInterval(state.renderElapsedTimer);
+      state.renderElapsedTimer = null;
+      els.renderPreviewBtn.classList.remove("is-busy-btn");
+      if (els.cancelPreviewBtn) els.cancelPreviewBtn.hidden = true;
+      updateGainStagingStrip(false);
+      if (els.statusPill.classList.contains("is-busy")) {
+        setStatus("ok", "Render queued...");
+      }
+    } else if (state.renderElapsedTimer) {
+      clearInterval(state.renderElapsedTimer);
+      state.renderElapsedTimer = null;
+    }
+
     clearTimeout(state.previewTimer);
     els.renderMs.textContent = "Render: Queued...";
     state.previewTimer = setTimeout(() => {
@@ -4237,6 +4264,7 @@
 
       const playingDry = (state.isPlaying || !els.previewAudio.paused) && state.abMode === "dry";
       const wavBytes = await res.arrayBuffer();
+      if (reqId !== state.activePreviewReqId) return;
       if (state.previewBlobUrl && state.previewBlobUrl.startsWith("blob:")) {
         URL.revokeObjectURL(state.previewBlobUrl);
       }
@@ -4254,7 +4282,9 @@
 
       const ctx = ensureAudioContext();
       if (ctx) {
-        state.wetAudioBuffer = await ctx.decodeAudioData(wavBytes.slice(0));
+        const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
+        if (reqId !== state.activePreviewReqId) return;
+        state.wetAudioBuffer = decoded;
       }
 
       const wasPlaying = state.isPlaying || !els.previewAudio.paused;
@@ -4294,19 +4324,16 @@
       }
       setStatus("ok", "Preview ready");
     } catch (err) {
-      if (reqId === state.activePreviewReqId) {
-        state.previewAbort = null;
-        clearInterval(state.renderElapsedTimer);
-        els.renderPreviewBtn.classList.remove("is-busy-btn");
-        if (els.cancelPreviewBtn) els.cancelPreviewBtn.hidden = true;
-      }
+      if (reqId !== state.activePreviewReqId) return;
+      state.previewAbort = null;
+      clearInterval(state.renderElapsedTimer);
+      els.renderPreviewBtn.classList.remove("is-busy-btn");
+      if (els.cancelPreviewBtn) els.cancelPreviewBtn.hidden = true;
       if (err.name === "AbortError") {
         outcome = "cancelled";
-        if (reqId === state.activePreviewReqId) {
-          els.renderMs.textContent = "Render: Cancelled";
-          if (state.outputTelemetry) state.gainStripStale = true;
-          updateGainStagingStrip(false);
-        }
+        els.renderMs.textContent = "Render: Cancelled";
+        if (state.outputTelemetry) state.gainStripStale = true;
+        updateGainStagingStrip(false);
         return;
       }
       outcome = "error";
@@ -4782,7 +4809,7 @@
       if (bounceRec?.didReset && bounceRec.prevSnap) {
         restoreFullSnapshotObj(JSON.parse(bounceRec.prevSnap));
       }
-      if (bounceRec?.wasSingleMode) {
+      if (slot === "donor" && bounceRec?.wasSingleMode && !state.donor) {
         setMode("single");
       }
       updateActionButtonsState();
@@ -4915,14 +4942,11 @@
       seedLabel = `Seed: ${seed}`;
     }
     const rng = seededRandom(seed);
-    state.lastMutateSeed = seed;
-    if (els.lastSeedBadge) {
-      els.lastSeedBadge.textContent = seedLabel;
-      els.lastSeedBadge.hidden = false;
-    }
     const intensity = Math.max(0.01, Math.min(1, Number(els.mutateIntensity?.value) || 0.1));
 
     const before = JSON.stringify(collectRawState());
+    let anyAudibleChange = false;
+    const bypassedStages = new Set();
     for (const row of sliderRows()) {
       const grp = row.dataset.group;
       const param = row.dataset.param;
@@ -4945,18 +4969,43 @@
         next = Math.min(max, Math.max(min, Math.round((cur + jitter) / step) * step));
       }
       setSliderModelValue(row, next, false);
+      const applied = getSliderModelValue(row);
+      if (Math.abs(applied - cur) > 1e-9) {
+        const isBypassed = Boolean(grp && state.bypassed[grp] && !row.closest(".sub-lock-zone"));
+        if (isBypassed) {
+          bypassedStages.add(STAGE_LABELS[grp] || grp);
+        } else {
+          anyAudibleChange = true;
+        }
+      }
     }
     const after = JSON.stringify(collectRawState());
-    if (before !== after) {
-      pushUndoSnapshot(before);
+    if (before === after) {
+      setStatus("ok", "All sliders in target scope are locked — unlock sliders to Mutate");
+      return;
     }
+
+    state.lastMutateSeed = seed;
+    if (els.lastSeedBadge) {
+      els.lastSeedBadge.textContent = `${seedLabel} (click to pin)`;
+      els.lastSeedBadge.hidden = false;
+    }
+    pushUndoSnapshot(before);
     updateAllSliderDisplays();
     refreshPresetModifiedBadges();
-    markGainStripStale();
     drawHistogram();
-    scheduleAutoPreview();
     saveLocalState();
-    setStatus("ok", `Mutated ±${Math.round(intensity * 100)}% (${seedLabel}) · Cmd/Ctrl+Z to undo`);
+
+    let statusMsg = `Mutated ±${Math.round(intensity * 100)}% (${seedLabel}) · Cmd/Ctrl+Z to undo`;
+    if (bypassedStages.size > 0) {
+      const stageList = Array.from(bypassedStages).join(", ");
+      statusMsg += ` — Note: ${stageList} is Bypassed (un-bypass to hear changes)`;
+    }
+    if (anyAudibleChange) {
+      markGainStripStale();
+      scheduleAutoPreview();
+    }
+    setStatus("ok", statusMsg);
   }
 
   function handleSnapshot(slotKey, btn) {
@@ -5926,13 +5975,17 @@
       els.presetButtons.appendChild(groupRow);
     }
 
+    if (els.soloPresetButtons) {
+      for (const soloSlug of ["05_body_only", "06b_hits_only", "06_dust_only"]) {
+        const soloPreset = state.presets.find((p) => p.slug === soloSlug);
+        if (soloPreset) {
+          els.soloPresetButtons.appendChild(makePresetButton(soloPreset));
+        }
+      }
+    }
     const extraPresets = [];
     for (const preset of state.presets) {
-      if (LAYER_SOLO_PRESETS[preset.slug]) {
-        if (els.soloPresetButtons) {
-          els.soloPresetButtons.appendChild(makePresetButton(preset));
-        }
-      } else if (!placedSlugs.has(preset.slug)) {
+      if (!LAYER_SOLO_PRESETS[preset.slug] && !placedSlugs.has(preset.slug)) {
         extraPresets.push(preset);
       }
     }
@@ -6293,7 +6346,8 @@
       stepBtn.addEventListener("click", () => {
         const target = document.getElementById(stepBtn.dataset.stageTarget);
         if (target) {
-          target.scrollIntoView({ behavior: "smooth", block: "start" });
+          const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+          target.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
           const heading = target.querySelector("h2");
           if (heading) {
             heading.setAttribute("tabindex", "-1");
@@ -6669,6 +6723,15 @@
     }
 
     els.mutateBtn.addEventListener("click", () => mutateParameters(null));
+    if (els.lastSeedBadge) {
+      els.lastSeedBadge.addEventListener("click", () => {
+        if (state.lastMutateSeed === null || state.lastMutateSeed === undefined) return;
+        if (els.mutateSeedInput) {
+          els.mutateSeedInput.value = String(state.lastMutateSeed);
+        }
+        setStatus("ok", `Pinned Mutate seed ${state.lastMutateSeed}`);
+      });
+    }
     for (const btn of document.querySelectorAll(".chamber-mutate")) {
       btn.addEventListener("click", () => mutateParameters(btn.dataset.chamber));
     }
@@ -6903,6 +6966,7 @@
     els.shortcutsBtn.addEventListener("click", () => {
       switchHelpModalTab("concepts");
       els.shortcutsModal.showModal();
+      els.tabConceptsBtn?.focus();
     });
     els.closeShortcutsBtn.addEventListener("click", () => els.shortcutsModal.close());
     if (els.tabShortcutsBtn) {
@@ -6916,7 +6980,7 @@
       modalTabList.addEventListener("keydown", (ev) => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(ev.key)) return;
         ev.preventDefault();
-        const tabs = [els.tabShortcutsBtn, els.tabConceptsBtn].filter(Boolean);
+        const tabs = [els.tabConceptsBtn, els.tabShortcutsBtn].filter(Boolean);
         if (tabs.length === 0) return;
         const curIdx = tabs.indexOf(document.activeElement);
         let nextIdx = curIdx >= 0 ? curIdx : 0;
@@ -7038,8 +7102,9 @@
         setStatus("ok", "Reset all controls to neutral defaults");
       } else if (ev.key === "?") {
         ev.preventDefault();
-        switchHelpModalTab("shortcuts");
+        switchHelpModalTab("concepts");
         els.shortcutsModal.showModal();
+        els.tabConceptsBtn?.focus();
       }
     });
 

@@ -335,9 +335,9 @@ pub struct MacroControls {
     pub tonal_mix: f64,
     /// Stochastic dust gain multiplier (default `1.0`, nominal `[0.0, 2.5]`, extreme `[0.0, 6.0]`).
     pub dust_mix: f64,
-    /// Clean sub-bass lock strength `[0.0, 1.0]` (default `0.0`); legacy alias synchronized with canonical `psycho.sub_clean_strength` (`apply_psychoacoustics` uses `sub_lock.max(sub_clean_strength)`, `merge_sculpt_patch_json` keeps both in sync).
+    /// Clean sub-bass lock strength `[0.0, 1.0]` (default `0.0`); synchronized mirror of canonical `psycho.sub_clean_strength` resolved symmetrically relative to `base_sub_lock` by `SculptParams::effective_sub_lock()` (and kept in sync by `merge_sculpt_patch_json`).
     pub sub_lock: f64,
-    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`); synchronized mirror of canonical `psycho.dissonance_gravity` (`merge_sculpt_patch_json` keeps both identical, and `apply_psychoacoustics` gives `dissonance_gravity` precedence if they differ).
+    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`); synchronized mirror of canonical `psycho.dissonance_gravity` resolved symmetrically relative to `base_dissonance` by `SculptParams::effective_dissonance_gravity()` (and kept in sync by `merge_sculpt_patch_json`).
     pub blend_clash: f64,
 }
 
@@ -431,13 +431,13 @@ impl Default for NonlinearParams {
 /// Phase 3 psychoacoustic and cochlear illusion controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PsychoParams {
-    /// Canonical sensory-dissonance gravity (default `0.0`, nominal `[-1.0, 1.0]`, extreme `[-3.0, 3.0]`); takes precedence over legacy `macros.blend_clash` when non-zero.
+    /// Canonical sensory-dissonance gravity (default `0.0`, nominal `[-1.0, 1.0]`, extreme `[-3.0, 3.0]`); synchronized with legacy `macros.blend_clash` by `merge_sculpt_patch_json` and resolved symmetrically relative to `base_dissonance` by `SculptParams::effective_dissonance_gravity()`.
     pub dissonance_gravity: f64,
     /// Critical-band roughness modulation boost (default `0.0`, nominal `[0.0, 2.0]`, extreme `[0.0, 4.0]`).
     pub roughness_boost: f64,
     /// Sub-bass protection cutoff in Hz (default `100.0`, nominal `[40.0, 160.0]`, extreme `[28.0, 220.0]`).
     pub sub_clean_cutoff_hz: f64,
-    /// Canonical sub-bass protection strength `[0.0, 1.0]` (default `0.0`); synchronized with legacy `macros.sub_lock` by `merge_sculpt_patch_json` (effective strength is `sub_lock.max(sub_clean_strength)`).
+    /// Canonical sub-bass protection strength `[0.0, 1.0]` (default `0.0`); synchronized with legacy `macros.sub_lock` by `merge_sculpt_patch_json` and resolved symmetrically relative to `base_sub_lock` by `SculptParams::effective_sub_lock()`.
     pub sub_clean_strength: f64,
     /// Missing-fundamental harmonic synthesis (default `0.0`, nominal `[0.0, 1.0]`, extreme `[0.0, 2.0]`).
     pub missing_fundamental: f64,

@@ -18,7 +18,7 @@ workbench = []
 
 [dependencies]
 hound = "3.5"
-symphonia = { version = "0.5", features = ["wav", "pcm", "flac", "aac", "isomp4", "mp3", "aiff", "alac"] }
+symphonia = { version = "0.5", features = ["wav", "pcm", "flac", "aac", "isomp4", "mp3", "aiff", "alac", "caf", "ogg", "vorbis"] }
 rustfft = "6.1"
 num-complex = "0.4"
 

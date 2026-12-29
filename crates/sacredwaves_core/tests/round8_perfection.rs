@@ -2,7 +2,7 @@
 
 #![warn(unused_variables, unused_assignments)]
 
-use sacredwaves_core::audio_io::load_audio_bytes;
+use sacredwaves_core::audio_io::{decode_audio_bytes_native, load_audio_bytes};
 use sacredwaves_core::presets::{builtin_presets, find_preset};
 use sacredwaves_core::types::SculptError;
 
@@ -99,17 +99,22 @@ const TINY_ADTS_AAC: &[u8] = &[
 
 #[test]
 fn audio_io_adts_aac_decodes_natively_and_error_lists_single_unified_extensions() {
-    let audio = load_audio_bytes(TINY_ADTS_AAC, Some("aac"))
-        .expect("embedded ADTS AAC fixture must decode natively without external tools");
-    assert_eq!(audio.sample_rate, 44_100);
-    assert_eq!(audio.channels.len(), 2);
-    assert!(
-        audio.channels[0].len() >= 4096,
-        "expected >= 4096 decoded samples, got {}",
-        audio.channels[0].len()
-    );
-    assert!(audio.rms() > 1e-4, "expected non-silent decoded AAC");
-    assert!(audio.channels.iter().flatten().all(|s| s.is_finite()));
+    for audio in [
+        decode_audio_bytes_native(TINY_ADTS_AAC, Some("aac"))
+            .expect("decode_audio_bytes_native must decode embedded ADTS AAC purely in Rust"),
+        load_audio_bytes(TINY_ADTS_AAC, Some("aac"))
+            .expect("embedded ADTS AAC fixture must decode natively without external tools"),
+    ] {
+        assert_eq!(audio.sample_rate, 44_100);
+        assert_eq!(audio.channels.len(), 2);
+        assert!(
+            audio.channels[0].len() >= 4096,
+            "expected >= 4096 decoded samples, got {}",
+            audio.channels[0].len()
+        );
+        assert!(audio.rms() > 1e-4, "expected non-silent decoded AAC");
+        assert!(audio.channels.iter().flatten().all(|s| s.is_finite()));
+    }
 
     let err = load_audio_bytes(b"definitely-not-an-audio-stream", Some("m4a"))
         .expect_err("garbage bytes must fail decoding");

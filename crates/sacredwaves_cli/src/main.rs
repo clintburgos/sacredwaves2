@@ -593,9 +593,17 @@ fn format_ranges_table() -> String {
     let extreme = presets::parameter_ranges(true);
     let mut out = String::from("PARAMETER RANGES (CLI flag | JSON key | nominal -> --extreme):\n");
     for (n, e) in normal.iter().zip(extreme.iter()) {
-        let json_tag = format!("(JSON: {})", n.name);
+        let json_tag = match n.name {
+            "dissonance_gravity" => {
+                "(JSON: psycho.dissonance_gravity ↔ macros.blend_clash)".to_string()
+            }
+            "sub_clean_strength" => {
+                "(JSON: psycho.sub_clean_strength ↔ macros.sub_lock)".to_string()
+            }
+            _ => format!("(JSON: {})", n.name),
+        };
         out.push_str(&format!(
-            "    {:<27} {:<30} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
+            "    {:<27} {:<56} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
             cli_flag_for_param(n.name),
             json_tag,
             n.min,
@@ -728,8 +736,9 @@ STAGE 4: SQUEEZE, WARMTH & LO-FI GRIT [Design Phase 2]:
     --body-fx, --tonal-nl <f64>      Body FX mix scale (scales Squeeze, Warmth, and Fracture on Body) [0..1] (default: 1.0)
     --hits-fx, --transient-nl <f64>  Hits FX mix scale (scales Squeeze, Warmth, and Fracture on Hits) [0..1] (default: 1.0)
     --bypass-hits-fx                 Bypass all Hits nonlinear FX (alias: --preserve-transients)
+    --no-bypass-hits-fx              Re-enable Hits nonlinear FX on presets that bypass it (alias: --no-preserve-transients)
     --bypass-hits-squeeze            Skip Hits dynamic squeeze while keeping warmth (alias: --preserve-transient-crest)
-    --no-bypass-hits-squeeze         Re-enable Hits dynamic squeeze on presets that bypass it (aliases: --no-preserve-transient-crest, --no-preserve-transients)
+    --no-bypass-hits-squeeze         Re-enable Hits dynamic squeeze on presets that bypass it (alias: --no-preserve-transient-crest)
     --dust-fx, --dust-nl <f64>       Dust FX mix scale (scales Squeeze, Warmth, and Fracture on Dust) [0..1] (default: 1.0)
     --duck-dust <f64>                Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
     --body-squeeze <0..1>            Override Body-only dynamic squeeze [0..1]
@@ -810,8 +819,9 @@ STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
     --squeeze <f64>, --squeeze-ratio <f64>, --warmth <f64>, --asymmetry <f64>, --warmth-bias <f64>,
     --fracture <f64>, --duck <f64>, --duck-release-ms <ms>, --shimmer <f64>, --body-fx / --tonal-nl <f64>,
     --hits-fx / --transient-nl <f64>, --bypass-hits-fx (--preserve-transients),
+    --no-bypass-hits-fx (--no-preserve-transients),
     --bypass-hits-squeeze (--preserve-transient-crest),
-    --no-bypass-hits-squeeze (--no-preserve-transient-crest, --no-preserve-transients),
+    --no-bypass-hits-squeeze (--no-preserve-transient-crest),
     --dust-fx / --dust-nl <f64>, --duck-dust <f64>, --body-squeeze <0..1>, --hits-squeeze <0..1>,
     --dust-squeeze <0..1>, --body-warmth <f64>, --hits-warmth <f64>, --dust-warmth <f64>,
     --dissonance <f64> (alias for --blend-clash), --roughness <f64>, --sub-clean-cutoff <hz>,
@@ -890,8 +900,9 @@ STAGE 2-5 SCULPT FLAGS:
     --sub-clean / --sub-lock, --dissonance / --blend-clash, --duck-release-ms,
     --asymmetry / --warmth-bias, --body-fx / --tonal-nl, --hits-fx / --transient-nl, --dust-fx / --dust-nl,
     --bypass-hits-fx (--preserve-transients),
+    --no-bypass-hits-fx (--no-preserve-transients),
     --bypass-hits-squeeze (--preserve-transient-crest),
-    --no-bypass-hits-squeeze (--no-preserve-transient-crest, --no-preserve-transients),
+    --no-bypass-hits-squeeze (--no-preserve-transient-crest),
     --body-squeeze, --hits-squeeze, --dust-squeeze, --body-warmth, --hits-warmth, --dust-warmth,
     --sub-mono, --output-gain-db, --bypass-ceiling."
         ),
@@ -2371,6 +2382,7 @@ struct SculptOverrides {
     shimmer: Option<f64>,
     tonal_nl: Option<f64>,
     transient_nl: Option<f64>,
+    restore_hits_fx_if_zero: bool,
     preserve_transient_crest: Option<bool>,
     explicit_bypass_hits_squeeze: bool,
     dust_nl: Option<f64>,
@@ -2430,15 +2442,26 @@ impl SculptOverrides {
             "--tonal-nl" | "--body-fx" => self.tonal_nl = Some(parse_f64_arg(args, i, flag)?),
             "--transient-nl" | "--hits-fx" => {
                 self.transient_nl = Some(parse_f64_arg(args, i, flag)?);
+                self.restore_hits_fx_if_zero = false;
             }
-            "--preserve-transients" | "--bypass-hits-fx" => self.transient_nl = Some(0.0),
+            "--preserve-transients" | "--bypass-hits-fx" => {
+                self.transient_nl = Some(0.0);
+                self.preserve_transient_crest = Some(true);
+                self.restore_hits_fx_if_zero = false;
+            }
             "--preserve-transient-crest" | "--bypass-hits-squeeze" => {
                 self.preserve_transient_crest = Some(true);
                 self.explicit_bypass_hits_squeeze = true;
             }
-            "--no-bypass-hits-squeeze"
-            | "--no-preserve-transient-crest"
-            | "--no-preserve-transients" => {
+            "--no-preserve-transients" | "--no-bypass-hits-fx" => {
+                self.preserve_transient_crest = Some(false);
+                self.explicit_bypass_hits_squeeze = false;
+                self.restore_hits_fx_if_zero = true;
+                if self.transient_nl == Some(0.0) {
+                    self.transient_nl = None;
+                }
+            }
+            "--no-bypass-hits-squeeze" | "--no-preserve-transient-crest" => {
                 self.preserve_transient_crest = Some(false);
                 self.explicit_bypass_hits_squeeze = false;
             }
@@ -2604,6 +2627,9 @@ impl SculptOverrides {
         }
         if let Some(v) = self.transient_nl {
             params.nonlinear.transient_nonlinear = v;
+        }
+        if self.restore_hits_fx_if_zero && params.nonlinear.transient_nonlinear == 0.0 {
+            params.nonlinear.transient_nonlinear = 1.0;
         }
         if let Some(v) = self.preserve_transient_crest {
             params.nonlinear.preserve_transient_crest = v;
@@ -3359,10 +3385,11 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
         );
         if !quiet {
             out_println!(
-                "Texture & Partials:   {} main harmonic tones ({} total short segments, {} pts), Dust RMS {:.5}, Roughness {:.4} ({})",
+                "Texture & Partials:   {} main harmonic tones ({} total short segments, {} pts), Dust Level {:.2} dBFS (RMS {:.4}), Roughness {:.4} ({})",
                 profile.significant_partial_count,
                 partial_count,
                 partial_point_count,
+                amp_to_dbfs(dust_rms),
                 dust_rms,
                 profile.roughness_index,
                 roughness_label
@@ -3533,6 +3560,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "--transient-nl",
         "--preserve-transients",
         "--bypass-hits-fx",
+        "--no-bypass-hits-fx",
         "--preserve-transient-crest",
         "--bypass-hits-squeeze",
         "--no-bypass-hits-squeeze",
@@ -4276,6 +4304,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--transient-nl",
         "--preserve-transients",
         "--bypass-hits-fx",
+        "--no-bypass-hits-fx",
         "--preserve-transient-crest",
         "--bypass-hits-squeeze",
         "--no-bypass-hits-squeeze",
@@ -6149,6 +6178,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "--transient-nl",
         "--preserve-transients",
         "--bypass-hits-fx",
+        "--no-bypass-hits-fx",
         "--preserve-transient-crest",
         "--bypass-hits-squeeze",
         "--no-bypass-hits-squeeze",
@@ -8489,6 +8519,7 @@ mod tests {
             shimmer: Some(0.25),
             tonal_nl: Some(0.85),
             transient_nl: Some(0.15),
+            restore_hits_fx_if_zero: false,
             preserve_transient_crest: Some(true),
             explicit_bypass_hits_squeeze: true,
             dust_nl: Some(0.75),
@@ -9153,5 +9184,146 @@ mod tests {
         ]))
         .expect("stems with --body-fx/--hits-fx/--dust-fx");
         assert!(stems_dir.join("corner1_percussive_body.wav").is_file());
+    }
+
+    #[test]
+    fn test_round9_milestone2_contracts() {
+        // 1. format_ranges_table documents mirrored JSON keys cleanly
+        let ranges = format_ranges_table();
+        assert!(ranges.contains("(JSON: psycho.dissonance_gravity ↔ macros.blend_clash)"));
+        assert!(ranges.contains("(JSON: psycho.sub_clean_strength ↔ macros.sub_lock)"));
+
+        // 2. --preserve-transients / --no-preserve-transients & --no-bypass-hits-fx symmetry
+        let tmp = TempDirGuard::new("r9_m2_symmetry");
+
+        // 2a. --preset 03_per_layer_squeeze_warmth --no-preserve-transients restores transient_nonlinear=1.0 & clears preserve_transient_crest
+        let p_no_preserve = tmp.path.join("no_preserve.json");
+        run(&s_vec(&[
+            "sculpt",
+            "demo:corner1",
+            "-o",
+            tmp.path.join("a.wav").to_str().unwrap(),
+            "--preset",
+            "03_per_layer_squeeze_warmth",
+            "--no-preserve-transients",
+            "--max-seconds",
+            "0.1",
+            "--write-patch",
+            p_no_preserve.to_str().unwrap(),
+            "-q",
+        ]))
+        .expect("sculpt --no-preserve-transients");
+        let (sp, _) =
+            presets::parse_sculpt_patch_json(&fs::read_to_string(&p_no_preserve).unwrap()).unwrap();
+        assert!(!sp.nonlinear.preserve_transient_crest);
+        assert!((sp.nonlinear.transient_nonlinear - 1.0).abs() < 1e-12);
+
+        // 2b. --no-bypass-hits-fx behaves identically to --no-preserve-transients
+        let p_no_bypass_fx = tmp.path.join("no_bypass_fx.json");
+        run(&s_vec(&[
+            "sculpt",
+            "demo:corner1",
+            "-o",
+            tmp.path.join("b.wav").to_str().unwrap(),
+            "--preset",
+            "03_per_layer_squeeze_warmth",
+            "--no-bypass-hits-fx",
+            "--max-seconds",
+            "0.1",
+            "--write-patch",
+            p_no_bypass_fx.to_str().unwrap(),
+            "-q",
+        ]))
+        .expect("sculpt --no-bypass-hits-fx");
+        let (sp_fx, _) =
+            presets::parse_sculpt_patch_json(&fs::read_to_string(&p_no_bypass_fx).unwrap())
+                .unwrap();
+        assert!(!sp_fx.nonlinear.preserve_transient_crest);
+        assert!((sp_fx.nonlinear.transient_nonlinear - 1.0).abs() < 1e-12);
+
+        // 2c. --no-bypass-hits-squeeze toggles only preserve_transient_crest, leaving transient_nonlinear == 0.0
+        let p_no_bypass_sqz = tmp.path.join("no_bypass_sqz.json");
+        run(&s_vec(&[
+            "sculpt",
+            "demo:corner1",
+            "-o",
+            tmp.path.join("c.wav").to_str().unwrap(),
+            "--preset",
+            "03_per_layer_squeeze_warmth",
+            "--no-bypass-hits-squeeze",
+            "--max-seconds",
+            "0.1",
+            "--write-patch",
+            p_no_bypass_sqz.to_str().unwrap(),
+            "-q",
+        ]))
+        .expect("sculpt --no-bypass-hits-squeeze");
+        let (sp_sqz, _) =
+            presets::parse_sculpt_patch_json(&fs::read_to_string(&p_no_bypass_sqz).unwrap())
+                .unwrap();
+        assert!(!sp_sqz.nonlinear.preserve_transient_crest);
+        assert!((sp_sqz.nonlinear.transient_nonlinear - 0.0).abs() < 1e-12);
+
+        // 2d. --preserve-transients --no-preserve-transients cancels transient_nl=0.0 and restores 1.0 if preset was 0.0
+        let mut ov = SculptOverrides::default();
+        let args_pair = s_vec(&["--preserve-transients", "--no-preserve-transients"]);
+        let mut idx = 0;
+        while idx < args_pair.len() {
+            assert!(ov
+                .try_parse_flag(&args_pair[idx], &args_pair, &mut idx, false)
+                .unwrap());
+            idx += 1;
+        }
+        let mut p_pair = presets::find_preset("03_per_layer_squeeze_warmth")
+            .unwrap()
+            .params;
+        ov.apply_to(&mut p_pair);
+        assert!(!p_pair.nonlinear.preserve_transient_crest);
+        assert!((p_pair.nonlinear.transient_nonlinear - 1.0).abs() < 1e-12);
+
+        // 2e. --no-preserve-transients --hits-fx 0 keeps transient_nonlinear=0.0
+        let mut ov_zero = SculptOverrides::default();
+        let args_zero = s_vec(&["--no-preserve-transients", "--hits-fx", "0"]);
+        let mut idx = 0;
+        while idx < args_zero.len() {
+            assert!(ov_zero
+                .try_parse_flag(&args_zero[idx], &args_zero, &mut idx, false)
+                .unwrap());
+            idx += 1;
+        }
+        let mut p_zero = SculptParams::default();
+        ov_zero.apply_to(&mut p_zero);
+        assert!(!p_zero.nonlinear.preserve_transient_crest);
+        assert!((p_zero.nonlinear.transient_nonlinear - 0.0).abs() < 1e-12);
+
+        // 2f. --no-bypass-hits-fx accepted in chimera and stems too
+        let c_wav = tmp.path.join("chimera.wav");
+        run(&s_vec(&[
+            "chimera",
+            "demo:corner2",
+            "demo:corner1",
+            "-o",
+            c_wav.to_str().unwrap(),
+            "--no-bypass-hits-fx",
+            "--max-seconds",
+            "0.1",
+            "-q",
+        ]))
+        .expect("chimera --no-bypass-hits-fx");
+        assert!(c_wav.is_file());
+
+        let stems_dir = tmp.path.join("stems_nb");
+        run(&s_vec(&[
+            "stems",
+            "demo:corner1",
+            "--out-dir",
+            stems_dir.to_str().unwrap(),
+            "--no-bypass-hits-fx",
+            "--max-seconds",
+            "0.1",
+            "-q",
+        ]))
+        .expect("stems --no-bypass-hits-fx");
+        assert!(stems_dir.join("corner1_percussive_hits.wav").is_file());
     }
 }
