@@ -368,7 +368,7 @@ fn cli_round11_help_clarity_json_warnings_presets_table_and_inspect_ir_parity() 
     assert!(hs.status.success());
     let hs_str = String::from_utf8_lossy(&hs.stdout);
     assert!(
-        hs_str.contains("--warmth-bias <f64>")
+        hs_str.contains("--warmth-bias <-1..1>")
             && hs_str.contains(
                 "0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]"
             )

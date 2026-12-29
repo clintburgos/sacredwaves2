@@ -292,7 +292,7 @@ fn web_ui_round9_contracts() {
     for tooltip in [
         r#"title="Stage 1: Blend tone shape, vibrato, drum hits, or dust from Donor onto Host""#,
         r#"title="Stage 2: Adjust pitch, time stretch, brightness tilt, and Body/Hits/Dust mix""#,
-        r#"title="Stage 3: Lock sub-bass clean and shape chord smoothness vs. grit""#,
+        r#"title="Stage 3: Lock sub-bass clean and shape chord smoothness vs. clash""#,
         r#"title="Stage 4: Add per-band compression, tape/tube warmth, glitch steps, and ducking""#,
         r#"title="Stage 5: Set master output volume and soft-ceiling headroom""#,
     ] {
@@ -312,8 +312,9 @@ fn web_ui_round9_contracts() {
     assert!(index_html.contains(
         r#"Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid"#
     ));
-    assert!(index_html
-        .contains(r#"<label for="s-clash_unified">Chord Smooth ↔ Grit (Blend / Clash)</label>"#));
+    assert!(index_html.contains(
+        r#"<label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>"#
+    ));
     assert!(index_html.contains("(Blend-Clash · CLI: --dissonance / --blend-clash)"));
     assert!(
         index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias (Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite)</label>"#)
@@ -634,7 +635,7 @@ fn web_ui_and_core_round10_contracts() {
         r#"startInstantDemoStream("corner1_percussive", demoToken)"#,
         r#"slot === "host" ? "Slot A Host Demo Sounds" : "Slot B Donor Demo Sounds""#,
         r#"`Load ${f.label} into ${slot === "host" ? "Slot A (Host)" : "Slot B (Donor)"}`"#,
-        "Diff (Null) requires Time Stretch = 1.00x (equal Wet and Dry lengths)",
+        "What Changed (Sculpted minus Original) requires Time Stretch = 1.00x (equal Wet and Dry lengths)",
         "state.stashedChimeraRecipeSlug = state.activeRecipeSlug;",
         "function updateLegendVisibility()",
         r#"els.legendDonor.hidden = isLayers || isDelta || state.mode !== "chimera";"#,

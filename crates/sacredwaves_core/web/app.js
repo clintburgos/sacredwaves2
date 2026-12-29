@@ -69,7 +69,7 @@
     warmth_asymmetry: (val = 0) => (val < -0.004 ? "Dusty Lo-Fi" : val > 0.004 ? "Tube Bite" : "Pure Tape"),
     duck_release_ms: () => "ms",
     sub_clean_cutoff_hz: () => "Hz",
-    clash_unified: (val = 0) => (val < -0.0004 ? "Smooth" : val > 0.0004 ? "Grit" : "Smooth/Grit"),
+    clash_unified: (val = 0) => (val < -0.0004 ? "Smooth" : val > 0.0004 ? "Clash" : "Smooth/Clash"),
     roughness_boost: () => "x Buzz",
     output_gain_db: () => "dB",
   };
@@ -769,7 +769,7 @@
       case "clash_unified": {
         const c = cleanZero(rawN, 0.0004);
         if (c === 0) return "0.00 Neutral";
-        return c > 0 ? `+${fmtFixed(c, resolvedDef)} Grit` : `${fmtFixed(c, resolvedDef)} Smooth`;
+        return c > 0 ? `+${fmtFixed(c, resolvedDef)} Clash` : `${fmtFixed(c, resolvedDef)} Smooth`;
       }
       default:
         if (PCT_PARAMS.has(param)) {
@@ -2484,6 +2484,41 @@
     );
   }
 
+  function drawCenteredCanvasPlaceholder(ctx, text, padL, padT, w, h) {
+    ctx.fillStyle = "#a6b7d0";
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    const measure = (s) =>
+      typeof ctx.measureText === "function" ? ctx.measureText(s).width : s.length * 7.2;
+    const maxLineWidth = Math.max(40, w - 16);
+    const cx = padL + w / 2;
+    const cy = padT + h / 2;
+    if (measure(text) <= w - 20) {
+      ctx.fillText(text, cx, cy, maxLineWidth);
+      return;
+    }
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length < 2) {
+      ctx.fillText(text, cx, cy, maxLineWidth);
+      return;
+    }
+    let bestIdx = 1;
+    let bestMaxW = Infinity;
+    for (let i = 1; i < words.length; i++) {
+      const l1 = words.slice(0, i).join(" ");
+      const l2 = words.slice(i).join(" ");
+      const mw = Math.max(measure(l1), measure(l2));
+      if (mw < bestMaxW) {
+        bestMaxW = mw;
+        bestIdx = i;
+      }
+    }
+    const line1 = words.slice(0, bestIdx).join(" ");
+    const line2 = words.slice(bestIdx).join(" ");
+    ctx.fillText(line1, cx, cy - 8, maxLineWidth);
+    ctx.fillText(line2, cx, cy + 10, maxLineWidth);
+  }
+
   function drawHistogram() {
     const canvas = els.canvas;
     const ctx = canvas.getContext("2d");
@@ -2648,10 +2683,14 @@
     drawFreqTicks(ctx, padL, w, cssWidth, cssHeight, numBands);
 
     if (hostHist.length === 0 && donorHist.length === 0) {
-      ctx.fillStyle = "#a6b7d0";
-      ctx.font = "12px ui-monospace, monospace";
-      ctx.textAlign = "center";
-      ctx.fillText("Load Host or Donor audio to inspect the 48-band inner-ear spectrum", padL + w / 2, padT + h / 2);
+      drawCenteredCanvasPlaceholder(
+        ctx,
+        "Load Host or Donor audio to inspect the 48-band inner-ear spectrum",
+        padL,
+        padT,
+        w,
+        h
+      );
     }
 
     ctx.restore();
@@ -2750,15 +2789,15 @@
       drawCurve(dust, "#34d399", isShared ? sharedMax : maxD, prePreviewOnly);
       ctx.setLineDash([]);
     } else {
-      ctx.fillStyle = "#a6b7d0";
-      ctx.font = "12px ui-monospace, monospace";
-      ctx.textAlign = "center";
-      ctx.fillText(
+      drawCenteredCanvasPlaceholder(
+        ctx,
         state.host
           ? "3-Layer Split spectrum awaiting telemetry render..."
           : "Load audio to inspect Body, Hits, and Dust frequency shapes simultaneously",
-        padL + w / 2,
-        padT + h / 2
+        padL,
+        padT,
+        w,
+        h
       );
     }
 
@@ -2812,10 +2851,14 @@
         else ctx.fillRect(x, midY, barW, bh);
       }
     } else {
-      ctx.fillStyle = "#a6b7d0";
-      ctx.font = "12px ui-monospace, monospace";
-      ctx.textAlign = "center";
-      ctx.fillText("Render a preview to inspect Sculpted − Input boosts and cuts (dB)", padL + w / 2, padT + h / 2);
+      drawCenteredCanvasPlaceholder(
+        ctx,
+        "Render a preview to inspect Sculpted − Input boosts and cuts (dB)",
+        padL,
+        padT,
+        w,
+        h
+      );
     }
 
     drawCanvasBadgesAndHover(ctx, padL, padT, w, h, cssWidth, numBands);
@@ -2976,10 +3019,14 @@
     }
 
     if (bins.length === 0) {
-      ctx.fillStyle = "#a6b7d0";
-      ctx.font = "12px ui-monospace, monospace";
-      ctx.textAlign = "center";
-      ctx.fillText("Load Host audio to inspect the Input vs Sculpted Peak & RMS waveform", padL + w / 2, padT + h / 2);
+      drawCenteredCanvasPlaceholder(
+        ctx,
+        "Load Host audio to inspect the Input vs Sculpted Peak & RMS waveform",
+        padL,
+        padT,
+        w,
+        h
+      );
       return;
     }
 
@@ -3334,8 +3381,8 @@
       if (btn) btn.disabled = !hasHost || !hasWet;
     }
     const nullTitle = stretchMismatch
-      ? "Diff (Null) requires Time Stretch = 1.00x (equal Wet and Dry lengths)"
-      : "Hear only what changed (Wet minus Dry difference, Key: N)";
+      ? "What Changed (Sculpted minus Original) requires Time Stretch = 1.00x (equal Wet and Dry lengths)"
+      : "What Changed — subtracts Original from Sculpted so silence (\"null\") means zero change (Key: N)";
     for (const btn of [els.abNullBtn, els.stickyAbNullBtn]) {
       if (btn) {
         btn.disabled = !hasHost || !hasWet || stretchMismatch;
@@ -3979,7 +4026,7 @@
     const gains = computeAttenuatingGains();
     if (els.monitorTrimReadout) {
       if (state.abMode === "null") {
-        els.monitorTrimReadout.textContent = `Diff (Null · Wet − Dry · ${gainToDbStr(gains.wetAbs)})`;
+        els.monitorTrimReadout.textContent = `What Changed (Sculpted − Original · ${gainToDbStr(gains.wetAbs)})`;
       } else {
         els.monitorTrimReadout.textContent = `Dry ${gainToDbStr(gains.dryAbs)} · Wet ${gainToDbStr(gains.wetAbs)}`;
       }
@@ -4289,7 +4336,7 @@
       const tsRow = document.querySelector('.slider-row[data-param="time_stretch"]');
       const tsVal = tsRow ? getSliderModelValue(tsRow) : 1;
       if (Math.abs(tsVal - 1.0) > 0.01) {
-        setStatus("ok", "Null audition (note: exact sample cancellation requires 1.00x Time Stretch)");
+        setStatus("ok", "What Changed audition (note: exact silence/null cancellation requires 1.00x Time Stretch)");
       }
     }
 
@@ -4326,7 +4373,7 @@
     }
 
     if (isNull) {
-      showError("Null audition requires WebAudio (AudioContext) support in this browser.");
+      showError("What Changed audition requires WebAudio (AudioContext) support in this browser.");
       return;
     }
 
@@ -5066,13 +5113,37 @@
     return edits;
   }
 
+  const LAYER_SOLO_TAGS = {
+    tonal: "Body Solo",
+    transients: "Hits Solo",
+    dust: "Dust Solo",
+  };
+
+  function describeLayerMaskTag(mask) {
+    if (!mask || typeof mask !== "object") return null;
+    const t = mask.tonal !== false;
+    const h = mask.transients !== false;
+    const d = mask.dust !== false;
+    if (t && h && d) return null;
+    if (t && !h && !d) return "Body Solo";
+    if (!t && h && !d) return "Hits Solo";
+    if (!t && !h && d) return "Dust Solo";
+    if (t && h && !d) return "Body+Hits";
+    if (t && !h && d) return "Body+Dust";
+    if (!t && h && d) return "Hits+Dust";
+    return "Muted";
+  }
+
   function buildDescriptiveBounceLabel(wasChimera) {
     const raw = collectRawState();
     const edits = collectModifiedEditSummaries(wasChimera);
+    const maskTag = describeLayerMaskTag(currentLayerMask());
     if (state.activePresetSlug) {
       const preset = state.presets.find((p) => p.slug === state.activePresetSlug);
+      const soloPresetLayer = LAYER_SOLO_PRESETS[state.activePresetSlug];
       const mod = preset
         ? paramsDiffer(raw.params, preset.params, {
+            ignoreLayerMix: Boolean(soloPresetLayer),
             baselineExtreme: state.presetBaselineExtreme,
           }) ||
           state.bypassed.macros ||
@@ -5080,9 +5151,16 @@
           state.bypassed.psycho ||
           state.bypassed.output
         : false;
-      if (!mod) return state.activePresetSlug;
-      return edits.length > 0
-        ? `${state.activePresetSlug} (${edits.join(", ")})`
+      const maskTagToAdd =
+        maskTag && !(soloPresetLayer && maskTag === LAYER_SOLO_TAGS[soloPresetLayer])
+          ? maskTag
+          : null;
+      if (!mod) {
+        return maskTagToAdd ? `${state.activePresetSlug} (${maskTagToAdd})` : state.activePresetSlug;
+      }
+      const tagParts = maskTagToAdd ? [maskTagToAdd, ...edits] : [...edits];
+      return tagParts.length > 0
+        ? `${state.activePresetSlug} (${tagParts.join(", ")})`
         : `${state.activePresetSlug} (modified)`;
     }
     if (wasChimera && state.activeRecipeSlug) {
@@ -5098,13 +5176,17 @@
           state.bypassed.psycho ||
           state.bypassed.output
         : false;
-      if (!mod) return state.activeRecipeSlug;
-      return edits.length > 0
-        ? `${state.activeRecipeSlug} (${edits.join(", ")})`
+      if (!mod) {
+        return maskTag ? `${state.activeRecipeSlug} (${maskTag})` : state.activeRecipeSlug;
+      }
+      const tagParts = maskTag ? [maskTag, ...edits] : [...edits];
+      return tagParts.length > 0
+        ? `${state.activeRecipeSlug} (${tagParts.join(", ")})`
         : `${state.activeRecipeSlug} (modified)`;
     }
     const base = wasChimera ? "Chimera" : "Sculpt";
-    return edits.length > 0 ? `${base} (${edits.join(", ")})` : base;
+    const tagParts = maskTag ? [maskTag, ...edits] : [...edits];
+    return tagParts.length > 0 ? `${base} (${tagParts.join(", ")})` : base;
   }
 
   async function bounceToSlot(targetSlot) {
@@ -5651,12 +5733,34 @@
 
   function applyLayerMaskFromPatch(mask) {
     if (!mask || typeof mask !== "object") return;
-    state.solo = { tonal: false, transients: false, dust: false };
-    state.mute = {
-      tonal: mask.tonal === false,
-      transients: mask.transients === false,
-      dust: mask.dust === false,
-    };
+    const t = mask.tonal !== false;
+    const h = mask.transients !== false;
+    const d = mask.dust !== false;
+    const activeCount = (t ? 1 : 0) + (h ? 1 : 0) + (d ? 1 : 0);
+    if (activeCount === 1) {
+      state.solo = { tonal: t, transients: h, dust: d };
+      state.mute = { tonal: false, transients: false, dust: false };
+      for (const [layerKey, mixParam] of [
+        ["tonal", "tonal_mix"],
+        ["transients", "hit_punch"],
+        ["dust", "dust_mix"],
+      ]) {
+        const row = document.querySelector(`.slider-row[data-param="${mixParam}"]`);
+        const curVal = row ? getSliderModelValue(row) : 1;
+        state.preSoloMix[mixParam] = curVal >= 0.005 ? curVal : 1.0;
+        if (state.solo[layerKey] && row && curVal < 0.005) {
+          setSliderModelValue(row, 1.0, false);
+          updateSliderDisplay(row);
+        }
+      }
+    } else {
+      state.solo = { tonal: false, transients: false, dust: false };
+      state.mute = {
+        tonal: !t,
+        transients: !h,
+        dust: !d,
+      };
+    }
     updateSoloMuteUi();
     updateLayerButtonStates();
   }
@@ -6664,7 +6768,14 @@
         sec.appendChild(ul);
         els.presetGuideList.appendChild(sec);
       };
-      makeGuideSection("Sculpt Presets (Stages 2–5)", state.presets);
+      const guideOrderOverride = { "05_body_only": 0, "06b_hits_only": 1, "06_dust_only": 2 };
+      const guidePresets = [...state.presets].sort((a, b) => {
+        const ia = guideOrderOverride[a.slug];
+        const ib = guideOrderOverride[b.slug];
+        if (ia !== undefined && ib !== undefined) return ia - ib;
+        return 0;
+      });
+      makeGuideSection("Sculpt Presets (Stages 2–5)", guidePresets);
       makeGuideSection("Chimera Recipes (Stage 1–5 Cross-Grafts)", state.chimeraRecipes);
     }
   }
@@ -7191,7 +7302,7 @@
           next === "dry"
             ? "Dry (Original)"
             : next === "null"
-            ? "Diff (Null · Wet − Dry)"
+            ? "What Changed (Sculpted − Original)"
             : "Wet (Sculpted)";
         setStatus("ok", `Audition: ${label}`);
       });
@@ -7713,7 +7824,7 @@
         const stretchMismatch = Math.abs(tsVal - 1.0) > 0.01;
         if (state.host && (state.wetAudioBuffer || state.previewBlobUrl) && !stretchMismatch) {
           setAbMode("null");
-          setStatus("ok", "Audition: Diff (Null · Wet − Dry)");
+          setStatus("ok", "Audition: What Changed (Sculpted − Original)");
         }
       } else if (ev.shiftKey && (ev.key === "b" || ev.key === "B")) {
         ev.preventDefault();

@@ -1471,6 +1471,17 @@ fn handle_post_analyze(
             &format!("Audio file not found: '{path}'"),
         );
     }
+    if !is_demo_uri(path) && resolved_path.is_dir() {
+        return send_json_error(
+            stream,
+            400,
+            "Bad Request",
+            &format!(
+                "'{}' is a directory, not an audio file (pass an audio file like .wav/.flac/.mp3/.m4a, or use sculpt/stems with --out-dir for folder batch processing)",
+                resolved_path.display()
+            ),
+        );
+    }
     let cli_path = if is_demo_uri(path) {
         Some(display_label.clone())
     } else {
@@ -2170,8 +2181,9 @@ fn handle_post_bounce(
                 .unwrap_or(donor_id);
             let combined_lineage = match (host_lineage, donor_lineage) {
                 (Some(hl), Some(dl)) if hl != dl => Some(format!("({hl} x {dl})")),
-                (Some(hl), _) => Some(hl),
-                (None, Some(dl)) => Some(format!("{donor_id}:{dl}")),
+                (Some(hl), Some(_)) => Some(hl),
+                (Some(hl), None) => Some(format!("({hl} x {donor_name})")),
+                (None, Some(dl)) => Some(format!("({host_name} x {dl})")),
                 (None, None) => None,
             };
             (
@@ -4064,10 +4076,172 @@ fn balance_lineage_parens(s: &str) -> String {
         .collect()
 }
 
+fn split_depth0_arrows(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut iter = s.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 && s[idx..].starts_with(" -> ") => {
+                parts.push(&s[start..idx]);
+                start = idx + 4;
+                iter.next();
+                iter.next();
+                iter.next();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+fn strip_matched_outer_parens(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim();
+        if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
+            return trimmed;
+        }
+        let mut depth = 0usize;
+        let mut matched_end = false;
+        for (idx, ch) in trimmed.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        matched_end = idx + ch.len_utf8() == trimmed.len();
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if matched_end {
+            s = &trimmed[1..trimmed.len() - 1];
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+fn find_depth0_dual_join(s: &str) -> Option<(&str, &str, &str)> {
+    let mut depth = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => {
+                let rest = &s[idx..];
+                for sep in [" x ", " × ", " + "] {
+                    if rest.starts_with(sep) {
+                        let left = s[..idx].trim();
+                        let right = s[idx + sep.len()..].trim();
+                        if !left.is_empty() && !right.is_empty() {
+                            return Some((left, sep, right));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn abbreviate_branch(branch: &str, max_len: usize) -> String {
+    let clean = strip_matched_outer_parens(branch);
+    let clean = if clean.is_empty() {
+        branch.trim()
+    } else {
+        clean
+    };
+    if clean.chars().count() <= max_len {
+        return balance_lineage_parens(clean);
+    }
+    if max_len == 0 {
+        return String::new();
+    }
+    if max_len == 1 {
+        return "…".to_string();
+    }
+    let prefix_raw: String = clean.chars().take(max_len - 1).collect();
+    let trimmed = prefix_raw.trim_end_matches([' ', '(']);
+    let prefix = if trimmed.is_empty() {
+        prefix_raw.as_str()
+    } else {
+        trimmed
+    };
+    balance_lineage_parens(&format!("{prefix}…"))
+}
+
 fn bound_lineage(raw: &str, max_chars: usize) -> String {
     if raw.chars().count() <= max_chars {
         return raw.to_string();
     }
+    let depth0_parts = split_depth0_arrows(raw);
+    let merge_expr = depth0_parts[0].trim();
+    let tail_hops = &depth0_parts[1..];
+    let can_parse_dual =
+        !tail_hops.is_empty() || (merge_expr.starts_with('(') && merge_expr.ends_with(')'));
+    if can_parse_dual {
+        let merge_inner = strip_matched_outer_parens(merge_expr);
+        if let Some((left_branch, sep, right_branch)) = find_depth0_dual_join(merge_inner) {
+            let sep_chars = sep.chars().count();
+            let left_clean_len = strip_matched_outer_parens(left_branch)
+                .chars()
+                .count()
+                .max(1);
+            let right_clean_len = strip_matched_outer_parens(right_branch)
+                .chars()
+                .count()
+                .max(1);
+            let min_parents_total = left_clean_len.min(5) + right_clean_len.min(5);
+
+            let format_dual = |remaining: usize, tail_str: Option<&str>| -> String {
+                let half = remaining / 2;
+                let (left_budget, right_budget) = if left_clean_len <= half {
+                    (left_clean_len, remaining.saturating_sub(left_clean_len))
+                } else if right_clean_len <= remaining.saturating_sub(half) {
+                    (remaining.saturating_sub(right_clean_len), right_clean_len)
+                } else {
+                    (remaining - half, half)
+                };
+                let left_short = abbreviate_branch(left_branch, left_budget);
+                let right_short = abbreviate_branch(right_branch, right_budget);
+                let raw_out = match tail_str {
+                    Some(tail) => format!("({left_short}{sep}{right_short}) -> {tail}"),
+                    None => format!("({left_short}{sep}{right_short})"),
+                };
+                balance_lineage_parens(&raw_out)
+            };
+
+            if tail_hops.is_empty() {
+                let overhead = 2 + sep_chars;
+                if max_chars >= overhead + min_parents_total {
+                    return format_dual(max_chars - overhead, None);
+                }
+            } else {
+                let mut best_tail: Option<String> = None;
+                for start_idx in 0..tail_hops.len() {
+                    let candidate_tail = tail_hops[start_idx..].join(" -> ");
+                    let overhead = 2 + sep_chars + 4 + candidate_tail.chars().count();
+                    if max_chars >= overhead + min_parents_total {
+                        best_tail = Some(candidate_tail);
+                        break;
+                    }
+                }
+                if let Some(tail) = best_tail {
+                    let overhead = 2 + sep_chars + 4 + tail.chars().count();
+                    return format_dual(max_chars - overhead, Some(&tail));
+                }
+            }
+        }
+    }
+
     let hops: Vec<&str> = raw.split(" -> ").collect();
     if hops.len() > 1 {
         let prefix = "… -> ";
@@ -6602,6 +6776,143 @@ mod tests {
         let out = bound_lineage(exact_case, 60);
         assert!(has_balanced_parens(&out), "unbalanced: '{out}'");
         assert!(out.contains("body_x_drum_hits (#4)"), "got: '{out}'");
+        assert!(out.contains("01_unedited"), "lost host head: '{out}'");
+        assert!(out.contains("04_digital"), "lost donor head: '{out}'");
+    }
+
+    #[test]
+    fn bound_lineage_preserves_dual_parents_across_three_pass_and_post_merge_chains() {
+        // 3-pass dual-parent Chimera lineage with '+' and 'x' separators
+        let plus_case = "(HostPassLongTake_v2 (#1) + LoFi Body (#2)) -> Chimera Fusion (#3)";
+        let out_plus = bound_lineage(plus_case, 58);
+        assert!(
+            out_plus.chars().count() <= 58 && has_balanced_parens(&out_plus),
+            "out_plus={out_plus}"
+        );
+        assert!(out_plus.contains("HostPass"), "got: '{out_plus}'");
+        assert!(out_plus.contains("LoFi Body (#2)"), "got: '{out_plus}'");
+        assert!(
+            out_plus.contains("Chimera Fusion (#3)"),
+            "got: '{out_plus}'"
+        );
+
+        let x_case =
+            "(HostSculpt_LongName_Take01 (#1) x DonorBody_LongName (#2)) -> Chimera Fusion (#3)";
+        let out_x = bound_lineage(x_case, MAX_LINEAGE_CHARS);
+        assert!(
+            out_x.chars().count() <= MAX_LINEAGE_CHARS && has_balanced_parens(&out_x),
+            "out_x={out_x}"
+        );
+        assert!(out_x.contains("HostSculpt"), "got: '{out_x}'");
+        assert!(out_x.contains("DonorBody"), "got: '{out_x}'");
+        assert!(out_x.contains("Chimera Fusion (#3)"), "got: '{out_x}'");
+
+        // Multi-hop post-merge chain: ((A -> B) x (C -> D)) -> Chimera (#3) -> Tilt (#4)
+        let multi_hop = "((AlphaBranchName (#1) -> BetaPass (#2)) × (GammaBranchName (#1) -> DeltaPass (#2))) -> Chimera (#3) -> Tilt (#4)";
+        let out_multi_72 = bound_lineage(multi_hop, MAX_LINEAGE_CHARS);
+        assert!(
+            out_multi_72.chars().count() <= MAX_LINEAGE_CHARS && has_balanced_parens(&out_multi_72),
+            "out_multi_72={out_multi_72}"
+        );
+        assert!(out_multi_72.contains("Alpha"), "got: '{out_multi_72}'");
+        assert!(out_multi_72.contains("Gamma"), "got: '{out_multi_72}'");
+        assert!(
+            out_multi_72.contains("Chimera (#3) -> Tilt (#4)"),
+            "got: '{out_multi_72}'"
+        );
+
+        // Medium budget keeps both parents alongside full post-merge chain
+        let out_multi_44 = bound_lineage(multi_hop, 44);
+        assert!(
+            out_multi_44.chars().count() <= 44 && has_balanced_parens(&out_multi_44),
+            "out_multi_44={out_multi_44}"
+        );
+        assert!(out_multi_44.contains("Alph"), "got: '{out_multi_44}'");
+        assert!(out_multi_44.contains("Gamm"), "got: '{out_multi_44}'");
+        assert!(
+            out_multi_44.contains("Chimera (#3) -> Tilt (#4)"),
+            "got: '{out_multi_44}'"
+        );
+
+        // Tighter budget drops earlier post-merge hop while keeping both parents + latest hop
+        let out_multi_36 = bound_lineage(multi_hop, 36);
+        assert!(
+            out_multi_36.chars().count() <= 36 && has_balanced_parens(&out_multi_36),
+            "out_multi_36={out_multi_36}"
+        );
+        assert!(out_multi_36.contains("Alpha"), "got: '{out_multi_36}'");
+        assert!(out_multi_36.contains("Gamma"), "got: '{out_multi_36}'");
+        assert!(out_multi_36.contains("Tilt (#4)"), "got: '{out_multi_36}'");
+        assert!(
+            !out_multi_36.contains("Chimera (#3)"),
+            "got: '{out_multi_36}'"
+        );
+    }
+
+    #[test]
+    fn post_analyze_rejects_directory_with_http_400_and_bounce_preserves_unbounced_parent() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sacredwaves_wb_r15_dir_lin_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let (addr, _state) = start_test_server(&tmp_dir);
+
+        let dir_str = tmp_dir.to_string_lossy().to_string();
+        let req_dir = format!("{{\"path\":{},\"slot\":\"host\"}}", json_str(&dir_str));
+        let (h_dir, b_dir) = post_json(addr, "/api/analyze", req_dir.as_bytes());
+        assert!(h_dir.starts_with("HTTP/1.1 400"), "got: {h_dir}");
+        let err_dir = parse_json(std::str::from_utf8(&b_dir).unwrap())
+            .unwrap()
+            .get("error")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .to_string();
+        assert!(
+            err_dir.contains("is a directory, not an audio file"),
+            "got: {err_dir}"
+        );
+
+        // Load host and donor, bounce host once, then Chimera bounce with unbounced donor
+        post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner1","slot":"host","max_seconds":0.3}"#,
+        );
+        post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner2","slot":"donor","max_seconds":0.3}"#,
+        );
+        post_json(
+            addr,
+            "/api/bounce",
+            br#"{"mode":"single","target_slot":"host","host_id":"host","label":"HostWarm (#1)"}"#,
+        );
+        let (h_chim, b_chim) = post_json(
+            addr,
+            "/api/bounce",
+            br#"{"mode":"chimera","target_slot":"host","host_id":"host","donor_id":"donor","label":"Chimera Fusion"}"#,
+        );
+        assert!(h_chim.starts_with("HTTP/1.1 200 OK"), "got: {h_chim}");
+        let lin_chim = parse_json(std::str::from_utf8(&b_chim).unwrap())
+            .unwrap()
+            .get("lineage")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .to_string();
+        assert!(
+            lin_chim.contains("HostWarm")
+                && lin_chim.contains("corner2")
+                && lin_chim.contains("Chimera Fusion"),
+            "expected both bounced host and unbounced donor in lineage, got: '{lin_chim}'"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

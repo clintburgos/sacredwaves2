@@ -63,6 +63,12 @@ pub fn load_audio<P: AsRef<Path>>(path: P) -> Result<AudioBuffer, SculptError> {
             return crate::demo_fixtures::load_demo_corner(s);
         }
     }
+    if path.is_dir() {
+        return Err(SculptError::InvalidAudio(format!(
+            "'{}' is a directory, not an audio file (pass an audio file like .wav/.flac/.mp3/.m4a, or use sculpt/stems with --out-dir for folder batch processing)",
+            path.display()
+        )));
+    }
     let hint_ext = path.extension().and_then(|e| e.to_str());
 
     if is_wav_hint(hint_ext) {
@@ -1012,6 +1018,27 @@ mod tests {
         assert_eq!(buf.sample_rate, 44_100);
         assert_eq!(buf.channels.len(), 2);
         assert!((buf.duration_sec() - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn load_audio_rejects_directory_with_explicit_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "sacredwaves_audio_io_dir_{}_{}",
+            std::process::id(),
+            TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let err = load_audio(&dir).unwrap_err();
+        let _ = fs::remove_dir_all(&dir);
+        match err {
+            SculptError::InvalidAudio(msg) => {
+                assert!(
+                    msg.contains("is a directory, not an audio file"),
+                    "got: {msg}"
+                );
+            }
+            other => panic!("expected InvalidAudio, got {other:?}"),
+        }
     }
 
     #[test]

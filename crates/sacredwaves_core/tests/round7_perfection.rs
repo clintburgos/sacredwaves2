@@ -187,7 +187,8 @@ fn web_ui_round7_contracts_wcag_warmth_focus_solo_bypass_waveform_and_rehydratio
     let app_js = include_str!("../web/app.js");
 
     // 1. Plain-English clarity & Design Phase mapping (P02, P04, P17)
-    assert!(index_html.contains("Diff (Null)"));
+    assert!(index_html.contains("What Changed"));
+    assert!(index_html.contains("zero change"));
     assert!(index_html.contains("Reset all controls to neutral defaults"));
     assert!(app_js.contains("Reset all controls to neutral defaults"));
     assert!(!index_html.contains("exact identity"));

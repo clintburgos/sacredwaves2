@@ -662,7 +662,7 @@ COMMANDS:
     stems           Decompose audio and export Body, Hits, and Dust WAV stems
     demo            Render the 5-file built-in demo showcase (< 3s, no files needed)
     torture-suite   Render the 4-corner benchmark suite + manifest.json
-    inspect-ir      Inspect a saved SWIR0001 Body, Hits, and Dust cache file
+    inspect-ir      Inspect a saved 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response)
     serve           Start the local zero-framework HTTP workbench server
     help            Show top-level or per-subcommand help
     version         Print version information
@@ -798,9 +798,9 @@ USAGE:
 
 OPTIONS:
     --fft-size 2048|4096  STFT window size (default: 2048)
-    --max-seconds <f64>   Trim input clip before analysis (0 = full untrimmed clip)
+    --max-seconds <sec>   Trim input clip before analysis (0 = full untrimmed clip)
     --fast                Skip audio rebuild for ~3x faster scanning (estimates loudness directly from the 3-layer analysis)
-    --export-ir <file>    Save binary 3-morphology SoundAnatomy IR cache (Body tones, Hits transients, Dust texture) to file
+    --export-ir <file.swir>  Save binary 3-layer analysis cache (.swir — Body tones, Hits transients, Dust texture, not a reverb impulse response)
     --include-ir          Include serialized IR summary inside --json output
     --json                Emit schema_version 1 JSON telemetry
     -q, --quiet           Print compact core telemetry only (suppresses auxiliary tips)
@@ -831,13 +831,13 @@ OPTIONS:
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
     --fft-size 2048|4096       STFT window size (default: 2048)
-    --save-ir <file>           Save decomposed Body/Hits/Dust IR cache (single input only)
-    --load-ir <file>           Skip audio load/decompose and reuse cached IR
+    --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single input only)
+    --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
-    --max-seconds <f64>        Trim input audio (0 = full untrimmed clip)
+    --max-seconds <sec>        Trim input audio (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random parameter perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
-    --seed <u64>               Seed for --mutate
+    --seed <seed>              Seed for --mutate
     --extreme                  Enable super-physical parameter bounds
     -q, --quiet                Suppress warnings and progress lines
     --json                     Emit schema_version 1 JSON summary
@@ -847,14 +847,14 @@ SIGNAL FLOW (Note: Stage 1 Source Blend is handled by 'sacredwaves chimera'):
 
 STAGE 2: PITCH, TIME & 3-LAYER MIX [Design Phase 1]:
     --pitch-semitones <st>     Musical transpose in semitones (2^(st/12) Hz; respects --sub-clean)
-    --pitch-erb <f64>          Shift frequencies along the ear's pitch scale (warps overtones bell-like, unlike musical --pitch-semitones; default: 0.0)
-    --dispersion <f64>         Harmonic stretch: >1 bell/metallic sheen, <1 tighter harmonics (default: 1.0)
-    --time-stretch <f64>       Onset-locked duration scale: >1 slower wash, <1 tighter (default: 1.0)
-    --tone-tilt <f64>          Brightness tilt around 1 kHz: <0 darker/warmer, >0 brighter (default: 0.0)
-    --micro-drift <f64>        Tape vibrato/pitch-flutter volatility multiplier (default: 1.0)
-    --punch <f64>              Drum/attack transient Hits gain multiplier (default: 1.0)
-    --tonal-mix <f64>          Sustained tonal Body gain multiplier (default: 1.0)
-    --dust-mix <f64>           Air/breath/vinyl Dust texture gain multiplier (default: 1.0)
+    --pitch-erb <erb>          Shift frequencies along the ear's pitch scale (warps overtones bell-like, unlike musical --pitch-semitones; default: 0.0)
+    --dispersion <ratio>       Harmonic stretch: >1 bell/metallic sheen, <1 tighter harmonics (default: 1.0)
+    --time-stretch <ratio>     Onset-locked duration scale: >1 slower wash, <1 tighter (default: 1.0)
+    --tone-tilt <-1..1>        Brightness tilt around 1 kHz: <0 darker/warmer, >0 brighter (default: 0.0)
+    --micro-drift <ratio>      Tape vibrato/pitch-flutter volatility multiplier (default: 1.0)
+    --punch <ratio>            Drum/attack transient Hits gain multiplier (default: 1.0)
+    --tonal-mix <ratio>        Sustained tonal Body gain multiplier (default: 1.0)
+    --dust-mix <ratio>         Air/breath/vinyl Dust texture gain multiplier (default: 1.0)
 
 STAGE 3: CHORD CLARITY & SUB-BASS [Design Phase 3]:
     --blend-clash, --dissonance <-1..1>  Harmonic Blend (-1 smooth) <-> Clash (+1 bell tension)
@@ -862,35 +862,35 @@ STAGE 3: CHORD CLARITY & SUB-BASS [Design Phase 3]:
     --sub-clean-cutoff <hz>    Sub-bass protection frequency cutoff in Hz (default: 100.0)
     --sub-lock, --sub-clean <0..1>   Sub-Bass Lock shield below Sub Cutoff [0..1] (default: 0.0)
     --sub-mono                 Fold stereo <cutoff Hz sub bass to mono phase alignment
-    --missing-fund <f64>       Synthesize upper harmonics so low bass reads on small speakers
+    --missing-fund <0..1>      Synthesize upper harmonics so low bass reads on small speakers
 
 STAGE 4: SQUEEZE, WARMTH & LO-FI GRIT [Design Phase 2]:
-    --squeeze <f64>            Per-band dynamic compression punch [0..1] (default: 0.0)
-    --squeeze-ratio <f64>      Squeeze compression ratio >=1.0 (default: 2.5; 1.0 disables squeeze)
-    --warmth <f64>             Analog tape/tube harmonic saturation drive (default: 0.0)
-    --warmth-bias <f64>        0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]
-    --fracture <f64>           Digital grid stepping on pitch/level [0..1] (default: 0.0)
-    --duck <f64>               Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
+    --squeeze <0..1>           Per-band dynamic compression punch [0..1] (default: 0.0)
+    --squeeze-ratio <ratio>    Squeeze compression ratio >=1.0 (default: 2.5; 1.0 disables squeeze)
+    --warmth <drive>           Analog tape/tube harmonic saturation drive (default: 0.0)
+    --warmth-bias <-1..1>      0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]
+    --fracture <0..1>          Digital grid stepping on pitch/level [0..1] (default: 0.0)
+    --duck <0..1>              Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
     --duck-release-ms <ms>     Sidechain ducking release time in ms (default: 120.0)
-    --shimmer <f64>            Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
-    --body-fx <f64>            Body FX mix scale (scales Squeeze, Warmth, and Fracture on Body) [0..1] (default: 1.0)
+    --shimmer <0..1>           Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
+    --body-fx <0..1>           Body FX mix scale (scales Squeeze, Warmth, and Fracture on Body) [0..1] (default: 1.0)
     --bypass-body-fx           Bypass all Body nonlinear FX
     --no-bypass-body-fx        Re-enable Body nonlinear FX on presets that bypass it
-    --hits-fx <f64>            Hits FX mix scale (scales Squeeze, Warmth, and Fracture on Hits) [0..1] (default: 1.0)
+    --hits-fx <0..1>           Hits FX mix scale (scales Squeeze, Warmth, and Fracture on Hits) [0..1] (default: 1.0)
     --bypass-hits-fx           Bypass all Hits nonlinear FX
     --no-bypass-hits-fx        Re-enable Hits nonlinear FX on presets that bypass it
     --bypass-hits-squeeze      Skip Hits dynamic squeeze while keeping warmth
     --no-bypass-hits-squeeze   Re-enable Hits dynamic squeeze on presets that bypass it
-    --dust-fx <f64>            Dust FX mix scale (scales Squeeze, Warmth, and Fracture on Dust) [0..1] (default: 1.0)
+    --dust-fx <0..1>           Dust FX mix scale (scales Squeeze, Warmth, and Fracture on Dust) [0..1] (default: 1.0)
     --bypass-dust-fx           Bypass all Dust nonlinear FX
     --no-bypass-dust-fx        Re-enable Dust nonlinear FX on presets that bypass it
-    --duck-dust <f64>          Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
+    --duck-dust <0..1>         Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
     --body-squeeze <0..1>      Override Body-only dynamic squeeze [0..1]
     --hits-squeeze <0..1>      Override Hits-only dynamic squeeze [0..1]
     --dust-squeeze <0..1>      Override Dust-only dynamic squeeze [0..1]
-    --body-warmth <f64>        Override Body-only saturation drive
-    --hits-warmth <f64>        Override Hits-only saturation drive
-    --dust-warmth <f64>        Override Dust-only saturation drive
+    --body-warmth <drive>      Override Body-only saturation drive
+    --hits-warmth <drive>      Override Hits-only saturation drive
+    --dust-warmth <drive>      Override Dust-only saturation drive
 
 STAGE 5: OUTPUT GAIN & SAFETY LIMITER:
     --output-gain-db <db>      Master trim dB before soft ceiling (default: 0.0)
@@ -942,18 +942,18 @@ STAGE 1: CHIMERA SOURCE BLEND OPTIONS (Host x Donor):
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
     --fft-size 2048|4096       STFT window size for host & donor (default: 2048)
-    --save-ir <file>           Save composed Body/Hits/Dust IR cache (single host only)
-    --load-ir <file>           Reuse cached composed IR (0 positionals) or host IR (1 donor positional)
+    --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single host only)
+    --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache (0 positionals = composed, 1 donor = host)
     --align loop|stretch|trim  Clip length alignment (default: loop)
-    --body <f64>               Blend Host tone shape toward Donor tone shape [0..1] (0=Host, 1=Donor; shapes active Host tones)
-    --drift, --donor-drift <f64>  Graft Donor vibrato/pitch-flutter contour onto Host Body [0..1] (vs --micro-drift scale)
-    --transients <f64>         Crossfade Hits (1 - t) * Host + t * Donor [0..1] (0.0=100% Host, 0.5=50/50 blend, 1.0=100% Donor replacement; default: 0.0)
-    --dust <f64>               Crossfade Dust (1 - t) * Host + t * Donor [0..1] (0.0=100% Host, 0.5=50/50 blend, 1.0=100% Donor replacement; default: 0.0)
+    --body <0..1>              Blend Host tone shape toward Donor tone shape [0..1] (0=Host, 1=Donor; shapes active Host tones)
+    --drift, --donor-drift <0..1>  Graft Donor vibrato/pitch-flutter contour onto Host Body [0..1] (vs --micro-drift scale)
+    --transients <0..1>        Crossfade Hits (1 - t) * Host + t * Donor [0..1] (0.0=100% Host, 0.5=50/50 blend, 1.0=100% Donor replacement; default: 0.0)
+    --dust <0..1>              Crossfade Dust (1 - t) * Host + t * Donor [0..1] (0.0=100% Host, 0.5=50/50 blend, 1.0=100% Donor replacement; default: 0.0)
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
-    --max-seconds <f64>        Trim host/donor audio (0 = full untrimmed clip)
+    --max-seconds <sec>        Trim host/donor audio (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
-    --seed <u64>               Seed for --mutate
+    --seed <seed>              Seed for --mutate
     --extreme                  Enable super-physical parameter bounds
     -q, --quiet                Suppress warnings and progress lines
     --json                     Emit schema_version 1 JSON summary
@@ -966,17 +966,17 @@ HOW CHIMERA BLENDING WORKS:
     0.0 keeps 100% Host, 0.5 blends 50/50, and 1.0 replaces Host Hits/Dust completely with Donor (not additive layering).
 
 STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
-    --pitch-semitones <st>, --pitch-erb <f64>, --dispersion <f64>, --time-stretch <f64>,
-    --tone-tilt <f64>, --micro-drift <f64>, --punch <f64>, --tonal-mix <f64>, --dust-mix <f64>,
+    --pitch-semitones <st>, --pitch-erb <erb>, --dispersion <ratio>, --time-stretch <ratio>,
+    --tone-tilt <-1..1>, --micro-drift <ratio>, --punch <ratio>, --tonal-mix <ratio>, --dust-mix <ratio>,
     --blend-clash, --dissonance <-1..1>, --grit, --roughness <0..2>, --sub-lock, --sub-clean <0..1>, --sub-clean-cutoff <hz>, --sub-mono,
-    --missing-fund <f64>, --squeeze <f64>, --squeeze-ratio <f64>, --warmth <f64>,
-    --warmth-bias <f64> (0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]),
-    --fracture <f64>, --duck <f64>, --duck-dust <f64>, --duck-release-ms <ms>, --shimmer <f64>,
-    --body-fx <f64>, --hits-fx <f64>, --dust-fx <f64>,
+    --missing-fund <0..1>, --squeeze <0..1>, --squeeze-ratio <ratio>, --warmth <drive>,
+    --warmth-bias <-1..1> (0.0 = balanced pure tape warmth; <0 = dusty lo-fi warmth, >0 = punchy tube bite [-1..1]),
+    --fracture <0..1>, --duck <0..1>, --duck-dust <0..1>, --duck-release-ms <ms>, --shimmer <0..1>,
+    --body-fx <0..1>, --hits-fx <0..1>, --dust-fx <0..1>,
     --bypass-body-fx, --no-bypass-body-fx, --bypass-hits-fx, --no-bypass-hits-fx,
     --bypass-hits-squeeze, --no-bypass-hits-squeeze, --bypass-dust-fx, --no-bypass-dust-fx,
     --body-squeeze <0..1>, --hits-squeeze <0..1>, --dust-squeeze <0..1>,
-    --body-warmth <f64>, --hits-warmth <f64>, --dust-warmth <f64>,
+    --body-warmth <drive>, --hits-warmth <drive>, --dust-warmth <drive>,
     --output-gain-db <db>, --bypass-ceiling
 
 SCRIPT ALIASES:
@@ -1041,13 +1041,13 @@ OPTIONS:
     --solo body|hits|dust      Export only soloed stem layer(s) (repeatable)
     --mute body|hits|dust      Omit muted stem layer(s) (repeatable)
     --fft-size 2048|4096       STFT window size (default: 2048)
-    --save-ir <file>           Save decomposed Body/Hits/Dust IR cache (single input only)
-    --load-ir <file>           Skip audio load/decompose and reuse cached IR
+    --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single input only)
+    --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
-    --max-seconds <f64>        Trim input clip before analysis (0 = full untrimmed clip)
-    --mutate <0..1>            Apply deterministic random parameter perturbation
+    --max-seconds <sec>        Trim input clip before analysis (0 = full untrimmed clip)
+    --mutate <0..1>            Apply deterministic random perturbation
     --mutate-all               Also mutate Pitch, Time Stretch, and Sub-Lock during --mutate
-    --seed <u64>               Seed for --mutate
+    --seed <seed>              Seed for --mutate
     --extreme                  Enable super-physical parameter bounds
     --json                     Emit schema_version 1 JSON summary
     -q, --quiet                Suppress progress lines
@@ -1095,7 +1095,7 @@ OPTIONS:
     --out <dir>                       Output directory (default: exports/torture_suite)
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24)
     --fft-size 2048|4096              STFT window size (default: 2048)
-    --max-seconds <f64>               Max clip duration per fixture (default: 12.0; 0 = untrimmed)
+    --max-seconds <sec>               Max clip duration per fixture (default: 12.0; 0 = untrimmed)
     --synthetic                       Force built-in deterministic demo:corner1..4 fixtures
     --fixtures-dir <dir>              Directory of local audio fixtures (.wav/.m4a/.mp4/.flac/.aif/.aiff/.mp3/.caf/.ogg/.opus/.aac; errors if missing/empty)
     --json                            Emit schema_version 1 JSON summary
@@ -1107,7 +1107,7 @@ OPTIONS:
 USAGE:
     sacredwaves inspect-ir <file.swir> [OPTIONS]
 
-Inspects a SWIR0001 saved Body, Hits, and Dust analysis cache (.swir) produced by
+Inspects a SWIR0001 3-layer analysis cache (.swir — saved Body, Hits, and Dust breakdown, not a reverb impulse response) produced by
 'sacredwaves analyze --export-ir' or '--save-ir'.
 
 OPTIONS:
@@ -1121,7 +1121,7 @@ USAGE:
     sacredwaves serve [OPTIONS]
 
 OPTIONS:
-    --port <u16>      TCP port to bind (default: 7878; 0 picks an ephemeral port)
+    --port <port>     TCP port to bind (default: 7878; 0 picks an ephemeral port)
     --exports <dir>   Directory for exported WAVs and JSON patches (default: exports)
     --open            Open http://127.0.0.1:<port> in default web browser
     -q, --quiet       Suppress startup banner
@@ -2163,6 +2163,18 @@ fn save_anatomy_ir(path: &Path, anatomy: &SoundAnatomy) -> Result<(), CliError> 
 }
 
 fn load_anatomy_ir(path: &Path) -> Result<SoundAnatomy, CliError> {
+    if path.is_dir() {
+        return Err(CliError::runtime(
+            format!(
+                "'{}' is a directory, not a .swir analysis cache file",
+                path.display()
+            ),
+            Some(
+                "pass a .swir file produced by 'sacredwaves analyze --export-ir' or '--save-ir'"
+                    .to_string(),
+            ),
+        ));
+    }
     let bytes = fs::read(path).map_err(|e| {
         CliError::runtime(
             format!("failed to read IR cache '{}': {e}", path.display()),
@@ -3321,7 +3333,7 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
             transient_count
         );
         out_println!(
-            "Pitch Drift:          {:.4} ERB (~{}¢ wobble at centroid)",
+            "Pitch Drift:          {:.4} ERB (~{}¢ wobble at Brightness Center)",
             profile.drift_volatility,
             drift_cents
         );
@@ -3634,7 +3646,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             transient_count
         );
         out_println!(
-            "Pitch Drift:          {:.4} ERB (~{}¢ wobble at centroid)",
+            "Pitch Drift:          {:.4} ERB (~{}¢ wobble at Brightness Center)",
             profile.drift_volatility,
             drift_cents
         );

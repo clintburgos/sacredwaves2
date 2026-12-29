@@ -16,7 +16,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1>SACREDWAVES <span class="tag">INNER-EAR WORKBENCH</span></h1>
-          <p class="subtitle">Deterministic 3-Layer Splitter (Body · Hits · Dust) · Natural-Phase (zero-AI, smudge-free) ERB Synthesis (ERB = human inner-ear pitch spacing, ~1 critical band)</p>
+          <p class="subtitle">Deterministic 3-Layer Splitter (Body · Hits · Dust) · Natural-Phase (zero-AI, smudge-free) · Ear-Tuned Pitch Bands (ERB — spaced how human ears hear low-to-high notes)</p>
         </div>
       </div>
 
@@ -26,7 +26,7 @@
           <button type="button" id="mode-chimera" class="seg-btn" data-mode="chimera" aria-pressed="false" title="Graft Donor tone, drift, hits, or texture onto Host">Chimera Graft</button>
         </div>
 
-        <label class="extreme-toggle" title="Unlock extended super-physical slider limits (stays bounded unless 32-bit float bypass is checked)">
+        <label class="extreme-toggle" title="Unlock extra-wide sound-design slider ranges (volume stays safely capped unless Bypass Soft-Ceiling Limiter is checked)">
           <input type="checkbox" id="extreme-physics">
           <span>Extreme Physics</span>
         </label>
@@ -43,7 +43,7 @@
         <span aria-hidden="true">→</span>
         <span><strong>Step 2:</strong> Pick a Sculpt Preset or tweak the 5 stages below.</span>
         <span aria-hidden="true">→</span>
-        <span><strong>Step 3:</strong> Audition Dry/Wet/Diff (Null), solo layers, bounce, or download WAV.</span>
+        <span><strong>Step 3:</strong> Audition Dry, Wet, or What Changed (subtracts Original from Sculpted so silence = zero change), solo layers, bounce, or download WAV.</span>
       </div>
       <div class="onboarding-actions">
         <button type="button" id="load-demo-cta" class="btn btn-primary btn-compact">Load &amp; Play Built-in Demo</button>
@@ -63,7 +63,7 @@
         <div class="segmented segmented-sm" role="group" aria-label="Sticky Dry Wet Null Audition">
           <button type="button" id="sticky-ab-dry-btn" class="seg-btn" data-ab="dry" aria-pressed="false" disabled title="Listen to original Dry audio (Key: A)">A: Dry</button>
           <button type="button" id="sticky-ab-wet-btn" class="seg-btn active" data-ab="wet" aria-pressed="true" disabled title="Listen to sculpted Wet audio (Key: B)">B: Wet</button>
-          <button type="button" id="sticky-ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed — Wet minus Dry Diff (Null) check (Key: N)">What Changed</button>
+          <button type="button" id="sticky-ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="What Changed — subtracts Original from Sculpted so silence (&quot;null&quot;) means zero change (Key: N)">What Changed</button>
         </div>
         <span class="audition-dry-pill" id="auditioning-dry-pill" hidden>Auditioning Dry (Original)</span>
         <span class="sticky-meta-badge" id="sticky-bounce-badge" hidden title="Active Slot A bounce pass"></span>
@@ -95,7 +95,7 @@
         <span class="bc-state" id="bc-state-macros">Active</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho" title="Stage 3: Lock sub-bass clean and shape chord smoothness vs. grit">
+      <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho" title="Stage 3: Lock sub-bass clean and shape chord smoothness vs. clash">
         <span class="bc-label">Stage 3: Bass &amp; Chord Polish</span>
         <span class="bc-state" id="bc-state-psycho">Active</span>
       </button>
@@ -348,7 +348,7 @@
             <div class="segmented segmented-sm" role="group" aria-label="Dry Wet Null Audition">
               <button type="button" id="ab-dry-btn" class="seg-btn" data-ab="dry" aria-pressed="false" disabled title="Listen to original Dry audio (Key: A)">A: Dry</button>
               <button type="button" id="ab-wet-btn" class="seg-btn active" data-ab="wet" aria-pressed="true" disabled title="Listen to sculpted Wet audio (Key: B)">B: Wet</button>
-              <button type="button" id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed — Wet minus Dry Diff (Null) check (Key: N)">What Changed</button>
+              <button type="button" id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="What Changed — subtracts Original from Sculpted so silence (&quot;null&quot;) means zero change (Key: N)">What Changed</button>
             </div>
             <span class="monitor-trim-readout" id="monitor-trim-readout" title="Live playback gain attenuation applied for loudness matching &amp; DAC safety">Dry 0.0 dB · Wet 0.0 dB</span>
             <label class="auto-check" title="Matches perceived ear loudness between Dry and Wet so volume jumps don't fool your ears">
@@ -722,13 +722,13 @@
             <div class="slider-row" data-group="psycho" data-param="clash_unified" data-default="0">
               <div class="s-head">
                 <div class="s-label-wrap">
-                  <label for="s-clash_unified">Chord Smooth ↔ Grit (Blend / Clash)</label>
-                  <button type="button" class="lock-pin" data-lock-param="clash_unified" aria-pressed="false" aria-label="Lock Chord Smooth to Grit during Mutate" title="Click to lock during Mutate">Lock</button>
+                  <label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>
+                  <button type="button" class="lock-pin" data-lock-param="clash_unified" aria-pressed="false" aria-label="Lock Chord Smooth to Clash during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Grit: </span><span class="s-val-text">0.00 Neutral</span></button>
+                <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Grit (+1) adds bell-like shimmer and bite. Works strongest when Bell Dispersion is near 1.00x (Blend-Clash · CLI: --dissonance / --blend-clash).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension. Works strongest when Bell Dispersion is near 1.00x (Blend-Clash · CLI: --dissonance / --blend-clash).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">
@@ -1018,7 +1018,7 @@
 
     <footer class="shortcut-footer" aria-label="Keyboard Shortcuts Summary">
       <span><kbd>Space</kbd> Play/Pause</span>
-      <span><kbd>A</kbd>/<kbd>B</kbd>/<kbd>N</kbd> Dry/Wet/Diff (Null)</span>
+      <span><kbd>A</kbd>/<kbd>B</kbd>/<kbd>N</kbd> Dry/Wet/What Changed</span>
       <span><kbd>L</kbd> Loop</span>
       <span><kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> Solo</span>
       <span><kbd>Shift+1/2/3</kbd> Mute</span>
@@ -1048,7 +1048,7 @@
     <div id="panel-shortcuts-tab" role="tabpanel" aria-labelledby="tab-shortcuts-btn" hidden>
       <dl class="shortcuts-list">
         <div><dt><kbd>Space</kbd></dt><dd>Play / Pause audition (loads demo automatically if empty)</dd></div>
-        <div><dt><kbd>A</kbd> / <kbd>B</kbd> / <kbd>N</kbd></dt><dd>Gaplessly switch Dry (Original), Wet (Sculpted), or Diff (Null · Wet − Dry)</dd></div>
+        <div><dt><kbd>A</kbd> / <kbd>B</kbd> / <kbd>N</kbd></dt><dd>Gaplessly switch Dry (Original), Wet (Sculpted), or What Changed (subtracts Original from Sculpted so silence / &ldquo;null&rdquo; = zero change)</dd></div>
         <div><dt><kbd>L</kbd></dt><dd>Toggle playback loop</dd></div>
         <div><dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Solo on Body / Hits / Dust layer</dd></div>
         <div><dt><kbd>Shift+1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>Toggle Mute on Body / Hits / Dust layer</dd></div>
@@ -1080,7 +1080,7 @@
         </section>
         <section>
           <h3>3. Stage 1–5 Signal Flow</h3>
-          <p><strong>Stage 1 (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2 (Pitch, Time &amp; 3-Layer Mix)</strong> adjusts pitch, time stretch, brightness tilt, and Body/Hits/Dust balance. <strong>Stage 3 (Bass &amp; Chord Polish)</strong> locks deep sub-bass solid and smooths or sharpens chord tension via Chord Smooth ↔ Grit (CLI: <code>--dissonance</code> / <code>--blend-clash</code>). <strong>Stage 4 (Squeeze, Warmth &amp; Lo-Fi Grit)</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5 (Output Trim &amp; Ceiling)</strong> sets output trim and 32-bit float headroom.</p>
+          <p><strong>Stage 1 (Source Blend)</strong> grafts Donor tone shape, vibrato drift, hits, or dust onto Host. <strong>Stage 2 (Pitch, Time &amp; 3-Layer Mix)</strong> adjusts pitch, time stretch, brightness tilt, and Body/Hits/Dust balance. <strong>Stage 3 (Bass &amp; Chord Polish)</strong> locks deep sub-bass solid and smooths or sharpens chord tension via Chord Smooth ↔ Clash (CLI: <code>--dissonance</code> / <code>--blend-clash</code>). <strong>Stage 4 (Squeeze, Warmth &amp; Lo-Fi Grit)</strong> adds band compression, tape/tube saturation, and digital steps. <strong>Stage 5 (Output Trim &amp; Ceiling)</strong> sets output trim and 32-bit float headroom.</p>
         </section>
         <section>
           <h3>4. Sub-Bass Lock &amp; 32-bit Float Headroom</h3>

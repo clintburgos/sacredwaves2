@@ -193,10 +193,10 @@ fn web_ui_and_readme_round13_contracts() {
     );
     assert!(!index_html.contains("Analysis FFT Resolution"));
     assert!(index_html.contains(
-        r#"id="sticky-ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed — Wet minus Dry Diff (Null) check (Key: N)">What Changed</button>"#
+        r#"id="sticky-ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="What Changed — subtracts Original from Sculpted so silence (&quot;null&quot;) means zero change (Key: N)">What Changed</button>"#
     ));
     assert!(index_html.contains(
-        r#"id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="Hear only what changed — Wet minus Dry Diff (Null) check (Key: N)">What Changed</button>"#
+        r#"id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="What Changed — subtracts Original from Sculpted so silence (&quot;null&quot;) means zero change (Key: N)">What Changed</button>"#
     ));
     assert!(index_html.contains(r#"<dd id="m-erb-coords">--</dd>"#));
     assert!(index_html

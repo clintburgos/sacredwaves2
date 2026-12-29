@@ -125,7 +125,7 @@ sacredwaves                                       # Concise 3-line quickstart (e
 sacredwaves --version | -V | -v | version         # Print version (exit 0)
 sacredwaves help [<subcommand>]                   # Top-level or focused subcommand help
 
-sacredwaves analyze <input|-> [--fft-size 2048|4096] [--max-seconds <f64>] [--fast] [--export-ir <file>] [--include-ir] [--json] [-q]
+sacredwaves analyze <input|-> [--fft-size 2048|4096] [--max-seconds <sec>] [--fast] [--export-ir <file>] [--include-ir] [--json] [-q]
 sacredwaves inspect-ir <path.swir> [--json] [-q]
 sacredwaves sculpt <input|-> ... (-o <out.wav|-> | --out-dir <dir>) [OPTIONS]
 sacredwaves chimera <host> <donor> -o <out.wav|-> [OPTIONS]
@@ -146,12 +146,12 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 
 | Group | Flags |
 | :--- | :--- |
-| **I/O, Analysis & Patching** | `-o, --output <path\|->`, `--out-dir <dir>`, `--prefix <str>`, `--suffix <str>`, `--continue-on-error`, `--bit-depth 16\|24\|32\|32f\|float32`, `--fft-size 2048\|4096`, `--max-seconds <f64>`, `--save-ir <file>`, `--load-ir <file>`, `--preset <slug>`, `--params-json <file\|->`, `--write-patch <file\|->`, `--export-stems <dir>`, `--stem-prefix <name>`, `--mutate <0..1>`, `--mutate-all`, `--seed <u64>`, `--extreme`, `--json`, `-q, --quiet` |
+| **I/O, Analysis & Patching** | `-o, --output <path\|->`, `--out-dir <dir>`, `--prefix <str>`, `--suffix <str>`, `--continue-on-error`, `--bit-depth 16\|24\|32\|32f\|float32`, `--fft-size 2048\|4096`, `--max-seconds <sec>`, `--save-ir <file>`, `--load-ir <file>`, `--preset <slug>`, `--params-json <file\|->`, `--write-patch <file\|->`, `--export-stems <dir>`, `--stem-prefix <name>`, `--mutate <0..1>`, `--mutate-all`, `--seed <seed>`, `--extreme`, `--json`, `-q, --quiet` |
 | **Layer Solo / Mute** | `--solo body\|hits\|dust` (repeatable), `--mute body\|hits\|dust` (repeatable), `--layers <body\|hits\|dust\|all>` (comma-separated), `--only-body`, `--only-hits`, `--only-dust` |
 | **Stage 1 Chimera (`chimera`)** | `--recipe <slug>`, `--align loop\|stretch\|trim`, `--body <0..1>`, `--drift <0..1>`, `--transients <0..1>`, `--dust <0..1>` |
-| **Stage 2 Macro Lenses** | `--pitch-erb <f64>`, `--pitch-semitones <st>`, `--dispersion <f64>`, `--time-stretch <f64>`, `--tone-tilt <f64>`, `--micro-drift <f64>` *(and `--drift` on `sculpt`)*, `--punch <f64>`, `--tonal-mix <f64>`, `--dust-mix <f64>` |
-| **Stage 3 Psychoacoustics** | `--sub-clean <0..1>` *(alias `--sub-lock`)*, `--sub-clean-cutoff <hz>`, `--sub-mono`, `--dissonance <f64>` *(alias `--blend-clash`)*, `--roughness <f64>` *(alias `--grit`)*, `--missing-fund <f64>` |
-| **Stage 4 Nonlinear Chamber** | `--squeeze <0..1>`, `--squeeze-ratio <f64>` *(default `2.5`; `1.0` disables squeeze)*, `--warmth <f64>`, `--warmth-bias <-1..1>` *(alias `--asymmetry`)*, `--fracture <0..1>`, `--duck <0..1>`, `--duck-dust <0..1>`, `--duck-release-ms <ms>`, `--shimmer <0..1>`, `--tonal-nl <0..1>`, `--transient-nl <0..1>`, `--bypass-{body,hits,dust}-fx` *(`--bypass-hits-fx` aliases `--preserve-transients`; clears per-layer warmth/squeeze overrides)*, `--no-bypass-{body,hits,dust}-fx`, `--bypass-hits-squeeze` *(alias `--preserve-transient-crest`)*, `--no-bypass-hits-squeeze` *(aliases `--no-preserve-transient-crest`, `--no-preserve-transients`)*, `--dust-nl <0..1>`, `--{body,hits,dust}-squeeze <0..1>`, `--{body,hits,dust}-warmth <f64>` |
+| **Stage 2 Macro Lenses** | `--pitch-erb <erb>`, `--pitch-semitones <st>`, `--dispersion <ratio>`, `--time-stretch <ratio>`, `--tone-tilt <-1..1>`, `--micro-drift <ratio>` *(and `--drift` on `sculpt`)*, `--punch <ratio>`, `--tonal-mix <ratio>`, `--dust-mix <ratio>` |
+| **Stage 3 Psychoacoustics** | `--sub-clean <0..1>` *(alias `--sub-lock`)*, `--sub-clean-cutoff <hz>`, `--sub-mono`, `--dissonance <-1..1>` *(alias `--blend-clash`)*, `--roughness <0..2>` *(alias `--grit`)*, `--missing-fund <0..1>` |
+| **Stage 4 Nonlinear Chamber** | `--squeeze <0..1>`, `--squeeze-ratio <ratio>` *(default `2.5`; `1.0` disables squeeze)*, `--warmth <drive>`, `--warmth-bias <-1..1>` *(alias `--asymmetry`)*, `--fracture <0..1>`, `--duck <0..1>`, `--duck-dust <0..1>`, `--duck-release-ms <ms>`, `--shimmer <0..1>`, `--body-fx <0..1>` *(alias `--tonal-nl`)*, `--hits-fx <0..1>` *(alias `--transient-nl`)*, `--dust-fx <0..1>` *(alias `--dust-nl`)*, `--bypass-{body,hits,dust}-fx` *(`--bypass-hits-fx` aliases `--preserve-transients`; clears per-layer warmth/squeeze overrides)*, `--no-bypass-{body,hits,dust}-fx`, `--bypass-hits-squeeze` *(alias `--preserve-transient-crest`)*, `--no-bypass-hits-squeeze` *(aliases `--no-preserve-transient-crest`, `--no-preserve-transients`)*, `--{body,hits,dust}-squeeze <0..1>`, `--{body,hits,dust}-warmth <drive>` |
 | **Stage 5 Output Trim** | `--output-gain-db <db>`, `--bypass-ceiling` *(disables the 0.9999 soft-ceiling limiter; pair with `--bit-depth 32f` for float headroom)* |
 
 Precedence: `SculptParams::default()` -> `--recipe` (`chimera`) -> `--preset` -> `--params-json` (partial merge on top of recipe/preset) -> explicit CLI flags -> `--mutate`.
@@ -200,7 +200,7 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
 | `/api/exports/<relpath>` | `GET`, `HEAD` | Downloads an exported `.wav`, `.json`, or `.zip` file (safe relative subpaths under `exports/`). |
 | `/api/patch` | `GET`, `POST` | Reads or updates the server's active `SculptParams` (+ optional `chimera`) patch and returns `X-Active-Patch-Version`. |
 | `/api/analyze` | `POST` | Analyzes a disk path, `demo:corner*`, `fixture:*`, or `export:*` into a named slot. |
-| `/api/upload` | `POST` | Decodes raw audio bytes (`?slot=<id>&name=<file>&max_seconds=<f64>&fft_size=<2048\|4096>`). |
+| `/api/upload` | `POST` | Decodes raw audio bytes (`?slot=<id>&name=<file>&max_seconds=<sec>&fft_size=<2048\|4096>`). |
 | `/api/swap` | `POST` | Swaps `slot_a` (`host`) and `slot_b` (`donor`) and their bounce undo stacks in memory. |
 | `/api/bounce` | `POST` | Resamples sculpted/chimera audio (honoring solo/mute `LayerMask`) back into `target_slot` with 3-deep undo. |
 | `/api/undo-bounce` | `POST` | Restores the prior slot decomposition from the bounce undo stack. |

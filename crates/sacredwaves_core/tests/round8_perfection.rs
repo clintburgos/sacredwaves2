@@ -236,7 +236,9 @@ fn web_ui_and_readme_round8_contracts() {
     assert!(index_html.contains("Lossless Rebuild Diff · Tracked Tones"));
     assert!(index_html.contains("Stage 2 · Pitch, Time &amp; 3-Layer Mix"));
     assert!(index_html.contains("Stage 4 · Squeeze, Warmth &amp; Lo-Fi Grit"));
-    assert!(index_html.contains("Diff (Null · Wet − Dry)"));
+    assert!(index_html.contains(
+        "Gaplessly switch Dry (Original), Wet (Sculpted), or What Changed (subtracts Original from Sculpted so silence / &ldquo;null&rdquo; = zero change)"
+    ));
     assert!(index_html.contains(
         r#"<dt><span id="m-sub-corr-label">Sub-Bass Stereo Match (&lt;100 Hz)</span> <span class="metric-hint">+1 mono · 0 wide</span></dt>"#
     ));
