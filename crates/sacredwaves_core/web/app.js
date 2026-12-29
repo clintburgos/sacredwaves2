@@ -1047,6 +1047,30 @@
     if (state.host) drawHistogram();
   }
 
+  function syncWrappedFlowArrows() {
+    if (typeof document?.querySelector !== "function") return;
+    for (const [containerSel, itemSel, arrowSel] of [
+      [".signal-breadcrumb", ".bc-item", ".bc-arrow"],
+      [".onboarding-steps", ".ob-step", ".ob-arrow"],
+    ]) {
+      const container = document.querySelector(containerSel);
+      if (!container || typeof container.querySelectorAll !== "function") continue;
+      const items = Array.from(container.querySelectorAll(itemSel));
+      for (const item of items) {
+        const arrow = item.querySelector?.(arrowSel);
+        if (arrow) arrow.hidden = false;
+      }
+      let prevItem = null;
+      for (const item of items) {
+        const arrow = item.querySelector?.(arrowSel);
+        if (arrow) {
+          arrow.hidden = prevItem ? item.offsetTop > prevItem.offsetTop + 4 : false;
+        }
+        prevItem = item;
+      }
+    }
+  }
+
   function updateStageBreadcrumb() {
     const groupHasMod = (grp) =>
       sliderRows().some((r) => r.dataset.group === grp && r.classList.contains("is-modified"));
@@ -1099,6 +1123,7 @@
       else if (s.modified) stateEl.textContent = "Modified";
       else stateEl.textContent = "Active";
     }
+    syncWrappedFlowArrows();
   }
 
   function syncSliderChange(row, opts = {}) {
@@ -1792,9 +1817,11 @@
 
     const stVal = typeof macros.pitch_shift_semitones === "number" ? macros.pitch_shift_semitones : 0;
     const erbVal = typeof macros.pitch_shift_erb === "number" ? macros.pitch_shift_erb : 0;
-    const useErb = opts.preferredPitchUnit
+    const hasErb = Math.abs(erbVal) > 1e-6;
+    const hasSt = Math.abs(stVal) > 1e-6;
+    const useErb = opts.preferredPitchUnit && hasErb === hasSt
       ? opts.preferredPitchUnit === "erb"
-      : Math.abs(erbVal) > 1e-6 && Math.abs(stVal) <= 1e-6;
+      : hasErb && !hasSt;
     setPitchUnit(useErb ? "erb" : "st", false);
     state.pitchHasBoth = Math.abs(erbVal) > 1e-6 && Math.abs(stVal) > 1e-6;
     state.pitchSecondaryVal = useErb ? stVal : erbVal;
@@ -7012,7 +7039,7 @@
       pushUndoSnapshot();
       resetAllParameters(false, { keepExtreme: false, keepMask: false });
 
-      applySculptParams(mergedParams);
+      applySculptParams(mergedParams, { preferredPitchUnit: state.pitchUnit });
       state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
 
       if (isPlainObject(parsed.bypassed)) {
@@ -7408,6 +7435,7 @@
         els.onboardingBanner.hidden = true;
         refreshUnloadedHostMeta();
       }
+      syncWrappedFlowArrows();
       if (typeof saved.monitorHpf === "boolean") {
         setMonitorHpf(saved.monitorHpf, false);
       }
@@ -7812,7 +7840,7 @@
         state.mute = { tonal: false, transients: false, dust: false };
         updateSoloMuteUi();
         updateLayerButtonStates();
-        applySculptParams(preset.params, { stickyExtreme: true });
+        applySculptParams(preset.params, { stickyExtreme: true, preferredPitchUnit: state.pitchUnit });
       }
 
       let demoToken = null;
@@ -7962,7 +7990,7 @@
         updateSoloMuteUi();
         updateLayerButtonStates();
         if (state.mode !== "chimera") setMode("chimera");
-        applySculptParams(recipe.params, { stickyExtreme: true });
+        applySculptParams(recipe.params, { stickyExtreme: true, preferredPitchUnit: state.pitchUnit });
         applyChimeraParams(recipe.chimera);
 
         const recHost = recipe.recommended_host_demo || "demo:corner2_polyphonic";
@@ -8429,6 +8457,7 @@
     els.dismissOnboardingBtn.addEventListener("click", () => {
       els.onboardingBanner.hidden = true;
       refreshUnloadedHostMeta();
+      syncWrappedFlowArrows();
       saveLocalState();
       (els.hostFixture || els.stickyPlayBtn)?.focus();
     });
@@ -9232,7 +9261,10 @@
       }
     });
 
-    window.addEventListener("resize", drawHistogram);
+    window.addEventListener("resize", () => {
+      drawHistogram();
+      syncWrappedFlowArrows();
+    });
   }
 
   async function fetchInitialSlots() {
@@ -9327,6 +9359,7 @@
       updateAllSliderDisplays();
       updateLayerButtonStates();
       refreshPresetModifiedBadges();
+      syncWrappedFlowArrows();
       clearError();
       setStatus("ok", "Ready");
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
@@ -9354,6 +9387,7 @@
     bindEvents();
     refreshUnloadedHostMeta();
     updateAllSliderDisplays();
+    syncWrappedFlowArrows();
     updateActionButtonsState();
     updateGainStagingStrip(false);
     updatePlayheadUi();

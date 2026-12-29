@@ -481,7 +481,7 @@ fn round27_web_html_and_css_contracts() {
         "#help-sub_lock_unified must include canonical JSON key psycho.sub_clean_strength"
     );
     assert!(
-        index_html.contains("(Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>"),
+        index_html.contains("(Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>"),
         "#help-clash_unified must include canonical JSON key psycho.dissonance_gravity"
     );
 

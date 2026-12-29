@@ -32,6 +32,34 @@ pub fn collect_sculpt_warnings(params: &SculptParams) -> Vec<&'static str> {
             );
         }
     }
+    if !n.preserve_transient_crest
+        && n.transient_nonlinear == 0.0
+        && n.hits_squeeze.unwrap_or(0.0) > 0.0
+    {
+        warnings.push(
+            "Hits Squeeze Override (--hits-squeeze) > 0 overrides Hits FX Mix (--hits-fx) = 0; clear Hits Squeeze Override or enable Keep Drum Snap (--bypass-hits-squeeze) for dry Hits",
+        );
+    }
+    if n.tonal_nonlinear == 0.0 && n.body_warmth.unwrap_or(0.0) > 0.0 {
+        warnings.push(
+            "Body Warmth Override (--body-warmth) > 0 overrides Body FX Mix (--body-fx) = 0; clear Body Warmth Override for dry Body",
+        );
+    }
+    if n.tonal_nonlinear == 0.0 && n.body_squeeze.unwrap_or(0.0) > 0.0 {
+        warnings.push(
+            "Body Squeeze Override (--body-squeeze) > 0 overrides Body FX Mix (--body-fx) = 0; clear Body Squeeze Override for dry Body",
+        );
+    }
+    if n.dust_nonlinear == 0.0 && n.dust_warmth.unwrap_or(0.0) > 0.0 {
+        warnings.push(
+            "Dust Warmth Override (--dust-warmth) > 0 overrides Dust FX Mix (--dust-fx) = 0; clear Dust Warmth Override for dry Dust",
+        );
+    }
+    if n.dust_nonlinear == 0.0 && n.dust_squeeze.unwrap_or(0.0) > 0.0 {
+        warnings.push(
+            "Dust Squeeze Override (--dust-squeeze) > 0 overrides Dust FX Mix (--dust-fx) = 0; clear Dust Squeeze Override for dry Dust",
+        );
+    }
     warnings
 }
 
@@ -1213,5 +1241,133 @@ mod tests {
         zero_override.nonlinear.transient_nonlinear = 0.0;
         zero_override.nonlinear.hits_warmth = Some(0.0);
         assert!(collect_sculpt_warnings(&zero_override).is_empty());
+    }
+
+    #[test]
+    fn collect_sculpt_warnings_covers_three_layer_override_matrix_and_builtin_presets() {
+        let raw_field_names = [
+            "preserve_transient_crest",
+            "transient_nonlinear",
+            "tonal_nonlinear",
+            "dust_nonlinear",
+            "squeeze_ratio",
+            "body_warmth",
+            "body_squeeze",
+            "hits_warmth",
+            "hits_squeeze",
+            "dust_warmth",
+            "dust_squeeze",
+        ];
+
+        // Hits squeeze override: fires only when Keep Drum Snap is off.
+        let mut hits_sq_bypassed = SculptParams::default();
+        hits_sq_bypassed.nonlinear.preserve_transient_crest = true;
+        hits_sq_bypassed.nonlinear.transient_nonlinear = 0.0;
+        hits_sq_bypassed.nonlinear.hits_squeeze = Some(0.4);
+        let w_bypassed = collect_sculpt_warnings(&hits_sq_bypassed);
+        assert_eq!(w_bypassed.len(), 1);
+        assert!(w_bypassed.contains(
+            &"Hits Squeeze Override (--hits-squeeze) is bypassed while Keep Drum Snap (--bypass-hits-squeeze) is enabled; pass --no-bypass-hits-squeeze or uncheck Keep Drum Snap"
+        ));
+
+        let mut hits_sq_override = SculptParams::default();
+        hits_sq_override.nonlinear.preserve_transient_crest = false;
+        hits_sq_override.nonlinear.transient_nonlinear = 0.0;
+        hits_sq_override.nonlinear.hits_squeeze = Some(0.4);
+        let w_hits_sq = collect_sculpt_warnings(&hits_sq_override);
+        assert_eq!(w_hits_sq.len(), 1);
+        assert!(w_hits_sq.contains(
+            &"Hits Squeeze Override (--hits-squeeze) > 0 overrides Hits FX Mix (--hits-fx) = 0; clear Hits Squeeze Override or enable Keep Drum Snap (--bypass-hits-squeeze) for dry Hits"
+        ));
+
+        // Body warmth & squeeze overrides.
+        let mut body_overrides = SculptParams::default();
+        body_overrides.nonlinear.tonal_nonlinear = 0.0;
+        body_overrides.nonlinear.body_warmth = Some(0.5);
+        body_overrides.nonlinear.body_squeeze = Some(0.3);
+        let w_body = collect_sculpt_warnings(&body_overrides);
+        assert_eq!(w_body.len(), 2);
+        assert!(w_body.contains(
+            &"Body Warmth Override (--body-warmth) > 0 overrides Body FX Mix (--body-fx) = 0; clear Body Warmth Override for dry Body"
+        ));
+        assert!(w_body.contains(
+            &"Body Squeeze Override (--body-squeeze) > 0 overrides Body FX Mix (--body-fx) = 0; clear Body Squeeze Override for dry Body"
+        ));
+
+        // Dust warmth & squeeze overrides.
+        let mut dust_overrides = SculptParams::default();
+        dust_overrides.nonlinear.dust_nonlinear = 0.0;
+        dust_overrides.nonlinear.dust_warmth = Some(0.5);
+        dust_overrides.nonlinear.dust_squeeze = Some(0.3);
+        let w_dust = collect_sculpt_warnings(&dust_overrides);
+        assert_eq!(w_dust.len(), 2);
+        assert!(w_dust.contains(
+            &"Dust Warmth Override (--dust-warmth) > 0 overrides Dust FX Mix (--dust-fx) = 0; clear Dust Warmth Override for dry Dust"
+        ));
+        assert!(w_dust.contains(
+            &"Dust Squeeze Override (--dust-squeeze) > 0 overrides Dust FX Mix (--dust-fx) = 0; clear Dust Squeeze Override for dry Dust"
+        ));
+
+        // All 5 new warnings together plus hits warmth, and ensure zero raw struct identifiers.
+        let mut all_overrides = SculptParams::default();
+        all_overrides.nonlinear.preserve_transient_crest = false;
+        all_overrides.nonlinear.transient_nonlinear = 0.0;
+        all_overrides.nonlinear.tonal_nonlinear = 0.0;
+        all_overrides.nonlinear.dust_nonlinear = 0.0;
+        all_overrides.nonlinear.hits_warmth = Some(0.5);
+        all_overrides.nonlinear.hits_squeeze = Some(0.5);
+        all_overrides.nonlinear.body_warmth = Some(0.5);
+        all_overrides.nonlinear.body_squeeze = Some(0.5);
+        all_overrides.nonlinear.dust_warmth = Some(0.5);
+        all_overrides.nonlinear.dust_squeeze = Some(0.5);
+        let w_all = collect_sculpt_warnings(&all_overrides);
+        assert_eq!(w_all.len(), 6);
+        for msg in &w_all {
+            for field in &raw_field_names {
+                assert!(
+                    !msg.contains(field),
+                    "warning {msg:?} leaked raw struct identifier {field:?}"
+                );
+            }
+        }
+
+        // Some(0.0) and non-zero FX Mix emit no override warnings.
+        let mut dry_zeros = SculptParams::default();
+        dry_zeros.nonlinear.preserve_transient_crest = false;
+        dry_zeros.nonlinear.transient_nonlinear = 0.0;
+        dry_zeros.nonlinear.tonal_nonlinear = 0.0;
+        dry_zeros.nonlinear.dust_nonlinear = 0.0;
+        dry_zeros.nonlinear.hits_warmth = Some(0.0);
+        dry_zeros.nonlinear.hits_squeeze = Some(0.0);
+        dry_zeros.nonlinear.body_warmth = Some(0.0);
+        dry_zeros.nonlinear.body_squeeze = Some(0.0);
+        dry_zeros.nonlinear.dust_warmth = Some(0.0);
+        dry_zeros.nonlinear.dust_squeeze = Some(0.0);
+        assert!(collect_sculpt_warnings(&dry_zeros).is_empty());
+
+        let mut active_fx = SculptParams::default();
+        active_fx.nonlinear.preserve_transient_crest = false;
+        active_fx.nonlinear.transient_nonlinear = 0.5;
+        active_fx.nonlinear.tonal_nonlinear = 0.5;
+        active_fx.nonlinear.dust_nonlinear = 0.5;
+        active_fx.nonlinear.hits_warmth = Some(0.5);
+        active_fx.nonlinear.hits_squeeze = Some(0.5);
+        active_fx.nonlinear.body_warmth = Some(0.5);
+        active_fx.nonlinear.body_squeeze = Some(0.5);
+        active_fx.nonlinear.dust_warmth = Some(0.5);
+        active_fx.nonlinear.dust_squeeze = Some(0.5);
+        assert!(collect_sculpt_warnings(&active_fx).is_empty());
+
+        // All 17 built-in presets produce zero warnings.
+        let presets = crate::presets::builtin_presets();
+        assert_eq!(presets.len(), 17);
+        for spec in &presets {
+            let w = collect_sculpt_warnings(&spec.params);
+            assert!(
+                w.is_empty(),
+                "built-in preset {} produced unexpected warnings: {w:?}",
+                spec.slug
+            );
+        }
     }
 }

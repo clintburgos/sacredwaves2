@@ -39,9 +39,9 @@
     <section class="onboarding-banner" id="onboarding-banner" aria-label="Quickstart Guide">
       <div class="onboarding-steps">
         <span class="ob-badge">QUICKSTART</span>
-        <span class="ob-step"><span><strong>Step 1:</strong> Load a built-in demo or drop audio into Slot A.</span><span aria-hidden="true">→</span></span>
-        <span class="ob-step"><span><strong>Step 2:</strong> Pick a Sculpt Preset or tweak the 5 stages below.</span><span aria-hidden="true">→</span></span>
-        <span class="ob-step"><span><strong>Step 3:</strong> Audition Dry, Wet, or What Changed (subtracts Original from Sculpted so silence = zero change), solo layers, bounce, or download WAV.</span></span>
+        <span class="ob-step"><span><strong>Step 1:</strong> Load a built-in demo or drop audio into Slot A.</span></span>
+        <span class="ob-step"><span class="ob-arrow" aria-hidden="true">→</span><span><strong>Step 2:</strong> Pick a Sculpt Preset or tweak the 5 stages below.</span></span>
+        <span class="ob-step"><span class="ob-arrow" aria-hidden="true">→</span><span><strong>Step 3:</strong> Audition Dry, Wet, or What Changed (subtracts Original from Sculpted so silence = zero change), solo layers, bounce, or download WAV.</span></span>
       </div>
       <div class="onboarding-actions">
         <button type="button" id="load-demo-cta" class="btn btn-primary btn-compact">Load &amp; Play Built-in Demo</button>
@@ -88,30 +88,30 @@
           <span class="bc-label">Stage 1: Source Blend</span>
           <span class="bc-state" id="bc-state-chimera">Standby</span>
         </button>
-        <span class="bc-arrow" aria-hidden="true">→</span>
       </span>
       <span class="bc-item">
+        <span class="bc-arrow" aria-hidden="true">→</span>
         <button type="button" class="bc-step" data-stage-target="chamber-macros" data-stage-key="macros" title="Stage 2: Adjust pitch, time stretch, brightness tilt, and Body/Hits/Dust mix">
           <span class="bc-label">Stage 2: Pitch, Time &amp; 3-Layer Mix</span>
           <span class="bc-state" id="bc-state-macros">Active</span>
         </button>
-        <span class="bc-arrow" aria-hidden="true">→</span>
       </span>
       <span class="bc-item">
+        <span class="bc-arrow" aria-hidden="true">→</span>
         <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho" title="Stage 3: Lock sub-bass clean and shape chord smoothness vs. clash">
           <span class="bc-label">Stage 3: Bass &amp; Chord Polish</span>
           <span class="bc-state" id="bc-state-psycho">Active</span>
         </button>
-        <span class="bc-arrow" aria-hidden="true">→</span>
       </span>
       <span class="bc-item">
+        <span class="bc-arrow" aria-hidden="true">→</span>
         <button type="button" class="bc-step" data-stage-target="chamber-nonlinear" data-stage-key="nonlinear" title="Stage 4: Add per-band compression, tape/tube warmth, glitch steps, and ducking">
           <span class="bc-label">Stage 4: Squeeze, Warmth &amp; Lo-Fi Grit</span>
           <span class="bc-state" id="bc-state-nonlinear">Active</span>
         </button>
-        <span class="bc-arrow" aria-hidden="true">→</span>
       </span>
       <span class="bc-item">
+        <span class="bc-arrow" aria-hidden="true">→</span>
         <button type="button" class="bc-step" data-stage-target="chamber-output" data-stage-key="output" title="Stage 5: Set master output volume and soft-ceiling headroom">
           <span class="bc-label">Stage 5: Output Trim</span>
           <span class="bc-state" id="bc-state-output">Active</span>
@@ -732,13 +732,13 @@
             <div class="slider-row" data-group="psycho" data-param="clash_unified" data-default="0">
               <div class="s-head">
                 <div class="s-label-wrap">
-                  <label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>
+                  <label for="s-clash_unified">Chord Smooth ↔ Clash</label>
                   <button type="button" class="lock-pin" data-lock-param="clash_unified" aria-pressed="false" aria-label="Lock Chord Smooth to Clash during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
                 <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">

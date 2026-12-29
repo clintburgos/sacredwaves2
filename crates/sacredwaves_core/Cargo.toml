@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 description = "Deterministic ERB-space inner-ear audio decomposition, sculpting, chimera grafting, and phase-coherent resynthesis."
 readme = "../../README.md"
+exclude = ["tests/**"]
 
 [features]
 default = ["workbench"]

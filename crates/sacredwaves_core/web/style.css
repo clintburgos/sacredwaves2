@@ -410,6 +410,11 @@ body {
   max-width: 100%;
 }
 
+.bc-arrow[hidden],
+.ob-arrow[hidden] {
+  display: none;
+}
+
 .bc-step {
   display: inline-flex;
   align-items: center;
@@ -2189,6 +2194,22 @@ kbd {
   .onboarding-actions {
     flex: 0 0 auto;
   }
+  .signal-breadcrumb {
+    padding: 6px 10px;
+    gap: 4px;
+  }
+  .bc-item,
+  .ob-step {
+    gap: 4px;
+  }
+  .bc-step {
+    padding: 3px 6px;
+    font-size: 10.5px;
+  }
+  .bc-state {
+    font-size: 9.5px;
+    padding: 1px 4px;
+  }
 }
 
 @media (max-width: 1360px) and (min-width: 1181px) {
@@ -2207,25 +2228,6 @@ kbd {
   .chambers-grid .s-val {
     font-size: 10.5px;
     padding: 1px 3px;
-  }
-}
-
-@media (max-width: 1260px) {
-  .signal-breadcrumb {
-    padding: 6px 10px;
-    gap: 4px;
-  }
-  .bc-item,
-  .ob-step {
-    gap: 4px;
-  }
-  .bc-step {
-    padding: 3px 6px;
-    font-size: 10.5px;
-  }
-  .bc-state {
-    font-size: 9.5px;
-    padding: 1px 4px;
   }
 }
 

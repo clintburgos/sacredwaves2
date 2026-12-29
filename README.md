@@ -133,10 +133,10 @@ sacredwaves help [<subcommand>]                   # Top-level or focused subcomm
 
 sacredwaves analyze <input|-> [--fft-size 2048|4096] [--max-seconds <sec>] [--fast] [--export-ir <file>] [--include-ir] [--json] [-q]
 sacredwaves inspect-ir <path.swir> [--json] [-q]
-sacredwaves sculpt <input|-> ... (-o <out.wav|-> | --out-dir <dir>) [OPTIONS]
-sacredwaves chimera <host> <donor> -o <out.wav|-> [OPTIONS]
+sacredwaves sculpt <input|-> ... (-o <out.wav|-> | --out-dir <dir>) [-r] [OPTIONS]
+sacredwaves chimera <host> [<host2> ...] <donor> (-o <out.wav|-> | --out-dir <dir>) [-r] [OPTIONS]
 sacredwaves presets [<slug_or_name>] [--recipes] [--all] [--full] [--json] [-q]
-sacredwaves stems <input|-> ... --out-dir <dir> [OPTIONS]
+sacredwaves stems <input|-> ... --out-dir <dir> [-r] [OPTIONS]
 sacredwaves demo [--out exports/demo_showcase] [--bit-depth 16|24|32|32f] [--json] [-q]
 sacredwaves torture-suite [--out exports/torture_suite] [--fixtures-dir <dir>] [--synthetic] [--max-seconds 12.0] [--json] [-q]
 sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
@@ -144,7 +144,7 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 
 **Clipping & Trimming Behavior:** Only `torture-suite` defaults to `--max-seconds 12.0`. `analyze`, `sculpt`, `chimera`, and `stems` default to **untrimmed full clips** (`--max-seconds 0` explicitly enforces untrimmed processing everywhere).
 
-**Piping & Batching:** Pass `-` as input to read audio bytes from `stdin` (cannot combine with `--params-json -`), pass `-o -` to write WAV bytes to `stdout` (cannot combine with `--json`), use `--` to terminate flag parsing before positional filenames starting with `-`, and pass `--out-dir <dir>` with 1+ positional inputs on `sculpt` or `stems`—or with 1+ host inputs and 1 trailing donor on `chimera` (`sacredwaves chimera <host1> [<host2> ...] <donor> --out-dir <dir>`)—for batch processing (mutually exclusive with `-o`). Directory inputs scan top-level supported audio files in that folder sorted alphabetically; for nested sample packs, pass subdirectories such as `pack/kicks pack/snares` or `pack/*/`.
+**Piping & Batching:** Pass `-` as input to read audio bytes from `stdin` (cannot combine with `--params-json -`), pass `-o -` to write WAV bytes to `stdout` (cannot combine with `--json`), use `--` to terminate flag parsing before positional filenames starting with `-`, and pass `--out-dir <dir>` with 1+ positional inputs on `sculpt` or `stems`—or with 1+ host inputs and 1 trailing donor on `chimera` (`sacredwaves chimera <host1> [<host2> ...] <donor> --out-dir <dir>`)—for batch processing (mutually exclusive with `-o`). Directory inputs scan top-level supported audio files in that folder sorted alphabetically (emitting a warning if subdirectories are skipped); pass `-r, --recursive` on `sculpt`, `chimera`, or `stems` to walk nested folders recursively while preserving subfolder structure under `--out-dir` (and `--export-stems`), or pass multiple directories directly (such as `pack/kicks pack/snares` or `pack/*/`) to scope outputs under each directory's basename (disambiguating duplicate basenames like `kicks_2`).
 
 **Exit Codes:** `0` success (and `BrokenPipe` on closed stdout), `1` runtime/I/O/decode/DSP error, `2` CLI usage, unknown flag/preset/recipe, or JSON patch schema error (`--json` errors emit structured JSON on `stderr`).
 
@@ -152,7 +152,7 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 
 | Group | Flags |
 | :--- | :--- |
-| **I/O, Analysis & Patching** | `-o, --output <path\|->`, `--out-dir <dir>`, `--prefix <str>`, `--suffix <str>`, `--continue-on-error`, `--bit-depth 16\|24\|32\|32f\|float32`, `--fft-size 2048\|4096`, `--max-seconds <sec>`, `--save-ir <file>`, `--load-ir <file>`, `--preset <slug>`, `--params-json <file\|->`, `--write-patch <file\|->`, `--export-stems <dir>`, `--stem-prefix <name>`, `--mutate <0..1>`, `--mutate-all`, `--seed <seed>`, `--extreme`, `--json`, `-q, --quiet` |
+| **I/O, Analysis & Patching** | `-o, --output <path\|->`, `--out-dir <dir>`, `-r, --recursive`, `--prefix <str>`, `--suffix <str>`, `--continue-on-error`, `--bit-depth 16\|24\|32\|32f\|float32`, `--fft-size 2048\|4096`, `--max-seconds <sec>`, `--save-ir <file>`, `--load-ir <file>`, `--preset <slug>`, `--params-json <file\|->`, `--write-patch <file\|->`, `--export-stems <dir>`, `--stem-prefix <name>`, `--mutate <0..1>`, `--mutate-all`, `--seed <seed>`, `--extreme`, `--json`, `-q, --quiet` |
 | **Layer Solo / Mute** | `--solo body\|hits\|dust` (repeatable), `--mute body\|hits\|dust` (repeatable), `--layers <body\|hits\|dust\|all>` (comma-separated), `--only-body`, `--only-hits`, `--only-dust` |
 | **Stage 1 Chimera (`chimera`)** | `--recipe <slug>`, `--align loop\|stretch\|trim`, `--body <0..1>`, `--drift <0..1>`, `--transients <0..1>`, `--dust <0..1>` |
 | **Stage 2 Macro Lenses** | `--pitch-erb <erb>`, `--pitch-semitones <st>`, `--dispersion <ratio>`, `--time-stretch <ratio>`, `--tone-tilt <-1..1>`, `--micro-drift <ratio>` *(and `--drift` on `sculpt`)*, `--punch <ratio>`, `--tonal-mix <ratio>`, `--dust-mix <ratio>` |

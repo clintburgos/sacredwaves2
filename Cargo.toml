@@ -9,6 +9,6 @@ rust-version = "1.85"
 license = "MIT"
 authors = ["SacredWaves Contributors"]
 repository = "https://github.com/clintburgos/sacredwaves2"
-documentation = "https://docs.rs/sacredwaves_core"
+documentation = "https://github.com/clintburgos/sacredwaves2#readme"
 keywords = ["audio", "dsp", "psychoacoustics", "synthesis", "erb"]
 categories = ["multimedia::audio", "science"]

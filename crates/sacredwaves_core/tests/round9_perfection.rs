@@ -312,10 +312,8 @@ fn web_ui_round9_contracts() {
     assert!(index_html.contains(
         r#"Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid"#
     ));
-    assert!(index_html.contains(
-        r#"<label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>"#
-    ));
-    assert!(index_html.contains("(Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity)"));
+    assert!(index_html.contains(r#"<label for="s-clash_unified">Chord Smooth ↔ Clash</label>"#));
+    assert!(index_html.contains("(Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity)"));
     assert!(
         index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias (Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite)</label>"#)
     );

@@ -131,11 +131,9 @@ fn web_ui_round15_contracts_and_behavioral_harness() {
     assert!(index_html.contains(
         r#"<label class="extreme-toggle" title="Unlock extra-wide sound-design slider ranges (volume stays safely capped unless Bypass Soft-Ceiling Limiter is checked)">"#
     ));
+    assert!(index_html.contains(r#"<label for="s-clash_unified">Chord Smooth ↔ Clash</label>"#));
     assert!(index_html.contains(
-        r#"<label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>"#
-    ));
-    assert!(index_html.contains(
-        "Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity)."
+        "Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~¢ readout shows how far nearby chord tones can nudge in musical cents — 100¢ = 1 semitone). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Harmonic Blend / Tension · Blend-Clash / Dissonance Gravity · CLI: --dissonance / --blend-clash · JSON: psycho.dissonance_gravity)."
     ));
     assert!(index_html.contains(
         "via Chord Smooth ↔ Clash (CLI: <code>--dissonance</code> / <code>--blend-clash</code>)"

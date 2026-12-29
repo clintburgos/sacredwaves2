@@ -6,11 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-documentation = "https://docs.rs/sacredwaves_cli"
+documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "CLI and local HTTP workbench server for SacredWaves deterministic audio sculpting."
 readme = "../../README.md"
+exclude = ["tests/**"]
 
 [[bin]]
 name = "sacredwaves"
