@@ -2651,8 +2651,20 @@ fn handle_post_preview(
             None => "null".to_string(),
         };
         let warnings_json = serialize_str_array(&warning_refs);
+        let mean_centroid_hz = if hist_vals.iter().sum::<f64>() > 1e-18 {
+            crate::ear_space::hz_from_erb(profile_vals[0])
+        } else {
+            0.0
+        };
+        let sub_cutoff_hz = if rendered.params.psycho.sub_clean_cutoff_hz.is_finite()
+            && rendered.params.psycho.sub_clean_cutoff_hz > 0.0
+        {
+            rendered.params.psycho.sub_clean_cutoff_hz
+        } else {
+            100.0
+        };
         let json_body = format!(
-            "{{\"render_ms\":{},\"duration_sec\":{},\"output_peak_dbfs\":{},\"output_rms_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"clipped_samples\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"post_render_null_db\":{},\"warnings\":{},\"sculpted_histogram\":{},\"layer_histograms\":{},\"sculpted_ratios\":[{},{},{},{}],\"sculpted_profile\":{{\"centroid_erb\":{},\"spread_erb\":{},\"drift_volatility\":{},\"roughness_index\":{},\"sub_bass_ratio\":{},\"transient_density_hz\":{},\"sub_lr_correlation\":{},\"input_sub_lr_correlation\":{}}},\"waveform_envelope\":{}}}",
+            "{{\"render_ms\":{},\"duration_sec\":{},\"output_peak_dbfs\":{},\"output_rms_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"clipped_samples\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"post_render_null_db\":{},\"warnings\":{},\"sculpted_histogram\":{},\"layer_histograms\":{},\"sculpted_ratios\":[{},{},{},{}],\"sculpted_profile\":{{\"centroid_erb\":{},\"spread_erb\":{},\"mean_erb_centroid\":{},\"spectral_spread_erb\":{},\"mean_centroid_hz\":{},\"sub_cutoff_hz\":{},\"drift_volatility\":{},\"roughness_index\":{},\"sub_bass_ratio\":{},\"transient_density_hz\":{},\"sub_lr_correlation\":{},\"input_sub_lr_correlation\":{}}},\"waveform_envelope\":{}}}",
             json_num(elapsed_ms),
             json_num(out_dur),
             json_num(out_peak_dbfs),
@@ -2675,6 +2687,10 @@ fn handle_post_preview(
             json_num(ratios_vals[3]),
             json_num(profile_vals[0]),
             json_num(profile_vals[1]),
+            json_num(profile_vals[0]),
+            json_num(profile_vals[1]),
+            json_num(mean_centroid_hz),
+            json_num(sub_cutoff_hz),
             json_num(profile_vals[2]),
             json_num(ratios_vals[3]),
             json_num(profile_vals[3]),

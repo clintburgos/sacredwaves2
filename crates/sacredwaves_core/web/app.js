@@ -1019,6 +1019,12 @@
         setStatus("ok", `${stageLabel} is bypassed — un-bypass ${stageLabel} to hear slider changes`);
       } else {
         schedulePatchSync();
+        if (!state.host) {
+          setStatus(
+            "ok",
+            "Setting queued — click Load & Play Built-in Demo, drop a file, or press Render Preview to hear it"
+          );
+        }
         scheduleAutoPreview();
       }
     }
@@ -1057,7 +1063,24 @@
     if (!input || input.disabled) return;
     const param = row.dataset.param;
     const defVal = Number(row.dataset.default || "0");
-    const before = explicitUndoBefore !== null ? explicitUndoBefore : JSON.stringify(collectRawState());
+    const currentSnap = JSON.stringify(collectRawState());
+    const before = explicitUndoBefore !== null ? explicitUndoBefore : currentSnap;
+    const alreadyAtDefault = isOptionalRow(row)
+      ? !isOptionalActive(row)
+      : Math.abs(getSliderModelValue(row) - defVal) <= 1e-9 &&
+        (param !== "pitch_shift_erb" || (!state.pitchHasBoth && Math.abs(state.pitchSecondaryVal) <= 1e-9));
+    const labelTxt = labelOverride || row.querySelector("label")?.textContent?.trim() || param;
+    const grp = row.dataset.group;
+    const isBypassedSlider = Boolean(grp && state.bypassed[grp] && !row.closest(".sub-lock-zone"));
+    if (alreadyAtDefault && (explicitUndoBefore === null || explicitUndoBefore === currentSnap)) {
+      setStatus(
+        "ok",
+        isBypassedSlider
+          ? `${labelTxt} already at default (${STAGE_LABELS[grp] || grp} is bypassed)`
+          : `${labelTxt} already at default`
+      );
+      return;
+    }
     if (param === "pitch_shift_erb") {
       state.pitchHasBoth = false;
       state.pitchSecondaryVal = 0;
@@ -1073,10 +1096,7 @@
       updateHistoryButtons();
     }
     syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
-    const labelTxt = labelOverride || row.querySelector("label")?.textContent?.trim() || param;
     const baseMsg = isOptionalRow(row) ? `Reset ${labelTxt} to Auto` : `Reset ${labelTxt}`;
-    const grp = row.dataset.group;
-    const isBypassedSlider = Boolean(grp && state.bypassed[grp] && !row.closest(".sub-lock-zone"));
     if (isBypassedSlider) {
       const stageLabel = STAGE_LABELS[grp] || grp;
       setStatus("ok", `${baseMsg} (${stageLabel} is bypassed — un-bypass ${stageLabel} to hear changes)`);
@@ -2507,6 +2527,20 @@
       return;
     }
 
+    const hostHist = state.host?.profile?.band_energy_histogram || [];
+    const sculptedHist = state.sculptedHistogram || [];
+    const donorHist = state.donor?.profile?.band_energy_histogram || [];
+    const numBands = Math.max(hostHist.length, sculptedHist.length, donorHist.length, 48);
+
+    const maxHost = hostHist.reduce((m, v) => Math.max(m, v), 1e-9);
+    const maxSculpted = sculptedHist.reduce((m, v) => Math.max(m, v), 1e-9);
+    const maxDonor = donorHist.reduce((m, v) => Math.max(m, v), 1e-9);
+    const sharedMax = Math.max(maxHost, maxSculpted, maxDonor, 1e-9);
+
+    const isSharedInputRef = state.scaleMode === "shared" && hostHist.length > 0;
+    const topDb = isSharedInputRef && sharedMax > maxHost ? 10 * Math.log10(sharedMax / maxHost) : 0;
+    const hasInputHeadroom = isSharedInputRef && topDb > 0.05;
+
     const dbTicks = [0, -12, -24, -36, -48];
     ctx.strokeStyle = "#4f6384";
     ctx.fillStyle = "#a6b7d0";
@@ -2519,13 +2553,15 @@
       ctx.moveTo(padL, y);
       ctx.lineTo(padL + w, y);
       ctx.stroke();
-      ctx.fillText(`${dbTicks[i]}dB`, padL - 5, y + 3);
+      let label;
+      if (hasInputHeadroom) {
+        const v = topDb - 12 * i;
+        label = v > 0.05 ? `+${v.toFixed(1)}dB` : Math.abs(v) <= 0.05 ? "0.0dB" : `${v.toFixed(1)}dB`;
+      } else {
+        label = `${dbTicks[i]}dB`;
+      }
+      ctx.fillText(label, padL - 5, y + 3);
     }
-
-    const hostHist = state.host?.profile?.band_energy_histogram || [];
-    const sculptedHist = state.sculptedHistogram || [];
-    const donorHist = state.donor?.profile?.band_energy_histogram || [];
-    const numBands = Math.max(hostHist.length, sculptedHist.length, donorHist.length, 48);
 
     const subRatio = subZoneRatio();
     const subWidth = subRatio * w;
@@ -2536,11 +2572,6 @@
     ctx.moveTo(padL + subWidth, padT);
     ctx.lineTo(padL + subWidth, padT + h);
     ctx.stroke();
-
-    const maxHost = hostHist.reduce((m, v) => Math.max(m, v), 1e-9);
-    const maxSculpted = sculptedHist.reduce((m, v) => Math.max(m, v), 1e-9);
-    const maxDonor = donorHist.reduce((m, v) => Math.max(m, v), 1e-9);
-    const sharedMax = Math.max(maxHost, maxSculpted, maxDonor, 1e-9);
 
     const refHost = state.scaleMode === "shared" ? sharedMax : maxHost;
     const refSculpted = state.scaleMode === "shared" ? sharedMax : maxSculpted;
@@ -2595,6 +2626,22 @@
       }
       ctx.stroke();
       ctx.setLineDash([]);
+    }
+
+    if (hasInputHeadroom && topDb < 46) {
+      const yZero = padT + (Math.min(48, topDb) / 48) * h;
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.85)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(padL, yZero);
+      ctx.lineTo(padL + w, yZero);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#bae6fd";
+      ctx.font = "10px ui-monospace, monospace";
+      ctx.textAlign = "left";
+      ctx.fillText("0 dB (Input peak)", padL + 4, Math.max(padT + 9, yZero - 3));
     }
 
     drawCanvasBadgesAndHover(ctx, padL, padT, w, h, cssWidth, numBands);
@@ -2685,16 +2732,23 @@
         ctx.stroke();
       };
 
+      if (els.legendLayers) {
+        els.legendLayers.innerHTML = state.sculptedLayerHistograms
+          ? '<i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust (solid = Sculpted, dashed = Input)'
+          : '<i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust (dashed = Input baseline · render preview for solid Sculpted)';
+      }
+
       const isShared = state.scaleMode === "shared";
+      const prePreviewOnly = !state.sculptedLayerHistograms;
       if (hasInputOverlay) {
         drawCurve(inTonal, "rgba(56, 189, 248, 0.45)", isShared ? sharedMax : inMaxT, true);
         drawCurve(inHits, "rgba(251, 191, 36, 0.45)", isShared ? sharedMax : inMaxH, true);
         drawCurve(inDust, "rgba(52, 211, 153, 0.45)", isShared ? sharedMax : inMaxD, true);
-        ctx.setLineDash([]);
       }
-      drawCurve(tonal, "#38bdf8", isShared ? sharedMax : maxT, false);
-      drawCurve(hits, "#fbbf24", isShared ? sharedMax : maxH, false);
-      drawCurve(dust, "#34d399", isShared ? sharedMax : maxD, false);
+      drawCurve(tonal, "#38bdf8", isShared ? sharedMax : maxT, prePreviewOnly);
+      drawCurve(hits, "#fbbf24", isShared ? sharedMax : maxH, prePreviewOnly);
+      drawCurve(dust, "#34d399", isShared ? sharedMax : maxD, prePreviewOnly);
+      ctx.setLineDash([]);
     } else {
       ctx.fillStyle = "#a6b7d0";
       ctx.font = "12px ui-monospace, monospace";
@@ -3139,21 +3193,27 @@
       const maxD = dust.reduce((m, v) => Math.max(m, v), 1e-9);
       let shared = Math.max(maxT, maxH, maxD, 1e-9);
       const isShared = state.scaleMode === "shared";
-      if (isShared && state.sculptedLayerHistograms && state.hostLayerHistograms) {
-        const inT = state.hostLayerHistograms.tonal || [];
-        const inH = state.hostLayerHistograms.transients || state.hostLayerHistograms.hits || [];
-        const inD = state.hostLayerHistograms.dust || [];
-        shared = Math.max(
-          shared,
-          inT.reduce((m, v) => Math.max(m, v), 1e-9),
-          inH.reduce((m, v) => Math.max(m, v), 1e-9),
-          inD.reduce((m, v) => Math.max(m, v), 1e-9)
-        );
+      const hasBothLayers = Boolean(state.sculptedLayerHistograms && state.hostLayerHistograms);
+      const inT = hasBothLayers ? state.hostLayerHistograms.tonal || [] : [];
+      const inH = hasBothLayers ? state.hostLayerHistograms.transients || state.hostLayerHistograms.hits || [] : [];
+      const inD = hasBothLayers ? state.hostLayerHistograms.dust || [] : [];
+      const inMaxT = inT.reduce((m, v) => Math.max(m, v), 1e-9);
+      const inMaxH = inH.reduce((m, v) => Math.max(m, v), 1e-9);
+      const inMaxD = inD.reduce((m, v) => Math.max(m, v), 1e-9);
+      if (isShared && hasBothLayers) {
+        shared = Math.max(shared, inMaxT, inMaxH, inMaxD);
       }
       const tDb = tonal.length > idx ? bandToDb(tonal[idx], isShared ? shared : maxT).toFixed(1) : "--";
       const hDb = hits.length > idx ? bandToDb(hits[idx], isShared ? shared : maxH).toFixed(1) : "--";
       const dDb = dust.length > idx ? bandToDb(dust[idx], isShared ? shared : maxD).toFixed(1) : "--";
-      els.canvasHoverReadout.textContent = `${hzTxt} · Body: ${tDb} dB · Hits: ${hDb} dB · Dust: ${dDb} dB`;
+      if (hasBothLayers) {
+        const inTDb = inT.length > idx ? bandToDb(inT[idx], isShared ? shared : inMaxT).toFixed(1) : "--";
+        const inHDb = inH.length > idx ? bandToDb(inH[idx], isShared ? shared : inMaxH).toFixed(1) : "--";
+        const inDDb = inD.length > idx ? bandToDb(inD[idx], isShared ? shared : inMaxD).toFixed(1) : "--";
+        els.canvasHoverReadout.textContent = `${hzTxt} · Body: ${inTDb}→${tDb} dB · Hits: ${inHDb}→${hDb} dB · Dust: ${inDDb}→${dDb} dB`;
+      } else {
+        els.canvasHoverReadout.textContent = `${hzTxt} · Body: ${tDb} dB · Hits: ${hDb} dB · Dust: ${dDb} dB`;
+      }
       els.canvasHoverReadout.title = erbTxt;
       return;
     }
@@ -3166,13 +3226,22 @@
     const maxSculpted = sculptedHist.reduce((m, v) => Math.max(m, v), 1e-9);
     const maxDonor = donorHist.reduce((m, v) => Math.max(m, v), 1e-9);
     const sharedMax = Math.max(maxHost, maxSculpted, maxDonor, 1e-9);
-    const refHost = state.scaleMode === "shared" ? sharedMax : maxHost;
-    const refSculpted = state.scaleMode === "shared" ? sharedMax : maxSculpted;
-    const refDonor = state.scaleMode === "shared" ? sharedMax : maxDonor;
+    const useInputRef = state.scaleMode === "shared" && hostHist.length > 0;
+    const refHost = useInputRef ? maxHost : state.scaleMode === "shared" ? sharedMax : maxHost;
+    const refSculpted = useInputRef ? maxHost : state.scaleMode === "shared" ? sharedMax : maxSculpted;
+    const refDonor = useInputRef ? maxHost : state.scaleMode === "shared" ? sharedMax : maxDonor;
+    const formatSpectrumDb = (val, ref) => {
+      if (!useInputRef) return bandToDb(val, ref).toFixed(1);
+      if (!val || val <= 0 || !ref || ref <= 0) return (-60).toFixed(1);
+      const ratio = val / ref;
+      const db = ratio <= 1e-6 ? -60 : Math.max(-60, 10 * Math.log10(ratio));
+      if (Math.abs(db) < 0.05) return "0.0";
+      return db > 0.05 ? `+${db.toFixed(1)}` : db.toFixed(1);
+    };
 
-    const inDb = hostHist.length > idx ? bandToDb(hostHist[idx], refHost).toFixed(1) : "--";
-    const outDb = sculptedHist.length > idx ? bandToDb(sculptedHist[idx], refSculpted).toFixed(1) : "--";
-    const donorDb = donorHist.length > idx ? bandToDb(donorHist[idx], refDonor).toFixed(1) : null;
+    const inDb = hostHist.length > idx ? formatSpectrumDb(hostHist[idx], refHost) : "--";
+    const outDb = sculptedHist.length > idx ? formatSpectrumDb(sculptedHist[idx], refSculpted) : "--";
+    const donorDb = donorHist.length > idx ? formatSpectrumDb(donorHist[idx], refDonor) : null;
     const deltaTxt = inDb !== "--" && outDb !== "--" ? ` · Δ ${(Number(outDb) - Number(inDb)).toFixed(1)} dB` : "";
     const donorTxt = donorDb !== null && state.mode === "chimera" ? ` · Donor: ${donorDb} dB` : "";
     els.canvasHoverReadout.textContent = `${hzTxt} · Input: ${inDb} dB · Sculpted: ${outDb} dB${deltaTxt}${donorTxt}`;
@@ -3548,7 +3617,6 @@
     const maxSeconds = isDemo ? 0 : Number(maxSecEl.value) || 0;
     const fftSize = Number(fftEl?.value) || 2048;
 
-    state.cachedFiles[slot] = null;
     let counted = true;
     state.pendingAnalyses += 1;
     const finishAnalysisCount = () => {
@@ -3575,6 +3643,7 @@
 
       state.bounceUndoHistory[slot] = [];
       state.bounceOrderStack = state.bounceOrderStack.filter((s) => s !== slot);
+      state.cachedFiles[slot] = null;
       const uiRes = updateSlotUi(slot, json);
       finishAnalysisCount();
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
@@ -3613,7 +3682,6 @@
       return;
     }
 
-    state.cachedFiles[slot] = file;
     const maxSecEl = slot === "host" ? els.hostMaxSec : els.donorMaxSec;
     const fftEl = slot === "host" ? els.hostFftSize : els.donorFftSize;
     if (overrideMaxSec !== null) {
@@ -3652,6 +3720,7 @@
       if (slot === "donor" && state.mode !== "chimera") {
         setMode("chimera");
       }
+      state.cachedFiles[slot] = file;
       const uiRes = updateSlotUi(slot, json);
       finishAnalysisCount();
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
@@ -5538,6 +5607,11 @@
 
   function buildJsonPatchObject() {
     const raw = collectRawState();
+    const params = cloneDeep(raw.params);
+    if (params?.macros) {
+      delete params.macros.sub_lock;
+      delete params.macros.blend_clash;
+    }
     return {
       schema_version: 1,
       mode: state.mode,
@@ -5545,7 +5619,7 @@
       recipe: state.activePresetSlug ? null : state.activeRecipeSlug || null,
       bypassed: raw.bypassed,
       layer_mask: currentLayerMask(),
-      params: raw.params,
+      params,
       chimera: state.mode === "chimera" ? raw.chimera : null,
     };
   }
@@ -6103,6 +6177,9 @@
     const isWave = state.canvasView === "waveform";
     if (els.legendLayers) {
       els.legendLayers.hidden = !isLayers;
+      els.legendLayers.innerHTML = state.sculptedLayerHistograms
+        ? '<i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust (solid = Sculpted, dashed = Input)'
+        : '<i class="swatch swatch-body-layer"></i>Body · <i class="swatch swatch-hits-layer"></i>Hits · <i class="swatch swatch-dust-layer"></i>Dust (dashed = Input baseline · render preview for solid Sculpted)';
     }
     if (els.legendDelta) {
       els.legendDelta.hidden = !isDelta;
@@ -6535,9 +6612,16 @@
           recDonor = activeHostPath === "demo:corner1_percussive" ? "demo:corner2_polyphonic" : "demo:corner1_percussive";
         }
 
+        let demoToken = null;
+        if (!state.host) {
+          state.userPausedDuringLoad = false;
+          demoToken = ++state.instantDemoToken;
+          startInstantDemoStream(recHost.replace(/^demo:/, ""), demoToken);
+        }
+
         let loadedAny = false;
         if (!state.host) {
-          await analyzeFixture("host", recHost, null, { skipAutoPreview: true });
+          await analyzeFixture("host", recHost, null, { skipAutoPreview: true, demoToken });
           loadedAny = true;
         }
         if (!state.donor) {
@@ -6548,7 +6632,9 @@
         markGainStripStale();
         schedulePatchSync();
         if (loadedAny) {
-          if (els.autoPreview.checked) await renderPreview({ autoPlay: needsLoad });
+          if (els.autoPreview.checked || needsLoad) {
+            await renderPreview({ autoPlay: needsLoad, demoToken });
+          }
         } else {
           scheduleAutoPreview();
         }

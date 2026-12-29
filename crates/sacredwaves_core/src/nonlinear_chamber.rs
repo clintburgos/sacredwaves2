@@ -21,6 +21,14 @@ pub fn collect_sculpt_warnings(params: &SculptParams) -> Vec<&'static str> {
             "hits_squeeze override is bypassed while preserve_transient_crest (--bypass-hits-squeeze / Keep Drum Snap) is enabled; pass --no-bypass-hits-squeeze or uncheck Keep Drum Snap",
         );
     }
+    if n.preserve_transient_crest
+        && n.transient_nonlinear == 0.0
+        && n.hits_warmth.unwrap_or(0.0) > 0.0
+    {
+        warnings.push(
+            "hits_warmth > 0 overrides transient_nonlinear = 0 while preserve_transient_crest is enabled; clear hits_warmth for dry Hits",
+        );
+    }
     warnings
 }
 

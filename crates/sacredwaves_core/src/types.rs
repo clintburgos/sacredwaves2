@@ -335,9 +335,9 @@ pub struct MacroControls {
     pub tonal_mix: f64,
     /// Stochastic dust gain multiplier (default `1.0`, nominal `[0.0, 2.5]`, extreme `[0.0, 6.0]`).
     pub dust_mix: f64,
-    /// Clean sub-bass lock strength `[0.0, 1.0]` (default `0.0`); synchronized mirror of canonical `psycho.sub_clean_strength` resolved symmetrically relative to `base_sub_lock` by `SculptParams::effective_sub_lock()` (and kept in sync by `merge_sculpt_patch_json`).
+    /// Clean sub-bass lock strength `[0.0, 1.0]` (default `0.0`); exists solely as an auto-synced v0.1 mirror of canonical `psycho.sub_clean_strength`, so partial JSON patches and Rust callers only need to set one key (resolved symmetrically relative to `base_sub_lock` by `SculptParams::effective_sub_lock()` and kept in sync by `merge_sculpt_patch_json`).
     pub sub_lock: f64,
-    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`); synchronized mirror of canonical `psycho.dissonance_gravity` resolved symmetrically relative to `base_dissonance` by `SculptParams::effective_dissonance_gravity()` (and kept in sync by `merge_sculpt_patch_json`).
+    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`); exists solely as an auto-synced v0.1 mirror of canonical `psycho.dissonance_gravity`, so partial JSON patches and Rust callers only need to set one key (resolved symmetrically relative to `base_dissonance` by `SculptParams::effective_dissonance_gravity()` and kept in sync by `merge_sculpt_patch_json`).
     pub blend_clash: f64,
 }
 
@@ -522,6 +522,8 @@ fn sanitize_finite(val: f64, default: f64) -> f64 {
 }
 
 /// Complete sculpting configuration across Phase 1 macros, Phase 2 nonlinearities, Phase 3 psychoacoustics, and output trim.
+///
+/// `psycho.dissonance_gravity` and `psycho.sub_clean_strength` are canonical, so partial JSON patches and Rust callers only need to set one key (their `macros.blend_clash` and `macros.sub_lock` siblings exist solely as auto-synced v0.1 mirrors).
 #[derive(Clone, Debug, Default)]
 pub struct SculptParams {
     /// Phase 1 ERB macro controls and layer mixes.
