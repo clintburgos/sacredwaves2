@@ -3707,7 +3707,7 @@
       meta.classList.remove("is-trimmed");
       meta.textContent = slot === "host"
         ? unloadedHostMetaText()
-        : "Optional in Single mode; required for Chimera Layer Blend.";
+        : "Optional in Single Sound mode; required for Stage 1 Source Blend (Chimera Graft).";
       let stoppedStaleWet = false;
       if (slot === "host") {
         stopPlayback();
@@ -3948,15 +3948,22 @@
       const uiRes = updateSlotUi(slot, json);
       saveLocalState();
       finishAnalysisCount();
+      const canRenderCurrentMode = Boolean(state.host && (state.mode === "single" || state.donor));
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
-      setStatus("ok", `${slot.toUpperCase()} analyzed${staleNotice}`);
+      if (slot === "host" && state.host && state.mode === "chimera" && !state.donor) {
+        setStatus(
+          "ok",
+          "Host analyzed — choose Demo 1–4 or drop audio in Slot B (Donor) to render Chimera Graft"
+        );
+      } else {
+        setStatus("ok", `${slot.toUpperCase()} analyzed${staleNotice}`);
+      }
       const shouldRender =
         !skipAutoPreview &&
         els.autoPreview.checked &&
-        state.host &&
-        (state.mode === "single" || state.donor) &&
+        canRenderCurrentMode &&
         !(slot === "donor" && state.mode === "single");
-      if (shouldRender || autoPlay) {
+      if (shouldRender || (autoPlay && canRenderCurrentMode)) {
         await renderPreview({ autoPlay, demoToken });
       }
     } catch (err) {
@@ -4027,7 +4034,14 @@
       saveLocalState();
       finishAnalysisCount();
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
-      setStatus("ok", `${slot.toUpperCase()} uploaded${staleNotice}`);
+      if (slot === "host" && state.host && state.mode === "chimera" && !state.donor) {
+        setStatus(
+          "ok",
+          "Host uploaded — choose Demo 1–4 or drop audio in Slot B (Donor) to render Chimera Graft"
+        );
+      } else {
+        setStatus("ok", `${slot.toUpperCase()} uploaded${staleNotice}`);
+      }
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
         await renderPreview();
       }
@@ -4784,7 +4798,7 @@
       return;
     }
     if (state.mode === "chimera" && !state.donor) {
-      showError("Load Donor audio for Chimera Layer Blend mode");
+      showError("Load Donor audio in Slot B for Chimera Graft mode");
       return;
     }
 
@@ -7691,8 +7705,11 @@
           chip.addEventListener("click", async () => {
             unlockAudioContextSync();
             selectEl.value = f.path;
-            const unloadedHost = slot === "host" && !state.host;
-            if (unloadedHost) {
+            const canAutoPlayHost =
+              slot === "host" &&
+              !state.host &&
+              (state.mode === "single" || Boolean(state.donor));
+            if (canAutoPlayHost) {
               state.userPausedDuringLoad = false;
               const token = ++state.instantDemoToken;
               startInstantDemoStream(f.slug || f.path.replace(/^demo:/, ""), token);

@@ -25,7 +25,7 @@ use crate::presets::{
     json_escape, json_unescape, merge_sculpt_patch_json_with_warnings, parameter_ranges,
     parse_chimera_params_json, parse_patch_layer_mask, parse_sculpt_patch_json,
     validate_and_merge_chimera_json, validate_and_merge_sculpt_params_json_with_warnings,
-    validate_http_patch_root_keys, UnifiedAnatomyOperator,
+    validate_http_patch_root_keys, UnifiedAnatomyOperator, SCULPT_TOP_KEYS,
 };
 use crate::resynth::{PhaseCoherentSynthesizer, SubCleanLock, SynthesisOptions};
 use crate::types::{
@@ -2344,6 +2344,12 @@ fn parse_layer_mask(json: &JsonValue) -> LayerMask {
     )
 }
 
+fn has_flat_sculpt_keys(json: &JsonValue) -> bool {
+    SCULPT_TOP_KEYS
+        .iter()
+        .any(|k| json.get(k).is_some_and(|v| !matches!(v, JsonValue::Null)))
+}
+
 fn resolve_request_layer_mask(
     state: &WorkbenchState,
     json: &JsonValue,
@@ -2358,9 +2364,10 @@ fn resolve_request_layer_mask(
         return Ok(parse_layer_mask(json));
     }
 
-    let has_params = json
+    let has_wrapped_params = json
         .get("params")
         .is_some_and(|v| !matches!(v, JsonValue::Null));
+    let has_params = has_wrapped_params || has_flat_sculpt_keys(json);
     let has_chimera = json
         .get("chimera")
         .is_some_and(|v| !matches!(v, JsonValue::Null));
@@ -3683,9 +3690,11 @@ fn compose_and_sculpt(
         ));
     }
 
-    let has_params = json
+    let has_wrapped_params = json
         .get("params")
         .is_some_and(|v| !matches!(v, JsonValue::Null));
+    let has_flat_params = has_flat_sculpt_keys(json);
+    let has_params = has_wrapped_params || has_flat_params;
     let has_chimera = json
         .get("chimera")
         .is_some_and(|v| !matches!(v, JsonValue::Null));
@@ -3769,6 +3778,23 @@ fn compose_and_sculpt(
     }
 
     let mut merge_warnings = Vec::new();
+    if has_flat_params {
+        if let JsonValue::Object(entries) = json {
+            let flat_entries: Vec<(String, JsonValue)> = entries
+                .iter()
+                .filter(|(k, v)| {
+                    SCULPT_TOP_KEYS.contains(&k.as_str()) && !matches!(v, JsonValue::Null)
+                })
+                .cloned()
+                .collect();
+            let flat_json = serialize_json_value(&JsonValue::Object(flat_entries));
+            let (merged, w) =
+                validate_and_merge_sculpt_params_json_with_warnings(&sculpt_params, &flat_json)
+                    .map_err(|e| (400, "Bad Request", e.to_string()))?;
+            sculpt_params = merged;
+            merge_warnings.extend(w);
+        }
+    }
     if let Some(params_val) = json.get("params") {
         if !matches!(params_val, JsonValue::Null) {
             let params_json = serialize_json_value(params_val);
@@ -3776,7 +3802,7 @@ fn compose_and_sculpt(
                 validate_and_merge_sculpt_params_json_with_warnings(&sculpt_params, &params_json)
                     .map_err(|e| (400, "Bad Request", e.to_string()))?;
             sculpt_params = merged;
-            merge_warnings = w;
+            merge_warnings.extend(w);
         }
     }
 
@@ -4133,6 +4159,26 @@ fn find_depth0_dual_join(s: &str) -> Option<(&str, &str, &str)> {
     None
 }
 
+fn clean_truncated_lineage_prefix(prefix_raw: &str) -> &str {
+    let mut open_stack: Vec<usize> = Vec::new();
+    for (idx, ch) in prefix_raw.char_indices() {
+        match ch {
+            '(' => open_stack.push(idx),
+            ')' => {
+                open_stack.pop();
+            }
+            _ => {}
+        }
+    }
+    for open_idx in open_stack {
+        let before = prefix_raw[..open_idx].trim_end_matches([' ', '(', '#', '-', '>']);
+        if !before.is_empty() {
+            return before;
+        }
+    }
+    prefix_raw.trim_end_matches([' ', '(', '#', '-', '>'])
+}
+
 fn abbreviate_branch(branch: &str, max_len: usize) -> String {
     let clean = strip_matched_outer_parens(branch);
     let clean = if clean.is_empty() {
@@ -4150,7 +4196,7 @@ fn abbreviate_branch(branch: &str, max_len: usize) -> String {
         return "…".to_string();
     }
     let prefix_raw: String = clean.chars().take(max_len - 1).collect();
-    let trimmed = prefix_raw.trim_end_matches([' ', '(']);
+    let trimmed = clean_truncated_lineage_prefix(&prefix_raw);
     let prefix = if trimmed.is_empty() {
         prefix_raw.as_str()
     } else {
@@ -4196,7 +4242,7 @@ fn abbreviate_branch_tail(branch: &str, max_len: usize) -> String {
         return balance_lineage_parens(&tight_candidate);
     }
     let prefix_raw: String = last_hop.chars().take(max_len - 1).collect();
-    let trimmed = prefix_raw.trim_end_matches([' ', '(']);
+    let trimmed = clean_truncated_lineage_prefix(&prefix_raw);
     let prefix = if trimmed.is_empty() {
         prefix_raw.as_str()
     } else {
@@ -4205,7 +4251,10 @@ fn abbreviate_branch_tail(branch: &str, max_len: usize) -> String {
     balance_lineage_parens(&format!("…{prefix}"))
 }
 
-fn bound_lineage(raw: &str, max_chars: usize) -> String {
+/// Bounds a bounce or chimera lineage string to at most `max_chars` characters while keeping
+/// parentheses balanced and avoiding truncated pass-count suffixes.
+#[doc(hidden)]
+pub fn bound_lineage(raw: &str, max_chars: usize) -> String {
     if raw.chars().count() <= max_chars {
         return raw.to_string();
     }

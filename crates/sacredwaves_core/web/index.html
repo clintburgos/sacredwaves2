@@ -175,10 +175,10 @@
             <div class="slot-title-wrap">
               <h2 id="donor-heading">Slot B · Donor Sound <span class="muted">(Chimera)</span></h2>
               <span class="lineage-pill" id="donor-lineage" hidden></span>
-              <span class="donor-collapsed-hint" id="donor-collapsed-hint">Drop Donor audio here or click Enable Layer Blend</span>
+              <span class="donor-collapsed-hint" id="donor-collapsed-hint">Drop Donor audio here or click Enable Chimera Graft</span>
             </div>
             <div class="slot-head-actions">
-              <button type="button" id="enable-chimera-slot-btn" class="btn btn-accent btn-compact" hidden>Enable Layer Blend (Chimera)</button>
+              <button type="button" id="enable-chimera-slot-btn" class="btn btn-accent btn-compact" hidden>Enable Source Blend (Chimera Graft)</button>
               <button type="button" id="play-donor-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Donor audio">Play Donor</button>
               <button type="button" id="download-donor-slot-btn" class="btn btn-ghost btn-compact" disabled hidden title="Download current Slot B (Donor) WAV (24-bit PCM, or 32-bit Float when >0 dBFS)">Save Slot WAV</button>
               <button type="button" id="donor-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot B Donor audio before last bounce (Shift+U)">Undo B (0/3)</button>
@@ -222,7 +222,7 @@
 
             <div class="quick-corners" id="donor-quick-corners"></div>
             <div class="meta-row">
-              <div class="meta-line" id="donor-meta">Optional in Single mode; required for Chimera Layer Blend.</div>
+              <div class="meta-line" id="donor-meta">Optional in Single Sound mode; required for Stage 1 Source Blend (Chimera Graft).</div>
               <button type="button" id="donor-reanalyze-full-btn" class="btn btn-secondary btn-compact" hidden>Re-analyze Full Clip</button>
             </div>
             <div class="donor-telemetry-summary" id="donor-telemetry-summary" hidden></div>
@@ -499,7 +499,7 @@
             </div>
             <div class="chamber-actions">
               <span class="phase-pill" id="chimera-state-pill">Standby (Single Mode)</span>
-              <button type="button" id="enable-chimera-panel-btn" class="btn btn-accent btn-compact">Enable Layer Blend (Chimera)</button>
+              <button type="button" id="enable-chimera-panel-btn" class="btn btn-accent btn-compact">Enable Source Blend (Chimera Graft)</button>
               <button type="button" id="chimera-swap-btn" class="btn btn-ghost btn-compact" disabled title="Swap Host (A) and Donor (B)">Swap A ↔ B</button>
               <button type="button" id="mutate-chimera-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="chimera" aria-label="Mutate Stage 1 Source Blend" title="Randomize unlocked Stage 1 Chimera sliders">Mutate</button>
               <button type="button" id="bypass-chimera-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="chimera" aria-pressed="false" aria-label="Bypass Stage 1 Source Blend" title="Bypass Chimera grafting while keeping Donor loaded">Bypass</button>
@@ -730,7 +730,7 @@
                 <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral (0.00 ERB)</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension. Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash · CLI: --dissonance / --blend-clash).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension (the ~ERB readout shows how far chord tones can nudge across ear-spaced pitch bands). Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash · CLI: --dissonance / --blend-clash).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">

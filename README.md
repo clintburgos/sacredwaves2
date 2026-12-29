@@ -393,8 +393,9 @@ All **30 theorems** across the 5 Lean 4 modules in [`proofs/SacredWaves.lean`](p
 `proofs/lean-toolchain` pins `leanprover/lean4:v4.36.0`, so run all `lake` commands from inside `proofs/` (otherwise `elan` will not resolve the pinned toolchain). `lake exe cache get` downloads prebuilt Mathlib4 `.olean` binaries (required once so Lean does not recompile Mathlib from scratch), and `AxiomAudit.lean` takes ~30–40s to elaborate and verify all 30 theorems:
 
 ```sh
-# Install elan (only needed to re-check Lean proofs locally)
-curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh
+# Install elan (only needed to re-check Lean proofs locally) and load lake/lean into PATH
+curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y
+. "$HOME/.elan/env"
 
 cd proofs
 lake exe cache get

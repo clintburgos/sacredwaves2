@@ -1746,6 +1746,9 @@ const ROOT_BARE_KEYS: &[&str] = &[
     "psycho",
 ];
 
+/// Top-level JSON keys belonging to a bare `SculptParams` object.
+pub const SCULPT_TOP_KEYS: &[&str] = PARAMS_KEYS;
+
 const PARAMS_KEYS: &[&str] = &[
     "extreme_physics",
     "output_gain_db",
@@ -2603,9 +2606,10 @@ pub fn validate_and_merge_chimera_json(
     merge_chimera_obj(base, &map, extreme_fallback)
 }
 
-/// Validates top-level keys and nested `layer_mask`/`bypassed` objects on an HTTP JSON patch
-/// against `ROOT_WRAPPED_KEYS`, `ROOT_READONLY_KEYS`, and `extra_allowed` while allowing JSON
-/// `null` on optional top-level HTTP keys.
+/// Validates top-level keys, optional root `SCULPT_TOP_KEYS` objects/fields, and nested
+/// `layer_mask`/`bypassed` objects on an HTTP JSON patch against `ROOT_WRAPPED_KEYS`,
+/// `SCULPT_TOP_KEYS`, `ROOT_READONLY_KEYS`, and `extra_allowed` while allowing JSON `null` on
+/// optional top-level HTTP keys.
 pub fn validate_http_patch_root_keys(
     json: &str,
     extra_allowed: &[&str],
@@ -2617,13 +2621,33 @@ pub fn validate_http_patch_root_keys(
         ));
     };
     let mut allowed: Vec<&str> = Vec::with_capacity(
-        ROOT_WRAPPED_KEYS.len() + ROOT_READONLY_KEYS.len() + extra_allowed.len(),
+        ROOT_WRAPPED_KEYS.len()
+            + SCULPT_TOP_KEYS.len()
+            + ROOT_READONLY_KEYS.len()
+            + extra_allowed.len(),
     );
     allowed.extend_from_slice(ROOT_WRAPPED_KEYS);
+    allowed.extend_from_slice(SCULPT_TOP_KEYS);
     allowed.extend_from_slice(ROOT_READONLY_KEYS);
     allowed.extend_from_slice(extra_allowed);
     validate_object_keys(&root_map, &allowed, "root", true)?;
     validate_optional_metadata(&root_map)?;
+
+    let flat_root_map: BTreeMap<String, PatchJson> = root_map
+        .iter()
+        .filter(|(k, v)| SCULPT_TOP_KEYS.contains(&k.as_str()) && !matches!(v, PatchJson::Null))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if !flat_root_map.is_empty() {
+        merge_sculpt_obj(
+            &SculptParams::default(),
+            &flat_root_map,
+            "root",
+            PARAMS_KEYS,
+            false,
+            &mut Vec::new(),
+        )?;
+    }
 
     for obj_key in ["params", "chimera"] {
         if let Some(val) = root_map.get(obj_key) {
