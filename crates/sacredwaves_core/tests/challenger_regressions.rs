@@ -746,9 +746,9 @@ fn regression_4x_stretched_noise_no_ola_comb_filtering() {
     let lag = 384usize;
     let mut num = 0.0_f64;
     let mut den = 0.0_f64;
-    for i in 0..(y.len() - lag) {
-        num += y[i] * y[i + lag];
-        den += y[i] * y[i];
+    for (&yi, &yj) in y.iter().zip(&y[lag..]) {
+        num += yi * yj;
+        den += yi * yi;
     }
     let acf = (num / den.max(1e-18)).abs();
     assert!(
@@ -1335,4 +1335,321 @@ fn regression_zero_limiting_factory_presets_on_demo_corners() {
         "factory presets triggered limiting:\n{}",
         limiting_hits.join("\n")
     );
+}
+
+#[test]
+fn regression_fft_4096_tonal_phase_capture_and_energy_conservation() {
+    let dec = DefaultMorphologyDecomposer::new();
+    let syn = PhaseCoherentSynthesizer::new();
+
+    for uri in ["demo:corner1_percussive", "demo:corner2_polyphonic"] {
+        let buf = load_audio(uri).expect("load demo corner");
+        let anat = dec
+            .decompose_with_fft_size(&buf, 4096)
+            .expect("decompose with fft_size 4096");
+        assert_eq!(anat.grid.fft_size, 4096);
+        assert_eq!(anat.grid.hop_size, 512);
+        assert_eq!(anat.grid.num_bands, 48);
+
+        let recon_full = syn
+            .synthesize_with_stats(&anat, 1.0, 0.0, true, LayerMask::default(), None)
+            .expect("uncancelled full synthesis");
+        let identity_null_db = null_db(&buf, &recon_full.audio).max(-300.0);
+        assert!(
+            (identity_null_db - (-300.0)).abs() < 0.01,
+            "[{uri}] expected -300.00 dB identity_null_db at fft_size=4096, got {identity_null_db:.4}"
+        );
+
+        let recon_tt = syn
+            .synthesize_with_stats(
+                &anat,
+                1.0,
+                0.0,
+                true,
+                LayerMask {
+                    tonal: true,
+                    transients: true,
+                    dust: false,
+                },
+                None,
+            )
+            .expect("uncancelled tonal+transient synthesis");
+        let capture_db = null_db(&buf, &recon_tt.audio).max(-300.0);
+        assert!(
+            capture_db <= -7.5,
+            "[{uri}] fft_size=4096 tonal_plus_transient_capture_db={capture_db:.2} dB > -7.5 dB"
+        );
+
+        let input_energy: f64 = buf
+            .channels
+            .iter()
+            .flat_map(|c| c.iter())
+            .map(|&s| s * s)
+            .sum();
+        let layer_energy_sum: f64 = recon_full.layer_energies.iter().sum();
+        assert!(
+            layer_energy_sum <= 1.05 * input_energy,
+            "[{uri}] fft_size=4096 sum(layer_energies)={layer_energy_sum:.2} > 1.05 * input_energy={:.2}",
+            1.05 * input_energy
+        );
+    }
+}
+
+#[test]
+fn regression_squeeze_ratio_default_2_5_preserves_neutral_null_and_activates_squeeze() {
+    assert!((NonlinearParams::default().squeeze_ratio - 2.5).abs() < 1e-12);
+
+    let buf = trim_audio_seconds(
+        &load_audio("demo:corner1_percussive").expect("load corner1"),
+        Some(1.0),
+    );
+    let anat = DefaultMorphologyDecomposer::new()
+        .decompose(&buf)
+        .expect("decompose corner1");
+    let op = UnifiedAnatomyOperator::new();
+    let syn = PhaseCoherentSynthesizer::new();
+
+    let neutral = SculptParams::default();
+    let neutral_res = syn.synthesize_params(
+        &op.apply(&anat, &neutral),
+        &SculptParams {
+            bypass_ceiling: true,
+            ..neutral
+        },
+    );
+    let neutral_null_db = null_db(&buf, &neutral_res.audio).max(-300.0);
+    assert!(
+        (neutral_null_db - (-300.0)).abs() < 0.01,
+        "SculptParams::default() must preserve -300.00 dB null with squeeze_ratio=2.5, got {neutral_null_db:.4}"
+    );
+
+    let squeezed_global = SculptParams {
+        nonlinear: NonlinearParams {
+            squeeze_amount: 0.8,
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    };
+    let squeezed_res = syn.synthesize_params(&op.apply(&anat, &squeezed_global), &squeezed_global);
+    assert_all_finite(&squeezed_res.audio, "squeeze_amount_0_8_default_ratio");
+    let diff_global_db = null_db(&buf, &squeezed_res.audio);
+    assert!(
+        diff_global_db > -30.0,
+        "squeeze_amount=0.8 with default squeeze_ratio=2.5 produced negligible difference: {diff_global_db:.2} dB"
+    );
+
+    let squeezed_body = SculptParams {
+        nonlinear: NonlinearParams {
+            body_squeeze: Some(0.8),
+            ..NonlinearParams::default()
+        },
+        ..SculptParams::default()
+    };
+    let body_res = syn.synthesize_params(&op.apply(&anat, &squeezed_body), &squeezed_body);
+    assert_all_finite(&body_res.audio, "body_squeeze_0_8_default_ratio");
+    let diff_body_db = null_db(&buf, &body_res.audio);
+    assert!(
+        diff_body_db > -35.0,
+        "body_squeeze=0.8 with default squeeze_ratio=2.5 produced negligible difference: {diff_body_db:.2} dB"
+    );
+}
+
+#[test]
+fn regression_macros_psycho_sync_and_merge_patch() {
+    let presets = builtin_presets();
+    for spec in &presets {
+        assert_eq!(
+            spec.params.macros.sub_lock, spec.params.psycho.sub_clean_strength,
+            "preset {} macros.sub_lock != psycho.sub_clean_strength",
+            spec.slug
+        );
+        assert_eq!(
+            spec.params.macros.blend_clash, 0.0,
+            "preset {} macros.blend_clash must be normalized to 0.0",
+            spec.slug
+        );
+    }
+
+    let p7 = SculptParams::from_preset("07_psycho_dissonance_sublock").unwrap();
+    assert!((p7.macros.sub_lock - 1.0).abs() < 1e-12);
+    assert!((p7.psycho.sub_clean_strength - 1.0).abs() < 1e-12);
+    assert!((p7.psycho.dissonance_gravity - 0.75).abs() < 1e-12);
+    assert_eq!(p7.macros.blend_clash, 0.0);
+
+    // Editing macros.blend_clash or macros.sub_lock when psycho.* siblings are untouched
+    let (merged_clash, _) =
+        merge_sculpt_patch_json(&p7, None, r#"{"macros":{"blend_clash":-0.5}}"#).unwrap();
+    assert!((merged_clash.psycho.dissonance_gravity - (-0.5)).abs() < 1e-12);
+    assert_eq!(merged_clash.macros.blend_clash, 0.0);
+    assert!((merged_clash.macros.sub_lock - 1.0).abs() < 1e-12);
+    assert!((merged_clash.psycho.sub_clean_strength - 1.0).abs() < 1e-12);
+
+    let (merged_sub, _) =
+        merge_sculpt_patch_json(&p7, None, r#"{"macros":{"sub_lock":0.35}}"#).unwrap();
+    assert!((merged_sub.macros.sub_lock - 0.35).abs() < 1e-12);
+    assert!((merged_sub.psycho.sub_clean_strength - 0.35).abs() < 1e-12);
+    assert!((merged_sub.psycho.dissonance_gravity - 0.75).abs() < 1e-12);
+
+    // Editing macros.blend_clash / macros.sub_lock when psycho.* siblings are unchanged at 0.0
+    let (merged_unchanged, _) = merge_sculpt_patch_json(
+        &SculptParams::default(),
+        None,
+        r#"{"macros":{"blend_clash":0.6,"sub_lock":0.8},"psycho":{"dissonance_gravity":0.0,"sub_clean_strength":0.0}}"#,
+    )
+    .unwrap();
+    assert!((merged_unchanged.psycho.dissonance_gravity - 0.6).abs() < 1e-12);
+    assert_eq!(merged_unchanged.macros.blend_clash, 0.0);
+    assert!((merged_unchanged.macros.sub_lock - 0.8).abs() < 1e-12);
+    assert!((merged_unchanged.psycho.sub_clean_strength - 0.8).abs() < 1e-12);
+}
+
+#[cfg(feature = "workbench")]
+#[test]
+fn regression_workbench_single_mode_guard_and_layer_histograms_header() {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::sync::mpsc;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use sacredwaves_core::workbench_server::serve_workbench_with_hook;
+
+    fn http_req(addr: SocketAddr, req: &[u8]) -> (String, Vec<u8>) {
+        let mut client = TcpStream::connect(addr).expect("connect loopback");
+        let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
+        client.write_all(req).expect("write request");
+        client.flush().expect("flush");
+        let mut raw = Vec::new();
+        client.read_to_end(&mut raw).expect("read response");
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|idx| idx + 4)
+            .expect("http header terminator");
+        (
+            String::from_utf8_lossy(&raw[..split]).to_string(),
+            raw[split..].to_vec(),
+        )
+    }
+
+    fn post_json(addr: SocketAddr, path: &str, body: &[u8]) -> (String, Vec<u8>) {
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            std::str::from_utf8(body).unwrap()
+        );
+        http_req(addr, req.as_bytes())
+    }
+
+    fn header_val<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        let target = format!("{}:", name.to_ascii_lowercase());
+        head.lines()
+            .find(|l| l.to_ascii_lowercase().starts_with(&target))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim())
+    }
+
+    fn count_json_array_numbers(json: &str, key: &str) -> Option<usize> {
+        let needle = format!("\"{key}\":[");
+        let start = json.find(&needle)? + needle.len();
+        let end = start + json[start..].find(']')?;
+        let slice = json[start..end].trim();
+        if slice.is_empty() {
+            return Some(0);
+        }
+        let mut count = 0usize;
+        for part in slice.split(',') {
+            let v: f64 = part.trim().parse().ok()?;
+            if !v.is_finite() {
+                return None;
+            }
+            count += 1;
+        }
+        Some(count)
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "sacredwaves_r5_wb_reg_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    let (tx, rx) = mpsc::channel();
+    let srv_dir = tmp_dir.clone();
+    std::thread::spawn(move || {
+        let _ = serve_workbench_with_hook(0, &srv_dir, true, move |port| {
+            let _ = tx.send(port);
+        });
+    });
+    let port = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+
+    // Load only Host (no Donor loaded)
+    let (h_ana, _) = post_json(
+        addr,
+        "/api/analyze",
+        br#"{"path":"demo:corner1_percussive","slot":"host","max_seconds":0.4}"#,
+    );
+    assert!(h_ana.starts_with("HTTP/1.1 200 OK"), "got:\n{h_ana}");
+
+    let (h_gp0, _) = http_req(addr, b"GET /api/patch HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(h_gp0.starts_with("HTTP/1.1 200 OK"));
+    assert_eq!(header_val(&h_gp0, "X-Active-Patch-Version"), Some("0"));
+
+    // 1. Default POST /api/preview emits X-Layer-Histograms and X-Active-Patch-Version
+    let (h_def, _) = post_json(
+        addr,
+        "/api/preview",
+        br#"{"mode":"single","host_id":"host"}"#,
+    );
+    assert!(h_def.starts_with("HTTP/1.1 200 OK"), "got:\n{h_def}");
+    let expose = header_val(&h_def, "Access-Control-Expose-Headers").unwrap();
+    assert!(expose.contains("X-Layer-Histograms"), "got: {expose}");
+    assert!(expose.contains("X-Active-Patch-Version"), "got: {expose}");
+    assert_eq!(header_val(&h_def, "X-Active-Patch-Version"), Some("0"));
+    let lh_header = header_val(&h_def, "X-Layer-Histograms").expect("missing X-Layer-Histograms");
+    assert_eq!(count_json_array_numbers(lh_header, "tonal"), Some(48));
+    assert_eq!(count_json_array_numbers(lh_header, "transients"), Some(48));
+    assert_eq!(count_json_array_numbers(lh_header, "dust"), Some(48));
+    let default_rms: f64 = header_val(&h_def, "X-Output-Rms-Dbfs")
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // 2. "mode": "single" + "preset": "body_x_drum_hits" does NOT require Donor or run Chimera
+    let (h_guard, b_guard) = post_json(
+        addr,
+        "/api/preview?telemetry=json",
+        br#"{"mode":"single","host_id":"host","preset":"body_x_drum_hits"}"#,
+    );
+    assert!(
+        h_guard.starts_with("HTTP/1.1 200 OK"),
+        "single mode + recipe preset failed without donor:\n{h_guard}\n{}",
+        String::from_utf8_lossy(&b_guard)
+    );
+    assert!(header_val(&h_guard, "X-Layer-Histograms").is_some());
+    assert_eq!(header_val(&h_guard, "X-Active-Patch-Version"), Some("0"));
+
+    // 3. POST /api/patch updates active_patch used by subsequent POST /api/preview omitting params/preset
+    let (h_pp, _) = post_json(addr, "/api/patch", br#"{"output_gain_db":-6.0}"#);
+    assert!(h_pp.starts_with("HTTP/1.1 200 OK"));
+    assert_eq!(header_val(&h_pp, "X-Active-Patch-Version"), Some("1"));
+
+    let (h_after, _) = post_json(addr, "/api/preview", br#"{"host_id":"host"}"#);
+    assert!(h_after.starts_with("HTTP/1.1 200 OK"));
+    assert_eq!(header_val(&h_after, "X-Active-Patch-Version"), Some("1"));
+    assert!(header_val(&h_after, "X-Layer-Histograms").is_some());
+    let patched_rms: f64 = header_val(&h_after, "X-Output-Rms-Dbfs")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        (patched_rms - (default_rms - 6.0)).abs() < 0.25,
+        "subsequent preview did not use -6 dB active_patch: default={default_rms:.2}, patched={patched_rms:.2}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_dir);
 }

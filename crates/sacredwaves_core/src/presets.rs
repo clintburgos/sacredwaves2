@@ -34,7 +34,7 @@ pub fn parameter_ranges(extreme: bool) -> Vec<ParamRange> {
                 name: "pitch_shift_semitones",
                 min: -48.0,
                 max: 48.0,
-                step: 0.5,
+                step: 0.1,
             },
             ParamRange {
                 name: "dispersion_stretch",
@@ -235,7 +235,7 @@ pub fn parameter_ranges(extreme: bool) -> Vec<ParamRange> {
                 name: "pitch_shift_semitones",
                 min: -24.0,
                 max: 24.0,
-                step: 0.5,
+                step: 0.1,
             },
             ParamRange {
                 name: "dispersion_stretch",
@@ -673,7 +673,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         },
         PresetSpec {
             slug: "02_inharmonic_glass_bell",
-            name: "Inharmonic Glass Bell",
+            name: "Inharmonic Glass Bell (Stretched Overtones)",
             description: "Stretches harmonic spacing and sustain into shimmering glass and bell tones.",
             params: SculptParams {
                 macros: MacroControls {
@@ -769,7 +769,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         },
         PresetSpec {
             slug: "07_psycho_dissonance_sublock",
-            name: "Psycho Dissonance + Sub Lock",
+            name: "Psycho Dissonance + Sub Lock (Chord Grit & Clean Bass)",
             description: "Adds gritty upper-chord tension and upper bass harmonics while locking <100 Hz sub solid.",
             params: SculptParams {
                 macros: MacroControls {
@@ -1000,10 +1000,12 @@ pub fn find_preset(slug_or_name: &str) -> Option<PresetSpec> {
         return None;
     }
     let presets = builtin_presets();
-    if let Some(found) = presets
-        .iter()
-        .find(|p| p.slug.eq_ignore_ascii_case(query) || p.name.eq_ignore_ascii_case(query))
-    {
+    if let Some(found) = presets.iter().find(|p| {
+        let stripped = p.name.split(" (").next().unwrap_or(p.name).trim();
+        p.slug.eq_ignore_ascii_case(query)
+            || p.name.eq_ignore_ascii_case(query)
+            || stripped.eq_ignore_ascii_case(query)
+    }) {
         return Some(found.clone());
     }
     let normalized = query.to_ascii_lowercase().replace('-', "_");
@@ -1117,7 +1119,7 @@ pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
         ChimeraRecipeSpec {
             slug: "vocal_formant_ghost",
             name: "Vocal Formant Ghost",
-            description: "Reshapes Host tone using Donor formant body with airy top lift and shimmering dust.",
+            description: "Shapes Host chords through Donor's vowel-like tone curve (formant resonance) with airy top lift and shimmering dust.",
             recommended_host_demo: "demo:corner2_polyphonic",
             recommended_donor_demo: "demo:corner3_microtexture",
             chimera: ChimeraParams {
@@ -1232,7 +1234,7 @@ pub fn builtin_chimera_recipes() -> Vec<ChimeraRecipeSpec> {
         ChimeraRecipeSpec {
             slug: "formant_choir_doubler",
             name: "Formant Choir Doubler",
-            description: "Thickens Host chords with Donor formant tone, smooth consonance, and lush micro-drift.",
+            description: "Thickens Host chords with Donor's vowel-like tone shape (formant), smooth chord harmony (consonance), and lush micro-drift.",
             recommended_host_demo: "demo:corner2_polyphonic",
             recommended_donor_demo: "demo:corner3_microtexture",
             chimera: ChimeraParams {
@@ -1270,10 +1272,12 @@ pub fn find_chimera_recipe(slug_or_name: &str) -> Option<ChimeraRecipeSpec> {
         return None;
     }
     let recipes = builtin_chimera_recipes();
-    if let Some(found) = recipes
-        .iter()
-        .find(|r| r.slug.eq_ignore_ascii_case(query) || r.name.eq_ignore_ascii_case(query))
-    {
+    if let Some(found) = recipes.iter().find(|r| {
+        let stripped = r.name.split(" (").next().unwrap_or(r.name).trim();
+        r.slug.eq_ignore_ascii_case(query)
+            || r.name.eq_ignore_ascii_case(query)
+            || stripped.eq_ignore_ascii_case(query)
+    }) {
         return Some(found.clone());
     }
     let normalized = query.to_ascii_lowercase().replace('-', "_");
@@ -2037,7 +2041,15 @@ fn merge_sculpt_obj(
 
     match (sub_lock_opt, sub_clean_opt) {
         (Some(l), Some(s)) => {
-            let chosen = if s != 0.0 || l == 0.0 { s } else { l };
+            let l_changed = (l - base.macros.sub_lock).abs() > 1e-12;
+            let s_changed = (s - base.psycho.sub_clean_strength).abs() > 1e-12;
+            let chosen = if l_changed && !s_changed {
+                l
+            } else if (s_changed && !l_changed) || s != 0.0 || l == 0.0 {
+                s
+            } else {
+                l
+            };
             out.macros.sub_lock = chosen;
             out.psycho.sub_clean_strength = chosen;
         }
@@ -2054,7 +2066,15 @@ fn merge_sculpt_obj(
 
     match (blend_clash_opt, dissonance_opt) {
         (Some(b), Some(d)) => {
-            let chosen = if d != 0.0 || b == 0.0 { d } else { b };
+            let b_changed = (b - base.macros.blend_clash).abs() > 1e-12;
+            let d_changed = (d - base.psycho.dissonance_gravity).abs() > 1e-12;
+            let chosen = if b_changed && !d_changed {
+                b
+            } else if (d_changed && !b_changed) || d != 0.0 || b == 0.0 {
+                d
+            } else {
+                b
+            };
             out.psycho.dissonance_gravity = chosen;
             out.macros.blend_clash = 0.0;
         }
@@ -2515,6 +2535,26 @@ mod tests {
             find_preset("transients_only").unwrap().slug,
             "06b_hits_only"
         );
+        assert_eq!(
+            find_preset("Inharmonic Glass Bell").unwrap().slug,
+            "02_inharmonic_glass_bell"
+        );
+        assert_eq!(
+            find_preset("Inharmonic Glass Bell (Stretched Overtones)")
+                .unwrap()
+                .slug,
+            "02_inharmonic_glass_bell"
+        );
+        assert_eq!(
+            find_preset("Psycho Dissonance + Sub Lock").unwrap().slug,
+            "07_psycho_dissonance_sublock"
+        );
+        assert_eq!(
+            find_preset("Psycho Dissonance + Sub Lock (Chord Grit & Clean Bass)")
+                .unwrap()
+                .slug,
+            "07_psycho_dissonance_sublock"
+        );
         assert_eq!(find_preset("sp404").unwrap().slug, "12_sp404_vinyl_glue");
         assert_eq!(find_preset("vhs_wobble").unwrap().slug, "13_vhs_wobble_pad");
         assert_eq!(
@@ -2557,6 +2597,18 @@ mod tests {
         let normal = parameter_ranges(false);
         let extreme = parameter_ranges(true);
         assert_eq!(normal.len(), extreme.len());
+        assert_eq!(
+            find_param_range("pitch_shift_semitones", false)
+                .unwrap()
+                .step,
+            0.1
+        );
+        assert_eq!(
+            find_param_range("pitch_shift_semitones", true)
+                .unwrap()
+                .step,
+            0.1
+        );
         assert_eq!(find_param_range("time_stretch", false).unwrap().max, 8.0);
         assert_eq!(find_param_range("time_stretch", true).unwrap().max, 12.0);
         assert_eq!(
@@ -2643,6 +2695,21 @@ mod tests {
             merge_sculpt_patch_json(&diss_p, None, r#"{"macros":{"blend_clash":-0.5}}"#).unwrap();
         assert!((sweet.psycho.dissonance_gravity - (-0.5)).abs() < 1e-12);
         assert_eq!(sweet.macros.blend_clash, 0.0);
+
+        // Editing macros.blend_clash or macros.sub_lock in an exported full patch (with preset/base)
+        // overrides unchanged psycho.* siblings and syncs both cleanly.
+        let full_edited = r#"{
+            "preset": "07_psycho_dissonance_sublock",
+            "params": {
+                "macros": { "sub_lock": 0.25, "blend_clash": -0.4 },
+                "psycho": { "sub_clean_strength": 1.0, "dissonance_gravity": 0.75 }
+            }
+        }"#;
+        let (edited_p, _) = parse_sculpt_patch_json(full_edited).unwrap();
+        assert!((edited_p.macros.sub_lock - 0.25).abs() < 1e-12);
+        assert!((edited_p.psycho.sub_clean_strength - 0.25).abs() < 1e-12);
+        assert!((edited_p.psycho.dissonance_gravity - (-0.4)).abs() < 1e-12);
+        assert_eq!(edited_p.macros.blend_clash, 0.0);
 
         // Unknown / mistyped keys fail with Levenshtein or nesting hints
         let err_typo =

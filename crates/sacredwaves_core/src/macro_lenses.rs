@@ -260,11 +260,11 @@ impl MacroExtractor for DefaultMacroExtractor {
                 continue;
             }
             let mut pair_sum = 0.0;
-            for i in 0..pts.len() {
-                for j in (i + 1)..pts.len() {
-                    let delta_erb = (pts[i].0 - pts[j].0).abs();
+            for (i, pi) in pts.iter().enumerate() {
+                for pj in &pts[i + 1..] {
+                    let delta_erb = (pi.0 - pj.0).abs();
                     let r = plomp_levelt_roughness(delta_erb);
-                    pair_sum += 2.0 * pts[i].1 * pts[j].1 * r;
+                    pair_sum += 2.0 * pi.1 * pj.1 * r;
                 }
             }
             rough_num += pair_sum;

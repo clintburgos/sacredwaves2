@@ -41,9 +41,10 @@ const FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
 const MAX_UNDO_DEPTH: usize = 3;
+const MAX_LINEAGE_CHARS: usize = 72;
 const DBFS_FLOOR: f64 = -300.0;
 const CSP_HEADER: &str = "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline';";
-const EXPOSE_HEADERS: &str = "X-Render-Ms, X-Output-Duration-Sec, X-Output-Peak-Dbfs, X-Output-Rms-Dbfs, X-Pre-Ceiling-Peak-Dbfs, X-Output-Crest-Db, X-Output-Channel-Peaks, X-Output-Channel-Rms, X-Ceiling-Samples, X-Limited-Samples, X-Over-0dbfs-Samples, X-Output-Sub-Lr-Corr, X-Post-Render-Null-Db, X-Sculpted-Histogram, X-Sculpted-Ratios, X-Sculpted-Profile, X-Waveform-Envelope";
+const EXPOSE_HEADERS: &str = "X-Render-Ms, X-Output-Duration-Sec, X-Output-Peak-Dbfs, X-Output-Rms-Dbfs, X-Pre-Ceiling-Peak-Dbfs, X-Output-Crest-Db, X-Output-Channel-Peaks, X-Output-Channel-Rms, X-Ceiling-Samples, X-Limited-Samples, X-Over-0dbfs-Samples, X-Output-Sub-Lr-Corr, X-Post-Render-Null-Db, X-Sculpted-Histogram, X-Layer-Histograms, X-Sculpted-Ratios, X-Sculpted-Profile, X-Waveform-Envelope, X-Active-Patch-Version, X-Sculpt-Warnings";
 
 #[derive(Clone)]
 struct LayerHistograms {
@@ -94,6 +95,7 @@ struct WorkbenchState {
     undo_stacks: Mutex<HashMap<String, Vec<CachedSlot>>>,
     preview_gens: Mutex<HashMap<String, Arc<AtomicU64>>>,
     active_patch: Mutex<Option<String>>,
+    active_patch_version: AtomicU64,
     exports_dir: PathBuf,
 }
 
@@ -104,6 +106,7 @@ impl WorkbenchState {
             undo_stacks: Mutex::new(HashMap::new()),
             preview_gens: Mutex::new(HashMap::new()),
             active_patch: Mutex::new(None),
+            active_patch_version: AtomicU64::new(0),
             exports_dir,
         }
     }
@@ -491,11 +494,19 @@ fn handle_get_health(stream: &mut TcpStream, state: &WorkbenchState) -> Result<(
         .lock()
         .map_err(|_| SculptError::Io("State lock poisoned".to_string()))?
         .len();
+    let patch_ver = state
+        .active_patch_version
+        .load(Ordering::SeqCst)
+        .to_string();
     let payload = format!(
         "{{\"status\":\"ok\",\"version\":{},\"slots_loaded\":{slots_loaded}}}",
         json_str(env!("CARGO_PKG_VERSION"))
     );
-    send_json_ok(stream, &payload)
+    send_json_ok_with_headers(
+        stream,
+        &payload,
+        &[("X-Active-Patch-Version", patch_ver.as_str())],
+    )
 }
 
 fn preset_aliases_for_slug(slug: &str) -> Vec<&'static str> {
@@ -878,11 +889,19 @@ fn handle_get_patch(stream: &mut TcpStream, state: &WorkbenchState) -> Result<()
         .active_patch
         .lock()
         .map_err(|_| SculptError::Io("Patch lock poisoned".to_string()))?;
+    let patch_ver = state
+        .active_patch_version
+        .load(Ordering::SeqCst)
+        .to_string();
     let payload = match guard.as_ref() {
         Some(json) => json.clone(),
         None => format_sculpt_params_json(&SculptParams::default()),
     };
-    send_json_ok(stream, &payload)
+    send_json_ok_with_headers(
+        stream,
+        &payload,
+        &[("X-Active-Patch-Version", patch_ver.as_str())],
+    )
 }
 
 fn handle_post_patch(
@@ -898,17 +917,86 @@ fn handle_post_patch(
         return send_json_error(stream, 400, "Bad Request", "Patch JSON body is empty");
     }
 
+    let parsed_hint = parse_json(body_str).ok();
+    let explicit_single = parsed_hint
+        .as_ref()
+        .and_then(|j| j.get("mode"))
+        .and_then(JsonValue::as_str)
+        .is_some_and(|m| m.eq_ignore_ascii_case("single"));
+    let req_recipe = parsed_hint
+        .as_ref()
+        .and_then(|j| j.get("recipe"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let req_preset = parsed_hint
+        .as_ref()
+        .and_then(|j| j.get("preset"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let mut guard = state
         .active_patch
         .lock()
         .map_err(|_| SculptError::Io("Patch lock poisoned".to_string()))?;
 
-    let (base_params, base_chimera) = match guard.as_ref() {
+    let (mut base_params, mut base_chimera) = match guard.as_ref() {
         Some(prev) => parse_sculpt_patch_json(prev).unwrap_or_default(),
         None => (SculptParams::default(), None),
     };
 
-    let (mut next_params, next_chimera) =
+    if let Some(r_name) = req_recipe {
+        let is_placeholder =
+            r_name.eq_ignore_ascii_case("single") || r_name.eq_ignore_ascii_case("chimera");
+        if !is_placeholder && !explicit_single {
+            if let Some(rec) = find_chimera_recipe(r_name) {
+                base_params = rec.params;
+                base_chimera = Some(rec.chimera);
+            } else {
+                return send_json_error(
+                    stream,
+                    400,
+                    "Bad Request",
+                    &format!("Unknown chimera recipe '{r_name}'"),
+                );
+            }
+        }
+    } else if let Some(p_name) = req_preset {
+        let is_placeholder =
+            p_name.eq_ignore_ascii_case("single") || p_name.eq_ignore_ascii_case("chimera");
+        if !is_placeholder {
+            if let Some(spec) = find_preset(p_name) {
+                base_params = spec.params;
+                base_chimera = None;
+            } else if !explicit_single {
+                if let Some(rec) = find_chimera_recipe(p_name) {
+                    base_params = rec.params;
+                    base_chimera = Some(rec.chimera);
+                } else {
+                    return send_json_error(
+                        stream,
+                        400,
+                        "Bad Request",
+                        &format!("Unknown preset '{p_name}'"),
+                    );
+                }
+            } else if find_chimera_recipe(p_name).is_none() {
+                return send_json_error(
+                    stream,
+                    400,
+                    "Bad Request",
+                    &format!("Unknown preset '{p_name}'"),
+                );
+            }
+        }
+    }
+
+    if explicit_single {
+        base_chimera = None;
+    }
+
+    let (mut next_params, mut next_chimera) =
         match merge_sculpt_patch_json(&base_params, base_chimera.as_ref(), body_str) {
             Ok((p, c)) => (p, c),
             Err(merge_err) => match parse_chimera_params_json(body_str) {
@@ -924,10 +1012,18 @@ fn handle_post_patch(
             },
         };
 
+    if explicit_single {
+        next_chimera = None;
+    }
     clamp_sculpt_params(&mut next_params);
     let updated = format_active_patch_json(&next_params, next_chimera.as_ref());
     *guard = Some(updated.clone());
-    send_json_ok(stream, &updated)
+    let next_ver = (state.active_patch_version.fetch_add(1, Ordering::SeqCst) + 1).to_string();
+    send_json_ok_with_headers(
+        stream,
+        &updated,
+        &[("X-Active-Patch-Version", next_ver.as_str())],
+    )
 }
 
 fn handle_get_original(
@@ -1785,12 +1881,13 @@ fn handle_post_bounce(
         }
     };
     let next_bounce_count = prev_bounce_count + 1;
-    let final_lineage = match prev_lineage {
+    let raw_lineage = match prev_lineage {
         Some(prev) if prev_bounce_count > 0 => {
             format!("{prev} -> {bounce_label} (#{next_bounce_count})")
         }
         _ => bounce_label.clone(),
     };
+    let final_lineage = bound_lineage(&raw_lineage, MAX_LINEAGE_CHARS);
 
     let duration_sec = rendered.synth.audio.duration_sec();
     let display_name = format!("{}.wav", sanitize_slug_component(&bounce_label));
@@ -2038,6 +2135,14 @@ fn handle_post_preview(
     let ch_rms_header = format_dbfs_csv(&ch_rms);
     let out_dur = rendered.synth.audio.duration_sec();
 
+    let layer_hists_header = serialize_layer_histograms(&layer_hists);
+    let patch_ver_header = state
+        .active_patch_version
+        .load(Ordering::SeqCst)
+        .to_string();
+    let warnings = collect_sculpt_warnings(&rendered.params);
+    let warnings_header = warnings.join(" | ");
+
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let ms_header = format!("{elapsed_ms:.2}");
     let dur_header = format!("{out_dur:.4}");
@@ -2054,7 +2159,7 @@ fn handle_post_preview(
         None => "null".to_string(),
     };
 
-    let headers = [
+    let mut headers = vec![
         ("X-Render-Ms", ms_header.as_str()),
         ("X-Output-Duration-Sec", dur_header.as_str()),
         ("X-Output-Peak-Dbfs", peak_header.as_str()),
@@ -2069,19 +2174,25 @@ fn handle_post_preview(
         ("X-Output-Sub-Lr-Corr", sub_lr_corr_header.as_str()),
         ("X-Post-Render-Null-Db", post_null_header.as_str()),
         ("X-Sculpted-Histogram", hist_header.as_str()),
+        ("X-Layer-Histograms", layer_hists_header.as_str()),
         ("X-Sculpted-Ratios", ratios_header.as_str()),
         ("X-Sculpted-Profile", profile_header.as_str()),
         ("X-Waveform-Envelope", wf_header.as_str()),
+        ("X-Active-Patch-Version", patch_ver_header.as_str()),
         ("Cache-Control", "no-store"),
     ];
+    if !warnings.is_empty() {
+        headers.push(("X-Sculpt-Warnings", warnings_header.as_str()));
+    }
 
     if telemetry_only {
         let post_null_json = match post_render_null_db {
             Some(v) => json_num(v),
             None => "null".to_string(),
         };
+        let warnings_json = serialize_str_array(&warnings);
         let json_body = format!(
-            "{{\"render_ms\":{},\"duration_sec\":{},\"output_peak_dbfs\":{},\"output_rms_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"post_render_null_db\":{},\"sculpted_histogram\":{},\"layer_histograms\":{},\"sculpted_ratios\":[{},{},{},{}],\"sculpted_profile\":{{\"centroid_erb\":{},\"spread_erb\":{},\"drift_volatility\":{},\"sub_bass_ratio\":{},\"transient_density_hz\":{},\"sub_lr_correlation\":{}}},\"waveform_envelope\":{}}}",
+            "{{\"render_ms\":{},\"duration_sec\":{},\"output_peak_dbfs\":{},\"output_rms_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"post_render_null_db\":{},\"warnings\":{},\"sculpted_histogram\":{},\"layer_histograms\":{},\"sculpted_ratios\":[{},{},{},{}],\"sculpted_profile\":{{\"centroid_erb\":{},\"spread_erb\":{},\"drift_volatility\":{},\"sub_bass_ratio\":{},\"transient_density_hz\":{},\"sub_lr_correlation\":{}}},\"waveform_envelope\":{}}}",
             json_num(elapsed_ms),
             json_num(out_dur),
             json_num(out_peak_dbfs),
@@ -2094,8 +2205,9 @@ fn handle_post_preview(
             rendered.synth.limited_samples,
             rendered.synth.over_0dbfs_samples,
             post_null_json,
+            warnings_json,
             serialize_num_array(&hist_vals),
-            serialize_layer_histograms(&layer_hists),
+            layer_hists_header,
             json_num(ratios_vals[0]),
             json_num(ratios_vals[1]),
             json_num(ratios_vals[2]),
@@ -3299,10 +3411,9 @@ fn compose_and_sculpt(
     state: &WorkbenchState,
     json: &JsonValue,
 ) -> Result<PreparedSculpt, (u16, &'static str, String)> {
-    let mode = json
-        .get("mode")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("single");
+    let mode_str = json.get("mode").and_then(JsonValue::as_str);
+    let explicit_single = mode_str.is_some_and(|m| m.eq_ignore_ascii_case("single"));
+    let explicit_chimera = mode_str.is_some_and(|m| m.eq_ignore_ascii_case("chimera"));
     let host_id = json
         .get("host_id")
         .or_else(|| json.get("slot"))
@@ -3323,6 +3434,9 @@ fn compose_and_sculpt(
     let has_params = json
         .get("params")
         .is_some_and(|v| !matches!(v, JsonValue::Null));
+    let has_chimera = json
+        .get("chimera")
+        .is_some_and(|v| !matches!(v, JsonValue::Null));
     let mut sculpt_params = SculptParams::default();
     let mut chimera_base: Option<ChimeraParams> = None;
 
@@ -3337,18 +3451,54 @@ fn compose_and_sculpt(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(r_name) = recipe_name {
-        if let Some(rec) = find_chimera_recipe(r_name) {
-            sculpt_params = rec.params;
-            chimera_base = Some(rec.chimera);
-        } else if !has_params
-            || !(r_name.eq_ignore_ascii_case("single") || r_name.eq_ignore_ascii_case("chimera"))
-        {
-            return Err((
-                400,
-                "Bad Request",
-                format!("Unknown chimera recipe '{r_name}'"),
-            ));
+    if !has_params && !has_chimera && recipe_name.is_none() && preset_name.is_none() {
+        let active_patch_json = state
+            .active_patch
+            .lock()
+            .map_err(|_| {
+                (
+                    500,
+                    "Internal Server Error",
+                    "Patch lock poisoned".to_string(),
+                )
+            })?
+            .clone();
+        if let Some(patch_str) = active_patch_json {
+            if let Ok((p, c)) = parse_sculpt_patch_json(&patch_str) {
+                sculpt_params = p;
+                if !explicit_single {
+                    chimera_base = c;
+                }
+            }
+        }
+    } else if !explicit_single {
+        if let Some(r_name) = recipe_name {
+            if let Some(rec) = find_chimera_recipe(r_name) {
+                sculpt_params = rec.params;
+                chimera_base = Some(rec.chimera);
+            } else if !has_params
+                || !(r_name.eq_ignore_ascii_case("single")
+                    || r_name.eq_ignore_ascii_case("chimera"))
+            {
+                return Err((
+                    400,
+                    "Bad Request",
+                    format!("Unknown chimera recipe '{r_name}'"),
+                ));
+            }
+        } else if let Some(p_name) = preset_name {
+            let is_placeholder =
+                p_name.eq_ignore_ascii_case("single") || p_name.eq_ignore_ascii_case("chimera");
+            if is_placeholder && has_params {
+                // Legacy UI mode placeholder when explicit params are provided.
+            } else if let Some(p) = find_preset(p_name) {
+                sculpt_params = p.params;
+            } else if let Some(rec) = find_chimera_recipe(p_name) {
+                sculpt_params = rec.params;
+                chimera_base = Some(rec.chimera);
+            } else if !has_params || !is_placeholder {
+                return Err((400, "Bad Request", format!("Unknown preset '{p_name}'")));
+            }
         }
     } else if let Some(p_name) = preset_name {
         let is_placeholder =
@@ -3357,12 +3507,13 @@ fn compose_and_sculpt(
             // Legacy UI mode placeholder when explicit params are provided.
         } else if let Some(p) = find_preset(p_name) {
             sculpt_params = p.params;
-        } else if let Some(rec) = find_chimera_recipe(p_name) {
-            sculpt_params = rec.params;
-            chimera_base = Some(rec.chimera);
-        } else if !has_params || !is_placeholder {
+        } else if (!has_params || !is_placeholder) && find_chimera_recipe(p_name).is_none() {
             return Err((400, "Bad Request", format!("Unknown preset '{p_name}'")));
         }
+    }
+
+    if explicit_single {
+        chimera_base = None;
     }
 
     if let Some(params_val) = json.get("params") {
@@ -3401,6 +3552,9 @@ fn compose_and_sculpt(
 
     clamp_sculpt_params(&mut sculpt_params);
 
+    let want_chimera =
+        !explicit_single && (explicit_chimera || chimera_base.is_some() || has_chimera);
+
     let (host_anatomy, host_dry, host_label, donor_info) = {
         let guard = state.slots.lock().map_err(|_| {
             (
@@ -3416,7 +3570,7 @@ fn compose_and_sculpt(
                 format!("Host slot '{host_id}' is not loaded. Analyze or upload audio first."),
             )
         })?;
-        let donor = if mode.eq_ignore_ascii_case("chimera") || chimera_base.is_some() {
+        let donor = if want_chimera {
             Some(
                 guard
                     .get(donor_id)
@@ -3554,6 +3708,57 @@ fn sanitize_stem_token(raw: &str, fallback: &str) -> String {
     }
 }
 
+fn bound_lineage(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.to_string();
+    }
+    let hops: Vec<&str> = raw.split(" -> ").collect();
+    if hops.len() > 1 {
+        let prefix = "… -> ";
+        let prefix_len = prefix.chars().count();
+        let mut kept: Vec<&str> = Vec::new();
+        let mut used = prefix_len;
+        for &hop in hops.iter().rev() {
+            let hop_len = hop.chars().count();
+            let extra = if kept.is_empty() {
+                hop_len
+            } else {
+                hop_len + 4
+            };
+            if used + extra <= max_chars {
+                kept.push(hop);
+                used += extra;
+            } else {
+                break;
+            }
+        }
+        if !kept.is_empty() {
+            kept.reverse();
+            return format!("{prefix}{}", kept.join(" -> "));
+        }
+    }
+    let tail_budget = max_chars.saturating_sub(1);
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() > tail_budget {
+        let tail: String = chars[chars.len() - tail_budget..].iter().collect();
+        return format!("…{tail}");
+    }
+    raw.to_string()
+}
+
+fn collect_sculpt_warnings(params: &SculptParams) -> Vec<&'static str> {
+    let n = &params.nonlinear;
+    let has_squeeze = n.squeeze_amount > 0.0
+        || n.body_squeeze.is_some_and(|v| v > 0.0)
+        || n.hits_squeeze.is_some_and(|v| v > 0.0)
+        || n.dust_squeeze.is_some_and(|v| v > 0.0);
+    if has_squeeze && n.squeeze_ratio <= 1.0 {
+        vec!["squeeze > 0 has no effect when squeeze_ratio is 1.0:1"]
+    } else {
+        Vec::new()
+    }
+}
+
 fn build_smart_export_filename(
     exports_dir: &Path,
     raw: &str,
@@ -3593,19 +3798,11 @@ fn build_smart_export_filename(
             Some(mt) => format!("{subject_stem}_{preset_stem}_{mt}_{depth_tag}"),
             None => format!("{subject_stem}_{preset_stem}_{depth_tag}"),
         };
-        let first = format!("{base}.wav");
-        if !exports_dir.join(&first).exists() {
-            return first;
-        }
-        for idx in 1..10_000 {
-            let candidate = format!("{base}_{idx:02}.wav");
-            if !exports_dir.join(&candidate).exists() {
-                return candidate;
-            }
-        }
-        return first;
+        return collision_safe_filename(exports_dir, &base, "wav");
     }
-    sanitize_export_filename(raw, preset_tag, depth)
+    let cleaned = sanitize_export_filename(raw, preset_tag, depth);
+    let stem = cleaned.strip_suffix(".wav").unwrap_or(&cleaned);
+    collision_safe_filename(exports_dir, stem, "wav")
 }
 
 fn sanitize_export_filename(raw: &str, mode: &str, depth: ExportBitDepth) -> String {
@@ -3635,13 +3832,15 @@ fn sanitize_export_filename(raw: &str, mode: &str, depth: ExportBitDepth) -> Str
             ExportBitDepth::Float32 => "32f",
         };
         format!("sacredwaves_{mode}_{depth_tag}_{ts}")
-    } else if let Some(stripped) = clean
-        .strip_suffix(".wav")
-        .or_else(|| clean.strip_suffix(".WAV"))
-    {
-        stripped.trim().to_string()
     } else {
-        clean
+        let lower = clean.to_ascii_lowercase();
+        if lower.ends_with(".wav") {
+            clean[..clean.len() - 4].trim().to_string()
+        } else if lower.ends_with(".json") {
+            clean[..clean.len() - 5].trim().to_string()
+        } else {
+            clean
+        }
     };
 
     let final_stem = if stem.is_empty() {
@@ -4097,13 +4296,24 @@ fn json_num(v: f64) -> String {
 }
 
 fn send_json_ok(stream: &mut TcpStream, json: &str) -> Result<(), SculptError> {
+    send_json_ok_with_headers(stream, json, &[])
+}
+
+fn send_json_ok_with_headers(
+    stream: &mut TcpStream,
+    json: &str,
+    extra_headers: &[(&str, &str)],
+) -> Result<(), SculptError> {
+    let mut headers = Vec::with_capacity(1 + extra_headers.len());
+    headers.push(("Cache-Control", "no-store"));
+    headers.extend_from_slice(extra_headers);
     send_response(
         stream,
         200,
         "OK",
         "application/json; charset=utf-8",
         json.as_bytes(),
-        &[("Cache-Control", "no-store")],
+        &headers,
         true,
     )
 }
@@ -5884,6 +6094,251 @@ mod tests {
         assert!(
             bf_chim.contains("host") && bf_chim.contains("donor"),
             "got {bf_chim}"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn round5_patch_sync_single_guard_headers_collision_lineage_and_warnings() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sacredwaves_wb_r5_m2_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let (addr, _state) = start_test_server(&tmp_dir);
+
+        // 1. EXPOSE_HEADERS & initial X-Active-Patch-Version == 0
+        let (h_health0, _) =
+            http_exchange(addr, b"GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let expose = header_value(&h_health0, "Access-Control-Expose-Headers").unwrap();
+        for h in [
+            "X-Layer-Histograms",
+            "X-Active-Patch-Version",
+            "X-Sculpt-Warnings",
+        ] {
+            assert!(
+                expose.contains(h),
+                "missing {h} in EXPOSE_HEADERS: {expose}"
+            );
+        }
+        assert_eq!(
+            header_value(&h_health0, "X-Active-Patch-Version"),
+            Some("0")
+        );
+
+        let (h_gp0, _) = http_exchange(addr, b"GET /api/patch HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert_eq!(header_value(&h_gp0, "X-Active-Patch-Version"), Some("0"));
+
+        // Analyze host only (donor not yet loaded)
+        let (h_a, _) = post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner1","slot":"host","max_seconds":0.3}"#,
+        );
+        assert!(h_a.starts_with("HTTP/1.1 200 OK"));
+
+        // 2. POST /api/patch increments version, supports named preset & recipe & partial merge
+        let (h_p1, b_p1) = post_json(
+            addr,
+            "/api/patch",
+            br#"{"preset":"02_inharmonic_glass_bell","params":{"output_gain_db":-2.0}}"#,
+        );
+        assert!(h_p1.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(header_value(&h_p1, "X-Active-Patch-Version"), Some("1"));
+        let p1 = SculptParams::from_json(std::str::from_utf8(&b_p1).unwrap()).unwrap();
+        assert!((p1.macros.dispersion_stretch - 2.15).abs() < 1e-12);
+        assert!((p1.output_gain_db - (-2.0)).abs() < 1e-12);
+
+        // Partial update merges onto active_patch and increments version to 2
+        let (h_p2, b_p2) = post_json(
+            addr,
+            "/api/patch",
+            br#"{"macros":{"pitch_shift_semitones":3.0}}"#,
+        );
+        assert!(h_p2.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(header_value(&h_p2, "X-Active-Patch-Version"), Some("2"));
+        let p2 = SculptParams::from_json(std::str::from_utf8(&b_p2).unwrap()).unwrap();
+        assert!((p2.macros.dispersion_stretch - 2.15).abs() < 1e-12);
+        assert!((p2.macros.pitch_shift_semitones - 3.0).abs() < 1e-12);
+
+        // /api/preview omitting params/preset/recipe/chimera uses active_patch and emits X-Active-Patch-Version + X-Layer-Histograms
+        let (h_prev_wav, b_prev_wav) = post_json(
+            addr,
+            "/api/preview",
+            br#"{"host_id":"host","params":null,"preset":null,"recipe":null,"chimera":null}"#,
+        );
+        assert!(h_prev_wav.starts_with("HTTP/1.1 200 OK"));
+        assert!(b_prev_wav.starts_with(b"RIFF"));
+        assert_eq!(
+            header_value(&h_prev_wav, "X-Active-Patch-Version"),
+            Some("2")
+        );
+        let lh_hdr = header_value(&h_prev_wav, "X-Layer-Histograms").expect("X-Layer-Histograms");
+        let lh_parsed = parse_json(lh_hdr).unwrap();
+        assert_eq!(
+            lh_parsed
+                .get("tonal")
+                .and_then(JsonValue::as_array)
+                .unwrap()
+                .len(),
+            48
+        );
+
+        // 3. Recipe via POST /api/patch -> omitted mode requires Donor; explicit mode=="single" guards against Donor
+        let (h_p3, _) = post_json(addr, "/api/patch", br#"{"recipe":"body_x_drum_hits"}"#);
+        assert!(h_p3.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(header_value(&h_p3, "X-Active-Patch-Version"), Some("3"));
+
+        let (h_no_donor, _) = post_json(addr, "/api/preview", br#"{"host_id":"host"}"#);
+        assert!(
+            h_no_donor.starts_with("HTTP/1.1 400"),
+            "omitted mode should use active_patch chimera and require donor: {h_no_donor}"
+        );
+
+        // Explicit mode=="single" with lingering recipe in preset/recipe/active_patch succeeds without Donor!
+        let (h_single1, _) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"mode":"single","host_id":"host","preset":"body_x_drum_hits","chimera":null}"#,
+        );
+        assert!(h_single1.starts_with("HTTP/1.1 200 OK"), "{h_single1}");
+        assert!(header_value(&h_single1, "X-Layer-Histograms").is_some());
+
+        let (h_single2, _) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"mode":"single","host_id":"host","recipe":"body_x_drum_hits","chimera":{"body_from_donor":1.0}}"#,
+        );
+        assert!(h_single2.starts_with("HTTP/1.1 200 OK"), "{h_single2}");
+
+        let (h_single3, _) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"mode":"single","host_id":"host"}"#,
+        );
+        assert!(h_single3.starts_with("HTTP/1.1 200 OK"), "{h_single3}");
+
+        // Load donor and verify omitted mode with {"chimera": ...} or {"recipe": ...} works
+        post_json(
+            addr,
+            "/api/analyze",
+            br#"{"path":"demo:corner2","slot":"donor","max_seconds":0.3}"#,
+        );
+        let (h_chim_omit, _) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"host_id":"host","chimera":{"body_from_donor":0.5}}"#,
+        );
+        assert!(h_chim_omit.starts_with("HTTP/1.1 200 OK"));
+
+        // 4. Squeeze ratio no-op warning (P08)
+        let (h_warn_wav, _) = post_json(
+            addr,
+            "/api/preview",
+            br#"{"mode":"single","host_id":"host","params":{"nonlinear":{"squeeze_amount":0.5,"squeeze_ratio":1.0}}}"#,
+        );
+        assert!(h_warn_wav.starts_with("HTTP/1.1 200 OK"));
+        let w_hdr =
+            header_value(&h_warn_wav, "X-Sculpt-Warnings").expect("missing X-Sculpt-Warnings");
+        assert!(w_hdr.contains("squeeze_ratio is 1.0:1"), "got: {w_hdr}");
+
+        let (h_warn_tel, b_warn_tel) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"mode":"single","host_id":"host","params":{"nonlinear":{"body_squeeze":0.4,"squeeze_ratio":1.0}}}"#,
+        );
+        assert!(header_value(&h_warn_tel, "X-Sculpt-Warnings").is_some());
+        let tel_w = parse_json(std::str::from_utf8(&b_warn_tel).unwrap()).unwrap();
+        let warn_arr = tel_w.get("warnings").and_then(JsonValue::as_array).unwrap();
+        assert_eq!(warn_arr.len(), 1);
+        assert!(warn_arr[0]
+            .as_str()
+            .unwrap()
+            .contains("squeeze_ratio is 1.0:1"));
+
+        let (h_nowarn, b_nowarn) = post_json(
+            addr,
+            "/api/preview?telemetry=json",
+            br#"{"mode":"single","host_id":"host","params":{"nonlinear":{"squeeze_amount":0.5,"squeeze_ratio":2.5}}}"#,
+        );
+        assert!(header_value(&h_nowarn, "X-Sculpt-Warnings").is_none());
+        let tel_nw = parse_json(std::str::from_utf8(&b_nowarn).unwrap()).unwrap();
+        assert_eq!(
+            tel_nw
+                .get("warnings")
+                .and_then(JsonValue::as_array)
+                .unwrap()
+                .len(),
+            0
+        );
+
+        // 5. Custom filename collision safety (P18)
+        let (_, b_ce1) = post_json(
+            addr,
+            "/api/export",
+            br#"{"mode":"single","host_id":"host","filename":"custom_take.wav","bit_depth":24}"#,
+        );
+        let (_, b_ce2) = post_json(
+            addr,
+            "/api/export",
+            br#"{"mode":"single","host_id":"host","filename":"custom_take.json","bit_depth":24}"#,
+        );
+        let (_, b_ce3) = post_json(
+            addr,
+            "/api/export",
+            br#"{"mode":"single","host_id":"host","filename":"custom_take","bit_depth":24}"#,
+        );
+        let cf1 = parse_json(std::str::from_utf8(&b_ce1).unwrap())
+            .unwrap()
+            .get("filename")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .to_string();
+        let cf2 = parse_json(std::str::from_utf8(&b_ce2).unwrap())
+            .unwrap()
+            .get("filename")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .to_string();
+        let cf3 = parse_json(std::str::from_utf8(&b_ce3).unwrap())
+            .unwrap()
+            .get("filename")
+            .and_then(JsonValue::as_str)
+            .unwrap()
+            .to_string();
+        assert_eq!(cf1, "custom_take.wav");
+        assert_eq!(cf2, "custom_take_01.wav");
+        assert_eq!(cf3, "custom_take_02.wav");
+
+        // 6. Bounded bounce lineage (P28)
+        let mut last_lin = String::new();
+        for pass in 1..=6 {
+            let body = format!(
+                "{{\"mode\":\"single\",\"target_slot\":\"host\",\"host_id\":\"host\",\"label\":\"03_per_layer_squeeze_warmth_pass_{pass}\"}}"
+            );
+            let (hb, bb) = post_json(addr, "/api/bounce", body.as_bytes());
+            assert!(hb.starts_with("HTTP/1.1 200 OK"));
+            last_lin = parse_json(std::str::from_utf8(&bb).unwrap())
+                .unwrap()
+                .get("lineage")
+                .and_then(JsonValue::as_str)
+                .unwrap()
+                .to_string();
+        }
+        assert!(
+            last_lin.chars().count() <= MAX_LINEAGE_CHARS,
+            "lineage exceeded {MAX_LINEAGE_CHARS} chars ({}): {last_lin}",
+            last_lin.chars().count()
+        );
+        assert!(last_lin.starts_with("… -> "), "got: {last_lin}");
+        assert!(
+            last_lin.contains("pass_6 (#6)"),
+            "missing latest hop in: {last_lin}"
         );
 
         let _ = fs::remove_dir_all(&tmp_dir);

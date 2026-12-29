@@ -335,9 +335,9 @@ pub struct MacroControls {
     pub tonal_mix: f64,
     /// Stochastic dust gain multiplier (default `1.0`, nominal `[0.0, 2.5]`, extreme `[0.0, 6.0]`).
     pub dust_mix: f64,
-    /// Clean sub-bass lock strength `[0.0, 1.0]` (default `0.0`).
+    /// Clean sub-bass lock strength `[0.0, 1.0]` (default `0.0`); legacy alias synchronized with canonical `psycho.sub_clean_strength` (`apply_psychoacoustics` uses `sub_lock.max(sub_clean_strength)`, `merge_sculpt_patch_json` keeps both in sync).
     pub sub_lock: f64,
-    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`).
+    /// Consonance/dissonance gravity (`-1.0` sweet blend .. `+1.0` gritty clash, default `0.0`); legacy alias normalized into canonical `psycho.dissonance_gravity` (`apply_psychoacoustics` gives non-zero `dissonance_gravity` precedence, and `merge_sculpt_patch_json` canonicalizes `blend_clash = 0.0`).
     pub blend_clash: f64,
 }
 
@@ -364,7 +364,7 @@ impl Default for MacroControls {
 pub struct NonlinearParams {
     /// Per-bucket dynamic squeeze amount `[0.0, 1.0]` (default `0.0`).
     pub squeeze_amount: f64,
-    /// Squeeze compression ratio (default `1.0`, nominal `[1.0, 16.0]`, extreme `[1.0, 32.0]`).
+    /// Squeeze compression ratio (default `2.5`, nominal `[1.0, 16.0]`, extreme `[1.0, 32.0]`; `1.0` disables squeeze).
     pub squeeze_ratio: f64,
     /// Harmonic warmth saturation drive (default `0.0`, nominal `[0.0, 4.0]`, extreme `[0.0, 12.0]`).
     pub warmth_drive: f64,
@@ -406,7 +406,7 @@ impl Default for NonlinearParams {
     fn default() -> Self {
         Self {
             squeeze_amount: 0.0,
-            squeeze_ratio: 1.0,
+            squeeze_ratio: 2.5,
             warmth_drive: 0.0,
             warmth_asymmetry: 0.0,
             fracture_steps: 0.0,
@@ -431,13 +431,13 @@ impl Default for NonlinearParams {
 /// Phase 3 psychoacoustic and cochlear illusion controls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PsychoParams {
-    /// Sensory-dissonance gravity (default `0.0`, nominal `[-1.0, 1.0]`, extreme `[-3.0, 3.0]`).
+    /// Canonical sensory-dissonance gravity (default `0.0`, nominal `[-1.0, 1.0]`, extreme `[-3.0, 3.0]`); takes precedence over legacy `macros.blend_clash` when non-zero.
     pub dissonance_gravity: f64,
     /// Critical-band roughness modulation boost (default `0.0`, nominal `[0.0, 2.0]`, extreme `[0.0, 4.0]`).
     pub roughness_boost: f64,
     /// Sub-bass protection cutoff in Hz (default `100.0`, nominal `[40.0, 160.0]`, extreme `[28.0, 220.0]`).
     pub sub_clean_cutoff_hz: f64,
-    /// Sub-bass protection strength `[0.0, 1.0]` (default `0.0`).
+    /// Canonical sub-bass protection strength `[0.0, 1.0]` (default `0.0`); synchronized with legacy `macros.sub_lock` by `merge_sculpt_patch_json` (effective strength is `sub_lock.max(sub_clean_strength)`).
     pub sub_clean_strength: f64,
     /// Missing-fundamental harmonic synthesis (default `0.0`, nominal `[0.0, 1.0]`, extreme `[0.0, 2.0]`).
     pub missing_fundamental: f64,

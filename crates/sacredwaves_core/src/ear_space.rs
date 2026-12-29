@@ -105,14 +105,18 @@ impl CosineEarFilterbank {
                 let mut sum = 0.0;
                 let mut max_b = 0;
                 let mut max_w = -1.0;
-                for b in 0..num_bands {
-                    let dist = (e_k - band_center_erb[b]).abs();
+                for (b, (&center_erb, row)) in band_center_erb
+                    .iter()
+                    .zip(band_weights.iter_mut())
+                    .enumerate()
+                {
+                    let dist = (e_k - center_erb).abs();
                     let w = if dist < d_e {
                         0.5 * (1.0 + (PI * dist / d_e).cos())
                     } else {
                         0.0
                     };
-                    band_weights[b][k] = w;
+                    row[k] = w;
                     sum += w;
                     if w > max_w {
                         max_w = w;
@@ -213,12 +217,25 @@ impl EarFilterbank for CosineEarFilterbank {
         let half_bins = fft_size / 2;
         let has_nyquist = fft_size % 2 == 0;
 
+        let mirror_end = if has_nyquist {
+            half_bins
+        } else {
+            half_bins + 1
+        };
+        let pos_len = mirror_end - 1;
+        let neg_start = fft_size - mirror_end + 1;
+
         for frame_idx in 0..num_frames {
             let start = frame_idx * hop_size;
-            for n in 0..fft_size {
-                let w = self.window[n];
-                fft_in[n] = Complex::new(x_pad[start + n] * w, 0.0);
-                norm[start + n] += w * w;
+            for ((fft_slot, &w), (&x_val, norm_slot)) in
+                fft_in.iter_mut().zip(self.window.iter()).zip(
+                    x_pad[start..start + fft_size]
+                        .iter()
+                        .zip(norm[start..start + fft_size].iter_mut()),
+                )
+            {
+                *fft_slot = Complex::new(x_val * w, 0.0);
+                *norm_slot += w * w;
             }
 
             self.fft_forward.process(&mut fft_in);
@@ -226,15 +243,16 @@ impl EarFilterbank for CosineEarFilterbank {
             for (subband_pad, weights) in subbands_pad.iter_mut().zip(self.grid.band_weights.iter())
             {
                 band_spec[0] = fft_in[0] * weights[0];
-                let mirror_end = if has_nyquist {
-                    half_bins
-                } else {
-                    half_bins + 1
-                };
-                for k in 1..mirror_end {
-                    let w = weights[k];
-                    band_spec[k] = fft_in[k] * w;
-                    band_spec[fft_size - k] = fft_in[fft_size - k] * w;
+                let (bs_pos, bs_neg) = band_spec.split_at_mut(neg_start);
+                for ((((&w, &in_pos), &in_neg), dst_pos), dst_neg) in weights[1..mirror_end]
+                    .iter()
+                    .zip(fft_in[1..mirror_end].iter())
+                    .zip(fft_in[neg_start..fft_size].iter().rev())
+                    .zip(bs_pos[1..mirror_end].iter_mut())
+                    .zip(bs_neg[..pos_len].iter_mut().rev())
+                {
+                    *dst_pos = in_pos * w;
+                    *dst_neg = in_neg * w;
                 }
                 if has_nyquist {
                     band_spec[half_bins] = fft_in[half_bins] * weights[half_bins];
@@ -243,15 +261,16 @@ impl EarFilterbank for CosineEarFilterbank {
                 self.fft_inverse.process(&mut band_spec);
 
                 let dst = &mut subband_pad[start..start + fft_size];
-                for n in 0..fft_size {
-                    dst[n] += band_spec[n].re * inv_n * self.window[n];
+                for (dst_slot, (c, &w)) in
+                    dst.iter_mut().zip(band_spec.iter().zip(self.window.iter()))
+                {
+                    *dst_slot += c.re * inv_n * w;
                 }
             }
         }
 
         let mut out = vec![vec![0.0_f64; len]; num_bands];
-        for i in 0..len {
-            let denom = norm[pad + i];
+        for (i, &denom) in norm[pad..pad + len].iter().enumerate() {
             if denom > 1e-15 {
                 let inv_denom = 1.0 / denom;
                 for (out_band, pad_band) in out.iter_mut().zip(subbands_pad.iter()) {
@@ -266,8 +285,8 @@ impl EarFilterbank for CosineEarFilterbank {
         let mut out = vec![0.0_f64; len];
         for band in subbands {
             let n = len.min(band.len());
-            for i in 0..n {
-                out[i] += band[i];
+            for (out_slot, &b_val) in out[..n].iter_mut().zip(band[..n].iter()) {
+                *out_slot += b_val;
             }
         }
         out
@@ -281,7 +300,6 @@ impl EarFilterbank for CosineEarFilterbank {
 
         let fft_size = self.grid.fft_size;
         let hop_size = self.grid.hop_size;
-        let num_bands = self.grid.num_bands;
         let num_bins = fft_size / 2 + 1;
         let inv_n = 1.0 / (fft_size as f64);
         let (pad, num_frames, buf_len, x_pad) = self.padded_framing(pcm);
@@ -294,14 +312,26 @@ impl EarFilterbank for CosineEarFilterbank {
 
         let half_bins = fft_size / 2;
         let has_nyquist = fft_size % 2 == 0;
+        let mirror_end = if has_nyquist {
+            half_bins
+        } else {
+            half_bins + 1
+        };
+        let pos_len = mirror_end - 1;
+        let neg_start = fft_size - mirror_end + 1;
         let gains_empty = gains_per_band_frame.is_empty();
 
         for frame_idx in 0..num_frames {
             let start = frame_idx * hop_size;
-            for n in 0..fft_size {
-                let w = self.window[n];
-                fft_buf[n] = Complex::new(x_pad[start + n] * w, 0.0);
-                norm[start + n] += w * w;
+            for ((fft_slot, &w), (&x_val, norm_slot)) in
+                fft_buf.iter_mut().zip(self.window.iter()).zip(
+                    x_pad[start..start + fft_size]
+                        .iter()
+                        .zip(norm[start..start + fft_size].iter_mut()),
+                )
+            {
+                *fft_slot = Complex::new(x_val * w, 0.0);
+                *norm_slot += w * w;
             }
 
             self.fft_forward.process(&mut fft_buf);
@@ -314,7 +344,7 @@ impl EarFilterbank for CosineEarFilterbank {
                 let target_frame = clamped_sample / hop_size;
 
                 bin_gains.fill(0.0);
-                for b in 0..num_bands {
+                for (b, weights) in self.grid.band_weights.iter().enumerate() {
                     let g = if b < gains_per_band_frame.len() {
                         let band_gains = &gains_per_band_frame[b];
                         if band_gains.is_empty() {
@@ -326,24 +356,22 @@ impl EarFilterbank for CosineEarFilterbank {
                         0.0
                     };
                     if g != 0.0 {
-                        let weights = &self.grid.band_weights[b];
-                        for k in 0..num_bins {
-                            bin_gains[k] += g * weights[k];
+                        for (bg, &w) in bin_gains.iter_mut().zip(weights.iter()) {
+                            *bg += g * w;
                         }
                     }
                 }
             }
 
             fft_buf[0] *= bin_gains[0];
-            let mirror_end = if has_nyquist {
-                half_bins
-            } else {
-                half_bins + 1
-            };
-            for k in 1..mirror_end {
-                let g = bin_gains[k];
-                fft_buf[k] *= g;
-                fft_buf[fft_size - k] *= g;
+            let (fb_pos, fb_neg) = fft_buf.split_at_mut(neg_start);
+            for ((&g, pos_slot), neg_slot) in bin_gains[1..mirror_end]
+                .iter()
+                .zip(fb_pos[1..mirror_end].iter_mut())
+                .zip(fb_neg[..pos_len].iter_mut().rev())
+            {
+                *pos_slot *= g;
+                *neg_slot *= g;
             }
             if has_nyquist {
                 fft_buf[half_bins] *= bin_gains[half_bins];
@@ -352,16 +380,19 @@ impl EarFilterbank for CosineEarFilterbank {
             self.fft_inverse.process(&mut fft_buf);
 
             let dst = &mut out_pad[start..start + fft_size];
-            for n in 0..fft_size {
-                dst[n] += fft_buf[n].re * inv_n * self.window[n];
+            for (dst_slot, (c, &w)) in dst.iter_mut().zip(fft_buf.iter().zip(self.window.iter())) {
+                *dst_slot += c.re * inv_n * w;
             }
         }
 
         let mut out = vec![0.0_f64; len];
-        for i in 0..len {
-            let denom = norm[pad + i];
+        for (out_slot, (&out_v, &denom)) in out.iter_mut().zip(
+            out_pad[pad..pad + len]
+                .iter()
+                .zip(norm[pad..pad + len].iter()),
+        ) {
             if denom > 1e-15 {
-                out[i] = out_pad[pad + i] / denom;
+                *out_slot = out_v / denom;
             }
         }
         out
@@ -402,13 +433,15 @@ mod tests {
         assert_eq!(grid.num_bands, 48);
         assert_eq!(grid.band_weights.len(), 48);
         let num_bins = 2048 / 2 + 1;
-        for k in 0..num_bins {
-            let mut sum = 0.0;
-            for b in 0..48 {
-                let w = grid.band_weights[b][k];
+        let mut col_sums = vec![0.0_f64; num_bins];
+        for bw in &grid.band_weights {
+            assert_eq!(bw.len(), num_bins);
+            for (sum_slot, &w) in col_sums.iter_mut().zip(bw.iter()) {
                 assert!(w >= 0.0);
-                sum += w;
+                *sum_slot += w;
             }
+        }
+        for (k, &sum) in col_sums.iter().enumerate() {
             assert!((sum - 1.0).abs() < 1e-14, "bin {k} sum = {sum}");
         }
     }

@@ -546,7 +546,7 @@ fn decode_with_symphonia(
         )
         .map_err(|e| match e {
             SymphoniaError::Unsupported(_) => SculptError::Decode(
-                "unrecognized or unsupported audio format; supported extensions: .wav, .m4a, .flac, .aif, .aiff, .mp3, .caf, .aac, .ogg, .opus"
+                "unrecognized or unsupported audio format; supported extensions: .wav, .m4a, .mp4, .flac, .aif, .aiff, .mp3, .caf, .aac, .ogg, .opus"
                     .to_string(),
             ),
             other => SculptError::Decode(other.to_string()),

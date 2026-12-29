@@ -45,6 +45,8 @@ print_next_steps() {
     *)
       echo "note: add $installed_dir to PATH if 'sacredwaves' is not found:"
       echo "  export PATH=\"$installed_dir:\$PATH\""
+      echo "To persist across terminal sessions:"
+      echo "  echo 'export PATH=\"$installed_dir:\$PATH\"' >> ~/.zshrc  # or ~/.bashrc"
       ;;
   esac
   echo "Installed sacredwaves. Try:"
@@ -128,12 +130,13 @@ REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 CLI_MANIFEST="$REPO_ROOT/crates/sacredwaves_cli/Cargo.toml"
 
 if [ ! -f "$CLI_MANIFEST" ]; then
-  echo "error: expected CLI crate manifest at $CLI_MANIFEST" >&2
-  exit 1
+  echo "note: no local repository checkout at $REPO_ROOT; installing from GitHub via Cargo..."
+  echo "Note: the first release build compiles dependencies and typically takes ~45-60s."
+  cargo install --git https://github.com/clintburgos/sacredwaves2 sacredwaves_cli
+else
+  echo "Building and installing sacredwaves CLI from $REPO_ROOT..."
+  echo "Note: the first release build compiles dependencies and typically takes ~45-60s."
+  cargo install --path "$REPO_ROOT/crates/sacredwaves_cli"
 fi
-
-echo "Building and installing sacredwaves CLI from $REPO_ROOT..."
-echo "Note: the first release build compiles dependencies and typically takes ~45-60s."
-cargo install --path "$REPO_ROOT/crates/sacredwaves_cli"
 
 print_next_steps "$CARGO_BIN"

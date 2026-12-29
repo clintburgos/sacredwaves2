@@ -3,8 +3,10 @@
 use std::f64::consts::PI;
 use std::path::PathBuf;
 
-use sacredwaves_core::audio_io::{encode_wav_bytes, load_audio, load_audio_bytes};
-use sacredwaves_core::presets::builtin_presets;
+use sacredwaves_core::audio_io::{
+    encode_wav_bytes, load_audio, load_audio_bytes, trim_audio_seconds,
+};
+use sacredwaves_core::presets::{builtin_presets, find_preset};
 use sacredwaves_core::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams,
     CoherentSynthesizer, DefaultChimeraComposer, DefaultMacroExtractor,
@@ -285,14 +287,14 @@ fn verify_corner_presets_and_layers(
     );
 
     // Verify every pair of distinct presets produces differentiated audio.
-    for i in 0..rendered.len() {
-        for j in (i + 1)..rendered.len() {
-            let diff = normalized_l2_distance(&rendered[i].1, &rendered[j].1);
+    for (i, ri) in rendered.iter().enumerate() {
+        for rj in &rendered[i + 1..] {
+            let diff = normalized_l2_distance(&ri.1, &rj.1);
             assert!(
                 diff > 1e-3,
                 "[{name}] presets {} and {} are insufficiently differentiated (diff={diff:.6})",
-                rendered[i].0,
-                rendered[j].0
+                ri.0,
+                rj.0
             );
         }
     }
@@ -483,4 +485,68 @@ fn torture_suite_four_corner_fixtures_fast_slice() {
     }
 
     verify_chimeras_and_extreme(&anatomies, &operator, &composer, &synth);
+}
+
+#[test]
+fn regression_torture_suite_includes_hits_only() {
+    let presets = builtin_presets();
+    for slug in ["05_body_only", "06b_hits_only", "06_dust_only"] {
+        assert!(
+            presets.iter().any(|p| p.slug == slug),
+            "builtin_presets missing {slug}"
+        );
+    }
+    assert!(
+        spec_presets()
+            .iter()
+            .any(|(slug, _)| *slug == "06b_hits_only"),
+        "spec_presets missing 06b_hits_only"
+    );
+
+    for (alias, expected_slug) in [
+        ("06b_hits_only", "06b_hits_only"),
+        ("hits_only", "06b_hits_only"),
+        ("transients_only", "06b_hits_only"),
+        ("06b", "06b_hits_only"),
+        ("05_body_only", "05_body_only"),
+        ("body_only", "05_body_only"),
+        ("06_dust_only", "06_dust_only"),
+        ("dust_only", "06_dust_only"),
+    ] {
+        let resolved =
+            find_preset(alias).unwrap_or_else(|| panic!("find_preset({alias}) failed to resolve"));
+        assert_eq!(resolved.slug, expected_slug);
+        assert_eq!(
+            SculptParams::from_preset(alias).unwrap(),
+            resolved.params,
+            "SculptParams::from_preset({alias}) mismatch"
+        );
+    }
+
+    let hits_params = SculptParams::from_preset("hits_only").unwrap();
+    assert_eq!(hits_params.macros.tonal_mix, 0.0);
+    assert_eq!(hits_params.macros.hit_punch, 1.0);
+    assert_eq!(hits_params.macros.dust_mix, 0.0);
+
+    let buf = trim_audio_seconds(&load_audio("demo:corner1_percussive").unwrap(), Some(1.0));
+    let anat = DefaultMorphologyDecomposer::new().decompose(&buf).unwrap();
+    let op = UnifiedAnatomyOperator::new();
+    let syn = PhaseCoherentSynthesizer::new();
+
+    let body_out = syn.synthesize(
+        &op.apply(&anat, &SculptParams::from_preset("body_only").unwrap()),
+        1.0,
+    );
+    let hits_out = syn.synthesize(&op.apply(&anat, &hits_params), 1.0);
+    let dust_out = syn.synthesize(
+        &op.apply(&anat, &SculptParams::from_preset("dust_only").unwrap()),
+        1.0,
+    );
+    assert!(
+        buffer_rms(&hits_out) > 1e-4,
+        "hits_only output unexpectedly silent"
+    );
+    assert!(normalized_l2_distance(&body_out, &hits_out) > 0.05);
+    assert!(normalized_l2_distance(&hits_out, &dust_out) > 0.05);
+    assert!(normalized_l2_distance(&body_out, &dust_out) > 0.05);
 }

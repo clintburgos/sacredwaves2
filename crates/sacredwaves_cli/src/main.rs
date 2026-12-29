@@ -306,10 +306,20 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 fn closest_match<'a>(query: &str, candidates: &[&'a str], max_dist: usize) -> Option<&'a str> {
     let q = query.to_ascii_lowercase();
+    let q_len = q.chars().count();
+    let len_cap = match q_len {
+        0..=2 => 0,
+        3..=4 => 1,
+        5..=7 => 2,
+        _ => 3,
+    };
+    let effective_max = max_dist.min(len_cap);
     let mut best: Option<(&'a str, usize)> = None;
     for &cand in candidates {
-        let d = levenshtein(&q, &cand.to_ascii_lowercase());
-        if d <= max_dist {
+        let c_lower = cand.to_ascii_lowercase();
+        let c_len = c_lower.chars().count();
+        let d = levenshtein(&q, &c_lower);
+        if d <= effective_max && d < q_len.min(c_len) {
             match best {
                 Some((_, best_d)) if d >= best_d => {}
                 _ => best = Some((cand, d)),
@@ -505,14 +515,14 @@ USAGE:
     sacredwaves <COMMAND> [OPTIONS]
 
 COMMANDS:
-    analyze         Decompose audio into 3-morphology IR and print macro telemetry
-    sculpt          Apply preset, JSON patch, and macro/nonlinear/psychoacoustic sculpting
-    chimera         Cross-graft donor morphology onto host audio with full sculpting
+    analyze         Split audio into Body, Hits, and Dust layers and print musical telemetry
+    sculpt          Sculpt Body, Hits, and Dust with presets, JSON patches, and studio FX
+    chimera         Blend Body, Hits, and Dust from a Donor sound onto a Host sound
     presets         List built-in presets/recipes or inspect a specific preset
     stems           Decompose audio and export Body, Hits, and Dust WAV stems
     demo            Render the 5-file built-in demo showcase (< 3s, no files needed)
     torture-suite   Render the 4-corner benchmark suite + manifest.json
-    inspect-ir      Inspect a saved SWIR0001 3-morphology IR cache file
+    inspect-ir      Inspect a saved SWIR0001 Body, Hits, and Dust cache file
     serve           Start the local zero-framework HTTP workbench server
     help            Show top-level or per-subcommand help
     version         Print version information
@@ -539,14 +549,59 @@ EXIT CODES:
     );
 }
 
+fn cli_flag_for_param(name: &str) -> &'static str {
+    match name {
+        "pitch_shift_erb" => "--pitch-erb",
+        "pitch_shift_semitones" => "--pitch-semitones",
+        "dispersion_stretch" => "--dispersion",
+        "time_stretch" => "--time-stretch",
+        "tone_body_tilt" => "--tone-tilt",
+        "micro_drift_scale" => "--micro-drift",
+        "hit_punch" => "--punch",
+        "tonal_mix" => "--tonal-mix",
+        "dust_mix" => "--dust-mix",
+        "squeeze_amount" => "--squeeze",
+        "squeeze_ratio" => "--squeeze-ratio",
+        "warmth_drive" => "--warmth",
+        "warmth_asymmetry" => "--asymmetry / --warmth-bias",
+        "fracture_steps" => "--fracture",
+        "transient_duck_tonal" => "--duck",
+        "tonal_excite_dust" => "--shimmer",
+        "tonal_nonlinear" => "--tonal-nl",
+        "transient_nonlinear" => "--transient-nl",
+        "dust_nonlinear" => "--dust-nl",
+        "duck_dust" => "--duck-dust",
+        "duck_release_ms" => "--duck-release-ms",
+        "body_squeeze" => "--body-squeeze",
+        "hits_squeeze" => "--hits-squeeze",
+        "dust_squeeze" => "--dust-squeeze",
+        "body_warmth" => "--body-warmth",
+        "hits_warmth" => "--hits-warmth",
+        "dust_warmth" => "--dust-warmth",
+        "dissonance_gravity" => "--dissonance",
+        "roughness_boost" => "--roughness",
+        "sub_clean_cutoff_hz" => "--sub-clean-cutoff",
+        "sub_clean_strength" => "--sub-clean",
+        "missing_fundamental" => "--missing-fund",
+        "output_gain_db" => "--output-gain-db",
+        _ => "(none)",
+    }
+}
+
 fn format_ranges_table() -> String {
     let normal = presets::parameter_ranges(false);
     let extreme = presets::parameter_ranges(true);
-    let mut out = String::from("PARAMETER RANGES (nominal -> --extreme):\n");
+    let mut out = String::from("PARAMETER RANGES (JSON key | CLI flag | nominal -> --extreme):\n");
     for (n, e) in normal.iter().zip(extreme.iter()) {
         out.push_str(&format!(
-            "    {:<22} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
-            n.name, n.min, n.max, e.min, e.max, n.step
+            "    {:<22} {:<29} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
+            n.name,
+            cli_flag_for_param(n.name),
+            n.min,
+            n.max,
+            e.min,
+            e.max,
+            n.step
         ));
     }
     out
@@ -620,11 +675,15 @@ OPTIONS:
     --write-patch <file|->     Write resolved SculptParams JSON patch (or '-' for stdout)
     --export-stems <dir>       Also export *_body.wav, *_hits.wav, *_dust.wav stems
     --stem-prefix <prefix>     Override stem filename prefix (default: -o stem or input stem)
+    --layers <list|all>        Non-destructively keep comma-separated layers (body,hits,dust,all)
+    --only-body                Non-destructively isolate Body layer (alias for --solo body)
+    --only-hits                Non-destructively isolate Hits layer (alias for --solo hits)
+    --only-dust                Non-destructively isolate Dust layer (alias for --solo dust)
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
     --fft-size 2048|4096       STFT window size (default: 2048)
-    --save-ir <file>           Save decomposed SoundAnatomy IR cache (single input only)
-    --load-ir <file>           Skip audio load/decompose and reuse cached SoundAnatomy IR
+    --save-ir <file>           Save decomposed Body/Hits/Dust IR cache (single input only)
+    --load-ir <file>           Skip audio load/decompose and reuse cached IR
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
     --max-seconds <f64>        Trim input audio (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random parameter perturbation
@@ -635,7 +694,9 @@ OPTIONS:
     --json                     Emit schema_version 1 JSON summary
     -h, --help                 Print help for sculpt
 
-PHASE 1 MACRO FLAGS (Shape Pitch, Time, Tone & Layer Mix):
+SIGNAL FLOW (Note: Stage 1 Source Blend is handled by 'sacredwaves chimera'):
+
+STAGE 2: PITCH, TIME & TONE (Design Phase 1 / Macro Lenses):
     --pitch-semitones <st>     Musical transpose in semitones (2^(st/12) Hz; respects --sub-clean)
     --pitch-erb <f64>          Perceptual ERB pitch shift (uniform auditory-scale warp; default: 0.0)
     --dispersion <f64>         Harmonic stretch: >1 bell/metallic sheen, <1 tighter harmonics (default: 1.0)
@@ -645,23 +706,29 @@ PHASE 1 MACRO FLAGS (Shape Pitch, Time, Tone & Layer Mix):
     --punch <f64>              Drum/attack transient Hits gain multiplier (default: 1.0)
     --tonal-mix <f64>          Sustained tonal Body gain multiplier (default: 1.0)
     --dust-mix <f64>           Air/breath/vinyl Dust texture gain multiplier (default: 1.0)
-    --sub-lock <f64>           Alias for --sub-clean (locks <cutoff Hz sub bass clean [0..1])
-    --blend-clash <f64>        Alias for --dissonance (sweet chord blend <0 vs gritty clash >0)
 
-PHASE 2 NONLINEAR FLAGS (Saturation, Compression, Stepping & Layer Coupling):
+STAGE 3: CHORD CLARITY & SUB-BASS LOCK (Design Phase 3 / Psychoacoustics):
+    --dissonance <f64>         Sweet chord blend (<0) vs gritty interval clash (>0) (alias: --blend-clash)
+    --roughness <f64>          Harmonic buzz & growl boost (default: 0.0)
+    --sub-clean-cutoff <hz>    Sub-bass protection frequency cutoff in Hz (default: 100.0)
+    --sub-clean <f64>          Lock <cutoff Hz sub bass clean from pitch/fx shifts [0..1] (alias: --sub-lock)
+    --sub-mono                 Fold stereo <cutoff Hz sub bass to mono phase alignment
+    --missing-fund <f64>       Synthesize upper harmonics so low bass reads on small speakers
+
+STAGE 4: PUNCH, SQUEEZE, WARMTH & GRIT (Design Phase 2 / Nonlinear Chamber):
     --squeeze <f64>            Per-band dynamic compression punch [0..1] (default: 0.0)
-    --squeeze-ratio <f64>      Squeeze compression ratio >=1.0 (default: 1.0)
+    --squeeze-ratio <f64>      Squeeze compression ratio >=1.0 (default: 2.5; 1.0 disables squeeze)
     --warmth <f64>             Analog tape/tube harmonic saturation drive (default: 0.0)
-    --asymmetry <f64>          Harmonic character: <0 tape odd warmth, >0 tube even shine [-1..1]
+    --asymmetry, --warmth-bias <f64>  Harmonic character: <0 tape odd warmth, >0 tube even shine [-1..1]
     --fracture <f64>           Digital grid stepping on pitch/level [0..1] (default: 0.0)
     --duck <f64>               Sidechain-duck sustained Body on drum Hits [0..1] (default: 0.0)
     --duck-release-ms <ms>     Sidechain ducking release time in ms (default: 120.0)
     --shimmer <f64>            Excite airy Dust from bright tonal Body [0..1] (default: 0.0)
-    --tonal-nl <f64>           Body nonlinear effect scale [0..1] (default: 1.0)
-    --transient-nl <f64>       Hits nonlinear effect scale [0..1] (default: 1.0)
+    --tonal-nl <f64>           Body FX mix scale (scales Squeeze/Warmth on Body) [0..1] (default: 1.0)
+    --transient-nl <f64>       Hits FX mix scale (scales Squeeze/Warmth on Hits) [0..1] (default: 1.0)
     --bypass-hits-fx           Bypass all Hits nonlinear FX (alias: --preserve-transients)
     --bypass-hits-squeeze      Skip Hits dynamic squeeze while keeping warmth (alias: --preserve-transient-crest)
-    --dust-nl <f64>            Dust nonlinear effect scale [0..1] (default: 1.0)
+    --dust-nl <f64>            Dust FX mix scale (scales Squeeze/Warmth on Dust) [0..1] (default: 1.0)
     --duck-dust <f64>          Sidechain-duck Dust on drum Hits [0..1] (default: 0.0)
     --body-squeeze <0..1>      Override Body-only dynamic squeeze [0..1]
     --hits-squeeze <0..1>      Override Hits-only dynamic squeeze [0..1]
@@ -670,13 +737,7 @@ PHASE 2 NONLINEAR FLAGS (Saturation, Compression, Stepping & Layer Coupling):
     --hits-warmth <f64>        Override Hits-only saturation drive
     --dust-warmth <f64>        Override Dust-only saturation drive
 
-PHASE 3 PSYCHOACOUSTIC & OUTPUT FLAGS:
-    --dissonance <f64>         Sweet harmonic pull (<0) vs gritty interval clash (>0) (alias: --blend-clash)
-    --roughness <f64>          Critical-band buzz/growl modulation boost (default: 0.0)
-    --sub-clean-cutoff <hz>    Sub-bass protection frequency cutoff in Hz (default: 100.0)
-    --sub-clean <f64>          Shield <cutoff Hz sub from pitch/fx shifts [0..1] (alias: --sub-lock)
-    --sub-mono                 Fold stereo <cutoff Hz sub bass to mono phase alignment
-    --missing-fund <f64>       Synthesize upper harmonics so low bass reads on small speakers
+STAGE 5: OUTPUT GAIN & CEILING:
     --output-gain-db <db>      Master trim dB before soft ceiling (default: 0.0)
     --bypass-ceiling           Bypass 0.9999 soft-ceiling limiter (auto-uses 32f unless --bit-depth given)
 
@@ -698,28 +759,32 @@ USAGE:
     sacredwaves chimera --load-ir <composed.ir> (-o <output.wav|-> | --out-dir <dir>) [OPTIONS]
     sacredwaves chimera --load-ir <host.ir> <donor> -o <output.wav|-> [OPTIONS]
 
-CHIMERA OPTIONS:
+STAGE 1: CHIMERA SOURCE BLEND OPTIONS (Host x Donor):
     -o, --output <path|->      Output .wav path (or '-' for stdout WAV; conflicts with --out-dir)
     --out-dir <dir>            Batch output directory for 1+ hosts against 1 donor (last arg = donor)
     --prefix <str>             Batch filename prefix when using --out-dir
     --suffix <str>             Batch filename suffix (before .wav) when using --out-dir
     --continue-on-error        Keep processing remaining batch hosts if one fails
     --recipe <name>            Curated built-in chimera recipe
-    --preset <name>            Built-in sculpt preset applied after grafting
+    --preset <name>            Built-in sculpt preset applied after blending
     --params-json <file|->     Load JSON patch (or '-' for stdin) and merge onto recipe/preset
     --write-patch <file|->     Write resolved SculptParams + ChimeraParams JSON patch (or '-')
     --export-stems <dir>       Also export *_body.wav, *_hits.wav, *_dust.wav stems
     --stem-prefix <prefix>     Override stem filename prefix (default: -o stem or host_x_donor)
+    --layers <list|all>        Non-destructively keep comma-separated layers (body,hits,dust,all)
+    --only-body                Non-destructively isolate Body layer (alias for --solo body)
+    --only-hits                Non-destructively isolate Hits layer (alias for --solo hits)
+    --only-dust                Non-destructively isolate Dust layer (alias for --solo dust)
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
     --fft-size 2048|4096       STFT window size for host & donor (default: 2048)
-    --save-ir <file>           Save composed SoundAnatomy IR cache (single host only)
+    --save-ir <file>           Save composed Body/Hits/Dust IR cache (single host only)
     --load-ir <file>           Reuse cached composed IR (0 positionals) or host IR (1 donor positional)
     --align loop|stretch|trim  Clip length alignment (default: loop)
-    --body <f64>               Optimal-transport Donor tonal envelope graft [0..1] (0=host, 1=donor envelope)
-    --drift, --donor-drift <f64>  Donor micro-drift pitch/amp contour graft [0..1] (vs --micro-drift scale)
-    --transients <f64>         Donor transient attack graft [0..1] (default: 0.0)
-    --dust <f64>               Donor stochastic dust graft [0..1] (default: 0.0)
+    --body <f64>               Blend Host tone color toward Donor color [0..1] (0=Host, 1=Donor via 1D optimal transport)
+    --drift, --donor-drift <f64>  Graft Donor vibrato/pitch-flutter contour onto Host Body [0..1] (vs --micro-drift scale)
+    --transients <f64>         Crossfade Hits (1 - t) * Host + t * Donor [0..1] (0.0=100% Host, 0.5=50/50 blend, 1.0=100% Donor replacement; default: 0.0)
+    --dust <f64>               Crossfade Dust (1 - t) * Host + t * Donor [0..1] (0.0=100% Host, 0.5=50/50 blend, 1.0=100% Donor replacement; default: 0.0)
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
     --max-seconds <f64>        Trim host/donor audio (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random perturbation
@@ -730,20 +795,21 @@ CHIMERA OPTIONS:
     --json                     Emit schema_version 1 JSON summary
     -h, --help                 Print help for chimera
 
-HOW --body & --drift WORK:
-    --body blends the Host's ERB spectral envelope toward the Donor's envelope via 1D optimal transport
-    while keeping Host harmonic track identities; --drift / --donor-drift grafts the Donor's living
-    vibrato/flutter contour onto Host tracks (whereas --micro-drift scales overall drift volatility).
+HOW CHIMERA BLENDING WORKS:
+    --body reshapes the Host's brightness & tone color toward the Donor's color (via quantile matching / 1D optimal transport)
+    while keeping the Host's pitched notes intact. --drift / --donor-drift transfers the Donor's vibrato and flutter onto Host
+    notes (whereas --micro-drift scales overall drift depth). --transients and --dust crossfade via (1 - t) * Host + t * Donor:
+    0.0 keeps 100% Host, 0.5 blends 50/50, and 1.0 replaces Host Hits/Dust completely with Donor (not additive layering).
 
-PHASE 1-3 SCULPT FLAGS (applied after chimera grafting):
+STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
     --pitch-erb <f64>, --pitch-semitones <st>, --dispersion <f64>, --time-stretch <f64>,
     --tone-tilt <f64>, --micro-drift <f64>, --punch <f64>, --tonal-mix <f64>, --dust-mix <f64>,
     --sub-lock <f64>, --blend-clash <f64>, --squeeze <f64>, --squeeze-ratio <f64>,
-    --warmth <f64>, --asymmetry <f64>, --fracture <f64>, --duck <f64>, --duck-release-ms <ms>,
-    --shimmer <f64>, --tonal-nl <f64>, --transient-nl <f64>, --bypass-hits-fx (--preserve-transients),
-    --bypass-hits-squeeze (--preserve-transient-crest), --dust-nl <f64>, --duck-dust <f64>,
-    --body-squeeze <0..1>, --hits-squeeze <0..1>, --dust-squeeze <0..1>,
-    --body-warmth <f64>, --hits-warmth <f64>, --dust-warmth <f64>,
+    --warmth <f64>, --asymmetry <f64>, --warmth-bias <f64>, --fracture <f64>, --duck <f64>,
+    --duck-release-ms <ms>, --shimmer <f64>, --tonal-nl <f64>, --transient-nl <f64>,
+    --bypass-hits-fx (--preserve-transients), --bypass-hits-squeeze (--preserve-transient-crest),
+    --dust-nl <f64>, --duck-dust <f64>, --body-squeeze <0..1>, --hits-squeeze <0..1>,
+    --dust-squeeze <0..1>, --body-warmth <f64>, --hits-warmth <f64>, --dust-warmth <f64>,
     --dissonance <f64>, --roughness <f64>, --sub-clean-cutoff <hz>, --sub-clean <f64>,
     --sub-mono, --missing-fund <f64>, --output-gain-db <db>, --bypass-ceiling
 
@@ -765,9 +831,11 @@ USAGE:
     sacredwaves presets [<slug_or_name>] [OPTIONS]
 
 OPTIONS:
+    --recipes     Show only built-in Chimera recipes
+    --all         Show both built-in sculpt presets and Chimera recipes
     --full        Print full parameter table (all presets) or all fields incl. defaults (single preset)
-    --json        Emit schema_version 1 JSON listing all presets/recipes or inspecting one
-    -q, --quiet   Print compact core preset table/data only (suppresses auxiliary sections)
+    --json        Emit schema_version 1 JSON listing presets/recipes or inspecting one
+    -q, --quiet   Print bare slugs one per line (preset slugs by default, recipe slugs with --recipes, or 'preset/recipe\\tslug' with --all)
     -h, --help    Print help for presets
 
 {}
@@ -793,11 +861,15 @@ OPTIONS:
     --preset <name>            Built-in preset applied before stem rendering
     --params-json <file|->     Load JSON patch (or '-' for stdin) and merge onto --preset
     --write-patch <file|->     Write resolved SculptParams JSON patch
+    --layers <list|all>        Export only comma-separated layers (body,hits,dust,all)
+    --only-body                Export only Body stem (alias for --solo body)
+    --only-hits                Export only Hits stem (alias for --solo hits)
+    --only-dust                Export only Dust stem (alias for --solo dust)
     --solo body|hits|dust      Export only soloed stem layer(s) (repeatable)
     --mute body|hits|dust      Omit muted stem layer(s) (repeatable)
     --fft-size 2048|4096       STFT window size (default: 2048)
-    --save-ir <file>           Save decomposed SoundAnatomy IR cache (single input only)
-    --load-ir <file>           Skip audio load/decompose and reuse cached SoundAnatomy IR
+    --save-ir <file>           Save decomposed Body/Hits/Dust IR cache (single input only)
+    --load-ir <file>           Skip audio load/decompose and reuse cached IR
     --bit-depth 16|24|32|32f|float32  Output WAV format (default: 24; auto-promotes to 32f with --bypass-ceiling)
     --max-seconds <f64>        Trim input clip before analysis (0 = full untrimmed clip)
     --mutate <0..1>            Apply deterministic random parameter perturbation
@@ -808,10 +880,11 @@ OPTIONS:
     -q, --quiet                Suppress progress lines
     -h, --help                 Print help for stems
 
-PHASE 1-3 SCULPT FLAGS:
-    Supports all sculpt Phase 1-3 flags including --pitch-erb, --pitch-semitones,
+STAGE 2-5 SCULPT FLAGS:
+    Supports all sculpt Stage 2-5 flags including --pitch-erb, --pitch-semitones,
     --sub-clean / --sub-lock, --dissonance / --blend-clash, --duck-release-ms,
-    --bypass-hits-fx (--preserve-transients), --bypass-hits-squeeze (--preserve-transient-crest),
+    --asymmetry / --warmth-bias, --bypass-hits-fx (--preserve-transients),
+    --bypass-hits-squeeze (--preserve-transient-crest),
     --body-squeeze, --hits-squeeze, --dust-squeeze, --body-warmth, --hits-warmth, --dust-warmth,
     --sub-mono, --output-gain-db, --bypass-ceiling."
         ),
@@ -1107,6 +1180,7 @@ fn parse_bit_depth(raw: &str) -> Result<ExportBitDepth, CliError> {
 
 #[derive(Default, Clone, Copy)]
 struct SoloMuteSelection {
+    explicit_layers: Option<LayerMask>,
     solo_tonal: bool,
     solo_transients: bool,
     solo_dust: bool,
@@ -1117,12 +1191,55 @@ struct SoloMuteSelection {
 
 impl SoloMuteSelection {
     fn any_set(self) -> bool {
-        self.solo_tonal
+        self.explicit_layers.is_some()
+            || self.solo_tonal
             || self.solo_transients
             || self.solo_dust
             || self.mute_tonal
             || self.mute_transients
             || self.mute_dust
+    }
+
+    fn parse_layers(&mut self, raw: &str) -> Result<(), CliError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(CliError::usage(
+                "--layers requires a comma-separated list of body, hits, dust, or all",
+                Some("example: --layers body,hits".to_string()),
+            ));
+        }
+        let mut mask = LayerMask {
+            tonal: false,
+            transients: false,
+            dust: false,
+        };
+        for part in trimmed.split(',') {
+            let tok = part.trim().to_ascii_lowercase();
+            match tok.as_str() {
+                "body" | "tonal" => mask.tonal = true,
+                "hits" | "transients" | "transient" => mask.transients = true,
+                "dust" => mask.dust = true,
+                "all" => {
+                    mask.tonal = true;
+                    mask.transients = true;
+                    mask.dust = true;
+                }
+                "" => {
+                    return Err(CliError::usage(
+                        format!("empty layer entry in --layers '{raw}'"),
+                        Some("expected comma-separated body, hits, dust, or all".to_string()),
+                    ));
+                }
+                other => {
+                    return Err(CliError::usage(
+                        format!("invalid layer '{other}' for --layers"),
+                        Some("expected comma-separated body, hits, dust, or all".to_string()),
+                    ));
+                }
+            }
+        }
+        self.explicit_layers = Some(mask);
+        Ok(())
     }
 
     fn parse_solo(&mut self, raw: &str) -> Result<(), CliError> {
@@ -1156,17 +1273,17 @@ impl SoloMuteSelection {
     }
 
     fn resolve(self, json_mask: Option<LayerMask>) -> LayerMask {
-        if self.any_set() {
-            LayerMask::from_solo_mute(
-                self.solo_tonal,
-                self.solo_transients,
-                self.solo_dust,
-                self.mute_tonal,
-                self.mute_transients,
-                self.mute_dust,
-            )
-        } else {
-            json_mask.unwrap_or_default()
+        if !self.any_set() {
+            return json_mask.unwrap_or_default();
+        }
+        let base = self.explicit_layers.unwrap_or_default();
+        let any_solo = self.solo_tonal || self.solo_transients || self.solo_dust;
+        LayerMask {
+            tonal: base.tonal && (!any_solo || self.solo_tonal) && !self.mute_tonal,
+            transients: base.transients
+                && (!any_solo || self.solo_transients)
+                && !self.mute_transients,
+            dust: base.dust && (!any_solo || self.solo_dust) && !self.mute_dust,
         }
     }
 }
@@ -1570,9 +1687,16 @@ fn format_layer_mask_json(mask: LayerMask) -> String {
 fn format_patch_json(
     params: &SculptParams,
     chimera: Option<&ChimeraParams>,
+    recipe: Option<&str>,
     mask: Option<LayerMask>,
 ) -> String {
     let mut out = String::from("{\n  \"schema_version\": 1,\n");
+    if chimera.is_some() {
+        out.push_str("  \"mode\": \"chimera\",\n");
+    }
+    if let Some(slug) = recipe {
+        out.push_str(&format!("  \"recipe\": {},\n", json_str(slug)));
+    }
     if let Some(m) = mask {
         out.push_str(&format!(
             "  \"layer_mask\": {},\n",
@@ -1593,9 +1717,10 @@ fn write_patch_target(
     target: &OutputTarget,
     params: &SculptParams,
     chimera: Option<&ChimeraParams>,
+    recipe: Option<&str>,
     mask: LayerMask,
 ) -> Result<(), CliError> {
-    let content = format_patch_json(params, chimera, Some(mask));
+    let content = format_patch_json(params, chimera, recipe, Some(mask));
     match target {
         OutputTarget::Stdout => {
             write_stdout_str(&content);
@@ -2283,7 +2408,9 @@ impl SculptOverrides {
             "--squeeze" => self.squeeze = Some(parse_f64_arg(args, i, flag)?),
             "--squeeze-ratio" => self.squeeze_ratio = Some(parse_f64_arg(args, i, flag)?),
             "--warmth" => self.warmth = Some(parse_f64_arg(args, i, flag)?),
-            "--asymmetry" => self.asymmetry = Some(parse_f64_arg(args, i, flag)?),
+            "--asymmetry" | "--warmth-bias" => {
+                self.asymmetry = Some(parse_f64_arg(args, i, flag)?);
+            }
             "--fracture" => self.fracture = Some(parse_f64_arg(args, i, flag)?),
             "--duck" => self.duck = Some(parse_f64_arg(args, i, flag)?),
             "--duck-release-ms" => self.duck_release_ms = Some(parse_f64_arg(args, i, flag)?),
@@ -2587,8 +2714,26 @@ fn export_selected_stems(
 }
 
 fn format_ir_summary_json(anatomy: &SoundAnatomy, indent: &str) -> String {
+    let mut ranked_tracks: Vec<(f64, &PartialTrack)> = anatomy
+        .tonal
+        .tracks
+        .iter()
+        .map(|tr| {
+            let energy: f64 = tr
+                .points
+                .iter()
+                .map(|p| {
+                    let a = p.amp_smooth + p.amp_drift;
+                    a * a
+                })
+                .sum();
+            (energy, tr)
+        })
+        .collect();
+    ranked_tracks.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+
     let mut tracks_arr = String::from("[");
-    for (idx, tr) in anatomy.tonal.tracks.iter().take(64).enumerate() {
+    for (idx, (_, tr)) in ranked_tracks.into_iter().take(64).enumerate() {
         if idx > 0 {
             tracks_arr.push_str(", ");
         }
@@ -2640,6 +2785,7 @@ fn format_ir_summary_json(anatomy: &SoundAnatomy, indent: &str) -> String {
         "{{\n\
 {indent}  \"format\": \"SWIR0001\",\n\
 {indent}  \"tonal_track_count\": {},\n\
+{indent}  \"tonal_tracks_sample_order\": \"descending_energy\",\n\
 {indent}  \"tonal_tracks_sample\": {},\n\
 {indent}  \"transient_event_count\": {},\n\
 {indent}  \"transient_events_sample\": {},\n\
@@ -2658,6 +2804,52 @@ fn format_ir_summary_json(anatomy: &SoundAnatomy, indent: &str) -> String {
             .map(|c| c.len())
             .unwrap_or(0)
     )
+}
+
+fn spread_label_for_erb(spread_erb: f64) -> &'static str {
+    if spread_erb < 2.5 {
+        "Narrow"
+    } else if spread_erb < 5.0 {
+        "Balanced"
+    } else {
+        "Wide"
+    }
+}
+
+fn roughness_label_for_index(roughness_index: f64) -> &'static str {
+    if roughness_index < 0.05 {
+        "Smooth"
+    } else if roughness_index < 0.15 {
+        "Mild"
+    } else {
+        "Gritty"
+    }
+}
+
+fn drift_cents_at_centroid(centroid_erb: f64, drift_erb: f64) -> i64 {
+    let base_hz = sacredwaves_core::ear_space::hz_from_erb(centroid_erb);
+    let shifted_hz = sacredwaves_core::ear_space::hz_from_erb(centroid_erb + drift_erb);
+    if base_hz > 1e-6 && shifted_hz > 1e-6 {
+        (1200.0 * (shifted_hz / base_hz).log2()).round() as i64
+    } else {
+        0
+    }
+}
+
+fn check_squeeze_ratio_warning(params: &SculptParams) -> Option<String> {
+    let n = &params.nonlinear;
+    let any_squeeze = n.squeeze_amount > 0.0
+        || n.body_squeeze.is_some_and(|v| v > 0.0)
+        || n.hits_squeeze.is_some_and(|v| v > 0.0)
+        || n.dust_squeeze.is_some_and(|v| v > 0.0);
+    if any_squeeze && n.squeeze_ratio <= 1.0 {
+        Some(
+            "warning: squeeze > 0 has no effect when squeeze_ratio is 1.0:1 (pass --squeeze-ratio > 1.0, default 2.5)"
+                .to_string(),
+        )
+    } else {
+        None
+    }
 }
 
 fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
@@ -2745,6 +2937,10 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
             format_ir_summary_json(&anatomy, "  "),
         );
     } else {
+        let spread_label = spread_label_for_erb(profile.spectral_spread_erb);
+        let drift_cents =
+            drift_cents_at_centroid(profile.mean_erb_centroid, profile.drift_volatility);
+        let roughness_label = roughness_label_for_index(profile.roughness_index);
         out_println!("IR Cache:             {}", path.display());
         out_println!(
             "Audio Format:         {} Hz, {} ch, {} samples ({:.3} s) [FFT {}, hop {}]",
@@ -2762,23 +2958,31 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
             profile.dust_energy_ratio * 100.0
         );
         out_println!(
-            "Brightness Center:    ~{:.0} Hz ({:.2} ERB)",
+            "Brightness Center:    ~{:.0} Hz ({:.2} ERB, {} spread {:.2} ERB)",
             profile.mean_centroid_hz,
-            profile.mean_erb_centroid
+            profile.mean_erb_centroid,
+            spread_label,
+            profile.spectral_spread_erb
         );
         out_println!(
             "Hits Rate:            {:.2} hits/s ({} hits)",
             profile.transient_density_hz,
             transient_count
         );
-        out_println!("Pitch Drift:          {:.4} ERB", profile.drift_volatility);
+        out_println!(
+            "Pitch Drift:          {:.4} ERB (~{}¢ wobble at centroid)",
+            profile.drift_volatility,
+            drift_cents
+        );
         if !quiet {
             out_println!(
-                "Partials & Texture:   {} tracks ({} significant, {} pts), Dust RMS {:.5}, Sub L/R corr {:.3}",
-                partial_count,
+                "Partials & Texture:   {} main harmonic tones ({} total short segments, {} pts), Dust RMS {:.5}, Roughness {:.4} ({}), Sub L/R corr {:.3}",
                 profile.significant_partial_count,
+                partial_count,
                 partial_point_count,
                 dust_rms,
+                profile.roughness_index,
+                roughness_label,
                 profile.sub_lr_correlation
             );
         }
@@ -2884,40 +3088,48 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
     let extractor = DefaultMacroExtractor::new();
     let profile = extractor.extract_summary(&anatomy);
 
-    let (ceiling_samples, identity_null_db, tonal_plus_transient_capture_db, layer_energies) =
-        if fast {
-            (0, None, None, compute_anatomy_layer_energies(&anatomy))
-        } else {
-            let synthesizer = PhaseCoherentSynthesizer::new();
-            let rebuild: SynthesizeResult = synthesizer
-                .synthesize_with_stats(&anatomy, 1.0, 0.0, true, LayerMask::default(), None)
-                .ok_or_else(|| CliError::runtime("identity synthesis failed unexpectedly", None))?;
-            let id_null = compute_identity_null_db(&audio, &rebuild.audio);
+    let parseval_layer_energies = compute_anatomy_layer_energies(&anatomy);
+    let parseval_layer_percentages = compute_layer_percentages(parseval_layer_energies);
+    let (
+        ceiling_samples,
+        identity_null_db,
+        tonal_plus_transient_capture_db,
+        layer_energies,
+        energy_estimator,
+    ) = if fast {
+        (0, None, None, parseval_layer_energies, "parseval_ir_fast")
+    } else {
+        let synthesizer = PhaseCoherentSynthesizer::new();
+        let rebuild: SynthesizeResult = synthesizer
+            .synthesize_with_stats(&anatomy, 1.0, 0.0, true, LayerMask::default(), None)
+            .ok_or_else(|| CliError::runtime("identity synthesis failed unexpectedly", None))?;
+        let id_null = compute_identity_null_db(&audio, &rebuild.audio);
 
-            let capture_res: SynthesizeResult = synthesizer
-                .synthesize_with_stats(
-                    &anatomy,
-                    1.0,
-                    0.0,
-                    true,
-                    LayerMask {
-                        tonal: true,
-                        transients: true,
-                        dust: false,
-                    },
-                    None,
-                )
-                .ok_or_else(|| {
-                    CliError::runtime("tonal+transient synthesis failed unexpectedly", None)
-                })?;
-            let capture_db = compute_identity_null_db(&audio, &capture_res.audio);
-            (
-                rebuild.ceiling_samples,
-                Some(id_null),
-                Some(capture_db),
-                rebuild.layer_energies,
+        let capture_res: SynthesizeResult = synthesizer
+            .synthesize_with_stats(
+                &anatomy,
+                1.0,
+                0.0,
+                true,
+                LayerMask {
+                    tonal: true,
+                    transients: true,
+                    dust: false,
+                },
+                None,
             )
-        };
+            .ok_or_else(|| {
+                CliError::runtime("tonal+transient synthesis failed unexpectedly", None)
+            })?;
+        let capture_db = compute_identity_null_db(&audio, &capture_res.audio);
+        (
+            rebuild.ceiling_samples,
+            Some(id_null),
+            Some(capture_db),
+            rebuild.layer_energies,
+            "time_domain_pcm",
+        )
+    };
     let layer_percentages = compute_layer_percentages(layer_energies);
     let analyze_ms = t_analyze_start.elapsed().as_millis();
 
@@ -2943,7 +3155,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             String::new()
         };
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {},\n    \"band_energy_histogram\": [{}],\n    \"band_loudness_histogram\": [{}]\n  }}{}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"energy_estimator\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"parseval_layer_energies\": [{}],\n  \"parseval_layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"profile\": {{\n    \"tonal_energy_ratio\": {},\n    \"transient_density_hz\": {},\n    \"transient_energy_ratio\": {},\n    \"dust_energy_ratio\": {},\n    \"mean_erb_centroid\": {},\n    \"mean_centroid_hz\": {},\n    \"drift_volatility\": {},\n    \"roughness_index\": {},\n    \"sub_bass_ratio\": {},\n    \"spectral_spread_erb\": {},\n    \"significant_partial_count\": {},\n    \"sub_lr_correlation\": {},\n    \"band_energy_histogram\": [{}],\n    \"band_loudness_histogram\": [{}]\n  }}{}\n}}",
             json_str(TOOL_VERSION),
             json_str(&input_label),
             ir_json,
@@ -2963,8 +3175,11 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             ceiling_samples,
             id_null_json,
             capture_json,
+            json_str(energy_estimator),
             format_json_f64_array(&layer_energies),
             format_json_f64_array(&layer_percentages),
+            format_json_f64_array(&parseval_layer_energies),
+            format_json_f64_array(&parseval_layer_percentages),
             format_per_channel_json(&metrics.per_channel, "  "),
             anatomy.grid.fft_size,
             anatomy.grid.hop_size,
@@ -2994,6 +3209,10 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             include_ir_json
         );
     } else {
+        let spread_label = spread_label_for_erb(profile.spectral_spread_erb);
+        let drift_cents =
+            drift_cents_at_centroid(profile.mean_erb_centroid, profile.drift_volatility);
+        let roughness_label = roughness_label_for_index(profile.roughness_index);
         out_println!("Input:                {input_label}");
         out_println!(
             "Audio:                {} Hz, {} ch, {} samples ({:.3} s{}) [FFT {}, hop {}]",
@@ -3022,9 +3241,10 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             profile.dust_energy_ratio * 100.0
         );
         out_println!(
-            "Brightness Center:    ~{:.0} Hz ({:.2} ERB, spread {:.2} ERB)",
+            "Brightness Center:    ~{:.0} Hz ({:.2} ERB, {} spread {:.2} ERB)",
             profile.mean_centroid_hz,
             profile.mean_erb_centroid,
+            spread_label,
             profile.spectral_spread_erb
         );
         out_println!(
@@ -3032,7 +3252,11 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             profile.transient_density_hz,
             transient_count
         );
-        out_println!("Pitch Drift:          {:.4} ERB", profile.drift_volatility);
+        out_println!(
+            "Pitch Drift:          {:.4} ERB (~{}¢ wobble at centroid)",
+            profile.drift_volatility,
+            drift_cents
+        );
         out_println!(
             "Sub-Bass (<100 Hz):   {:.1}% (L/R corr {:.3})",
             profile.sub_bass_ratio * 100.0,
@@ -3040,23 +3264,24 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
         );
         if !quiet {
             out_println!(
-                "Texture & Partials:   {} partials ({} significant, {} pts), Dust RMS {:.5}, Roughness {:.4}",
-                partial_count,
+                "Texture & Partials:   {} main harmonic tones ({} total short segments, {} pts), Dust RMS {:.5}, Roughness {:.4} ({})",
                 profile.significant_partial_count,
+                partial_count,
                 partial_point_count,
                 dust_rms,
-                profile.roughness_index
+                profile.roughness_index,
+                roughness_label
             );
             if let (Some(id_null), Some(capture_db)) =
                 (identity_null_db, tonal_plus_transient_capture_db)
             {
                 out_println!(
-                    "Model Capture / Null: Lossless Null {:.2} dB (Body+Hits capture {:.2} dB)",
+                    "3-Layer Split Accuracy: {:.2} dB difference (bit-accurate lossless rebuild; Body+Hits capture {:.2} dB)",
                     id_null,
                     capture_db
                 );
             } else {
-                out_println!("Model Capture / Null: skipped (--fast)");
+                out_println!("3-Layer Split Accuracy: skipped (--fast)");
             }
             out_println!(
                 "Timing:               decompose {} ms, total {} ms",
@@ -3170,6 +3395,10 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "--write-patch",
         "--export-stems",
         "--stem-prefix",
+        "--layers",
+        "--only-body",
+        "--only-hits",
+        "--only-dust",
         "--solo",
         "--mute",
         "--fft-size",
@@ -3196,6 +3425,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         "--squeeze-ratio",
         "--warmth",
         "--asymmetry",
+        "--warmth-bias",
         "--fracture",
         "--duck",
         "--duck-release-ms",
@@ -3301,6 +3531,13 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                     export_stems_dir = Some(validate_output_path(&raw, arg)?);
                 }
                 "--stem-prefix" => stem_prefix = Some(next_value(args, &mut i, arg)?),
+                "--layers" => {
+                    let val = next_value(args, &mut i, arg)?;
+                    solo_mute.parse_layers(&val)?;
+                }
+                "--only-body" => solo_mute.solo_tonal = true,
+                "--only-hits" => solo_mute.solo_transients = true,
+                "--only-dust" => solo_mute.solo_dust = true,
                 "--solo" => {
                     let val = next_value(args, &mut i, arg)?;
                     solo_mute.parse_solo(&val)?;
@@ -3457,6 +3694,13 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         presets::clamp_sculpt_params(&mut params);
     }
 
+    if let Some(sqz_warn) = check_squeeze_ratio_warning(&params) {
+        if !quiet {
+            eprintln!("{sqz_warn}");
+        }
+        warnings.push(sqz_warn);
+    }
+
     maybe_auto_promote_float32(
         params.bypass_ceiling,
         &mut bit_depth,
@@ -3465,7 +3709,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     );
 
     if let Some(ref patch_target) = write_patch_target_opt {
-        write_patch_target(patch_target, &params, None, mask)?;
+        write_patch_target(patch_target, &params, None, None, mask)?;
     }
 
     if let Some(ref dir) = out_dir {
@@ -3875,6 +4119,10 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--write-patch",
         "--export-stems",
         "--stem-prefix",
+        "--layers",
+        "--only-body",
+        "--only-hits",
+        "--only-dust",
         "--solo",
         "--mute",
         "--fft-size",
@@ -3906,6 +4154,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         "--squeeze-ratio",
         "--warmth",
         "--asymmetry",
+        "--warmth-bias",
         "--fracture",
         "--duck",
         "--duck-release-ms",
@@ -4018,6 +4267,13 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                     export_stems_dir = Some(validate_output_path(&raw, arg)?);
                 }
                 "--stem-prefix" => stem_prefix = Some(next_value(args, &mut i, arg)?),
+                "--layers" => {
+                    let val = next_value(args, &mut i, arg)?;
+                    solo_mute.parse_layers(&val)?;
+                }
+                "--only-body" => solo_mute.solo_tonal = true,
+                "--only-hits" => solo_mute.solo_transients = true,
+                "--only-dust" => solo_mute.solo_dust = true,
                 "--solo" => {
                     let val = next_value(args, &mut i, arg)?;
                     solo_mute.parse_solo(&val)?;
@@ -4224,6 +4480,13 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         clamp_chimera_params(&mut graft);
     }
 
+    if let Some(sqz_warn) = check_squeeze_ratio_warning(&params) {
+        if !quiet {
+            eprintln!("{sqz_warn}");
+        }
+        warnings.push(sqz_warn);
+    }
+
     maybe_auto_promote_float32(
         params.bypass_ceiling,
         &mut bit_depth,
@@ -4232,7 +4495,13 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     );
 
     if let Some(ref patch_target) = write_patch_target_opt {
-        write_patch_target(patch_target, &params, Some(&graft), mask)?;
+        write_patch_target(
+            patch_target,
+            &params,
+            Some(&graft),
+            resolved_recipe_slug.as_deref(),
+            mask,
+        )?;
     }
 
     if let Some(ref dir) = out_dir {
@@ -5175,9 +5444,30 @@ fn print_full_sculpt_params(p: &SculptParams) {
     );
 }
 
+fn build_recipes_json() -> String {
+    let all_recipes = presets::builtin_chimera_recipes();
+    let mut out = String::from("{\n  \"schema_version\": 1,\n  \"chimera_recipes\": [\n");
+    for (idx, r) in all_recipes.iter().enumerate() {
+        let comma = if idx + 1 < all_recipes.len() { "," } else { "" };
+        out.push_str(&format!(
+            "    {{\n      \"slug\": {},\n      \"name\": {},\n      \"description\": {},\n      \"recommended_host_demo\": {},\n      \"recommended_donor_demo\": {},\n      \"chimera\": {},\n      \"params\": {}\n    }}{}\n",
+            json_str(r.slug),
+            json_str(r.name),
+            json_str(r.description),
+            json_str(r.recommended_host_demo),
+            json_str(r.recommended_donor_demo),
+            presets::format_chimera_params_json(&r.chimera),
+            presets::format_sculpt_params_json(&r.params),
+            comma
+        ));
+    }
+    out.push_str("  ]\n}");
+    out
+}
+
 fn print_presets_full_table() {
     out_println!(
-        "{:<28} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>4}",
+        "{:<28} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>4}",
         "SLUG",
         "DISP",
         "STRCH",
@@ -5187,9 +5477,16 @@ fn print_presets_full_table() {
         "HITS",
         "DUST",
         "SQZ",
+        "RATIO",
         "WARM",
         "ASYM",
+        "DUCK",
+        "DUCKD",
+        "RELMS",
+        "CREST",
+        "TR_NL",
         "SUBLK",
+        "SUBM",
         "GAIN",
         "EXT"
     );
@@ -5197,7 +5494,7 @@ fn print_presets_full_table() {
         let m = &p.params.macros;
         let n = &p.params.nonlinear;
         out_println!(
-            "{:<28} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>6.1} {:>4}",
+            "{:<28} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.0} {:>5} {:>5.2} {:>5.2} {:>5} {:>6.1} {:>4}",
             p.slug,
             m.dispersion_stretch,
             m.time_stretch,
@@ -5207,20 +5504,80 @@ fn print_presets_full_table() {
             m.hit_punch,
             m.dust_mix,
             n.squeeze_amount,
+            n.squeeze_ratio,
             n.warmth_drive,
             n.warmth_asymmetry,
+            n.transient_duck_tonal,
+            n.duck_dust,
+            n.duck_release_ms,
+            if n.preserve_transient_crest { "yes" } else { "no" },
+            n.transient_nonlinear,
             p.params.psycho.sub_clean_strength,
+            if p.params.psycho.sub_mono_fold { "yes" } else { "no" },
             p.params.output_gain_db,
             if p.params.extreme_physics { "yes" } else { "no" }
         );
     }
 }
 
+fn print_recipes_full_table() {
+    out_println!(
+        "{:<24} {:<8} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6}",
+        "RECIPE",
+        "ALIGN",
+        "BODY",
+        "DRIFT",
+        "HITS",
+        "DUST",
+        "DISP",
+        "SQZ",
+        "RATIO",
+        "WARM",
+        "DUCK",
+        "TR_NL",
+        "SUBLK",
+        "GAIN"
+    );
+    for r in presets::builtin_chimera_recipes() {
+        let c = &r.chimera;
+        let m = &r.params.macros;
+        let n = &r.params.nonlinear;
+        out_println!(
+            "{:<24} {:<8} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>6.1}",
+            r.slug,
+            alignment_slug(c.alignment),
+            c.body_from_donor,
+            c.drift_from_donor,
+            c.transients_from_donor,
+            c.dust_from_donor,
+            m.dispersion_stretch,
+            n.squeeze_amount,
+            n.squeeze_ratio,
+            n.warmth_drive,
+            n.transient_duck_tonal,
+            n.transient_nonlinear,
+            r.params.psycho.sub_clean_strength,
+            r.params.output_gain_db
+        );
+    }
+}
+
 fn cmd_presets(args: &[String]) -> Result<(), CliError> {
-    const VALID_FLAGS: &[&str] = &["-h", "--help", "--full", "--json", "-q", "--quiet"];
+    const VALID_FLAGS: &[&str] = &[
+        "-h",
+        "--help",
+        "--full",
+        "--json",
+        "--recipes",
+        "--all",
+        "-q",
+        "--quiet",
+    ];
     let mut target_name: Option<String> = None;
     let mut full = false;
     let mut json_output = false;
+    let mut recipes_only = false;
+    let mut show_all = false;
     let mut quiet = false;
     let mut end_of_options = false;
 
@@ -5234,6 +5591,8 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
                 "-h" | "--help" => return print_subcommand_help("presets"),
                 "--full" => full = true,
                 "--json" => json_output = true,
+                "--recipes" => recipes_only = true,
+                "--all" => show_all = true,
                 "-q" | "--quiet" => quiet = true,
                 flag => {
                     return Err(unknown_flag_error(flag, "presets", VALID_FLAGS));
@@ -5244,12 +5603,23 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
                 return Err(CliError::usage(
                     format!("unexpected extra positional argument '{arg}' for 'presets'"),
                     Some(
-                        "usage: sacredwaves presets [<slug_or_name>] [--full] [--json]".to_string(),
+                        "usage: sacredwaves presets [<slug_or_name>] [--full] [--recipes|--all] [--json]"
+                            .to_string(),
                     ),
                 ));
             }
             target_name = Some(arg.clone());
         }
+    }
+
+    if recipes_only && show_all {
+        return Err(CliError::usage(
+            "cannot combine --recipes and --all",
+            Some(
+                "use --recipes for Chimera recipes only, or --all for both presets and recipes"
+                    .to_string(),
+            ),
+        ));
     }
 
     if let Some(ref query) = target_name {
@@ -5419,20 +5789,44 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
     }
 
     if json_output {
-        out_println!("{}", build_presets_json());
+        if recipes_only {
+            out_println!("{}", build_recipes_json());
+        } else {
+            out_println!("{}", build_presets_json());
+        }
     } else if full {
-        print_presets_full_table();
-        if !quiet {
-            out_println!();
-            out_print!("{}", format_recipes_summary());
+        if recipes_only {
+            print_recipes_full_table();
+        } else {
+            print_presets_full_table();
+            if !quiet {
+                out_println!();
+                if show_all {
+                    print_recipes_full_table();
+                } else {
+                    out_print!("{}", format_recipes_summary());
+                }
+            }
         }
     } else if quiet {
-        for p in presets::builtin_presets() {
-            out_println!("{:<28} {}", p.slug, p.name);
+        if recipes_only {
+            for r in presets::builtin_chimera_recipes() {
+                out_println!("{}", r.slug);
+            }
+        } else if show_all {
+            for p in presets::builtin_presets() {
+                out_println!("preset\t{}", p.slug);
+            }
+            for r in presets::builtin_chimera_recipes() {
+                out_println!("recipe\t{}", r.slug);
+            }
+        } else {
+            for p in presets::builtin_presets() {
+                out_println!("{}", p.slug);
+            }
         }
-        for r in presets::builtin_chimera_recipes() {
-            out_println!("{:<28} {}", r.slug, r.name);
-        }
+    } else if recipes_only {
+        out_print!("{}", format_recipes_summary());
     } else {
         out_print!("{}", format_presets_summary());
         out_println!();
@@ -5455,6 +5849,10 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "--preset",
         "--params-json",
         "--write-patch",
+        "--layers",
+        "--only-body",
+        "--only-hits",
+        "--only-dust",
         "--solo",
         "--mute",
         "--fft-size",
@@ -5481,6 +5879,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         "--squeeze-ratio",
         "--warmth",
         "--asymmetry",
+        "--warmth-bias",
         "--fracture",
         "--duck",
         "--duck-release-ms",
@@ -5575,6 +5974,13 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                         Some(OutputTarget::File(validate_output_path(&raw, arg)?))
                     };
                 }
+                "--layers" => {
+                    let val = next_value(args, &mut i, arg)?;
+                    solo_mute.parse_layers(&val)?;
+                }
+                "--only-body" => solo_mute.solo_tonal = true,
+                "--only-hits" => solo_mute.solo_transients = true,
+                "--only-dust" => solo_mute.solo_dust = true,
                 "--solo" => {
                     let val = next_value(args, &mut i, arg)?;
                     solo_mute.parse_solo(&val)?;
@@ -5717,6 +6123,13 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         presets::clamp_sculpt_params(&mut params);
     }
 
+    if let Some(sqz_warn) = check_squeeze_ratio_warning(&params) {
+        if !quiet {
+            eprintln!("{sqz_warn}");
+        }
+        warnings.push(sqz_warn);
+    }
+
     maybe_auto_promote_float32(
         params.bypass_ceiling,
         &mut bit_depth,
@@ -5725,7 +6138,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     );
 
     if let Some(ref patch_target) = write_patch_target_opt {
-        write_patch_target(patch_target, &params, None, selection)?;
+        write_patch_target(patch_target, &params, None, None, selection)?;
     }
 
     let decomposer = DefaultMorphologyDecomposer::with_fft_size(fft_size);
@@ -7433,7 +7846,7 @@ mod tests {
             ..ChimeraParams::default()
         };
 
-        let patch_text = format_patch_json(&p, Some(&c), Some(LayerMask::default()));
+        let patch_text = format_patch_json(&p, Some(&c), None, Some(LayerMask::default()));
         let (parsed_p, parsed_c) = presets::parse_sculpt_patch_json(&patch_text).unwrap();
         assert!((parsed_p.macros.pitch_shift_erb - p.macros.pitch_shift_erb).abs() < 1e-15);
         assert_eq!(parsed_p.macros.pitch_shift_semitones, 5.0);
@@ -8021,5 +8434,190 @@ mod tests {
         .expect("batch sculpt with -- and --continue-on-error");
         assert!(batch_dir.join("pre_corner1_percussive_v2.wav").is_file());
         assert!(batch_dir.join("pre_corner2_polyphonic_v2.wav").is_file());
+    }
+
+    #[test]
+    fn test_m3_cli_enhancements() {
+        // 1. closest_match length-scaled threshold rejects unrelated short tokens
+        assert_eq!(closest_match("bogus", SUBCOMMANDS, 4), None);
+        assert_eq!(closest_match("--xyz", &["-h", "--help", "--json"], 4), None);
+        assert_eq!(closest_match("-z", &["-h", "-v", "--help"], 4), None);
+        assert_eq!(closest_match("scult", SUBCOMMANDS, 4), Some("sculpt"));
+        assert_eq!(
+            closest_match("--versionn", &["-h", "--help", "-v", "-V", "--version"], 4),
+            Some("--version")
+        );
+        assert_eq!(
+            closest_match("--pithc-erb", &["--pitch-erb", "--pitch-semitones"], 4),
+            Some("--pitch-erb")
+        );
+
+        // 2. --layers and --only-* mapping & error code 2 on invalid names
+        let mut sm = SoloMuteSelection::default();
+        sm.parse_layers("body,hits").unwrap();
+        assert_eq!(
+            sm.resolve(None),
+            LayerMask {
+                tonal: true,
+                transients: true,
+                dust: false,
+            }
+        );
+        sm.parse_layers("all").unwrap();
+        assert_eq!(sm.resolve(None), LayerMask::default());
+
+        let sm_only = SoloMuteSelection {
+            solo_transients: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            sm_only.resolve(None),
+            LayerMask {
+                tonal: false,
+                transients: true,
+                dust: false,
+            }
+        );
+        assert_eq!(
+            SoloMuteSelection::default()
+                .parse_layers("bogus")
+                .unwrap_err()
+                .kind,
+            ExitKind::Usage
+        );
+        assert_eq!(
+            SoloMuteSelection::default()
+                .parse_layers("")
+                .unwrap_err()
+                .kind,
+            ExitKind::Usage
+        );
+
+        // 3. Squeeze ratio no-op warning
+        let mut sqz_noop = SculptParams::default();
+        sqz_noop.nonlinear.squeeze_amount = 0.5;
+        sqz_noop.nonlinear.squeeze_ratio = 1.0;
+        let warn = check_squeeze_ratio_warning(&sqz_noop).expect("squeeze no-op warning");
+        assert!(warn.contains("squeeze > 0"));
+        assert!(warn.contains("1.0:1"));
+
+        let mut sqz_layer_noop = SculptParams::default();
+        sqz_layer_noop.nonlinear.body_squeeze = Some(0.4);
+        sqz_layer_noop.nonlinear.squeeze_ratio = 1.0;
+        assert!(check_squeeze_ratio_warning(&sqz_layer_noop).is_some());
+
+        let mut sqz_ok = SculptParams::default();
+        sqz_ok.nonlinear.squeeze_amount = 0.5;
+        assert_eq!(sqz_ok.nonlinear.squeeze_ratio, 2.5);
+        assert!(check_squeeze_ratio_warning(&sqz_ok).is_none());
+
+        // 4. Chimera --write-patch emits mode="chimera" and recipe="<slug>"
+        let tmp = TempDirGuard::new("m3_cli");
+        let patch_out = tmp.path.join("chimera_patch.json");
+        let wav_out = tmp.path.join("chimera_out.wav");
+        run(&s_vec(&[
+            "chimera",
+            "demo:corner2",
+            "demo:corner1",
+            "-o",
+            wav_out.to_str().unwrap(),
+            "--recipe",
+            "body_x_drum_hits",
+            "--warmth-bias",
+            "0.35",
+            "--layers",
+            "body,hits",
+            "--max-seconds",
+            "0.2",
+            "--write-patch",
+            patch_out.to_str().unwrap(),
+            "--json",
+            "-q",
+        ]))
+        .expect("chimera --write-patch");
+        let patch_txt = fs::read_to_string(&patch_out).unwrap();
+        assert!(patch_txt.contains("\"mode\": \"chimera\""));
+        assert!(patch_txt.contains("\"recipe\": \"body_x_drum_hits\""));
+        assert_eq!(
+            presets::parse_patch_mode(&patch_txt).unwrap().as_deref(),
+            Some("chimera")
+        );
+        let (parsed_p, parsed_c) = presets::parse_sculpt_patch_json(&patch_txt).unwrap();
+        assert!((parsed_p.nonlinear.warmth_asymmetry - 0.35).abs() < 1e-12);
+        assert!(parsed_c.is_some());
+
+        // 5. format_ir_summary_json sorts tonal_tracks_sample by descending track energy
+        let mut anat = DefaultMorphologyDecomposer::new()
+            .decompose(&AudioBuffer::mono(44_100, vec![0.0; 2048]))
+            .unwrap();
+        anat.tonal.tracks = vec![
+            PartialTrack {
+                id: 10,
+                channel: 0,
+                onset_frame: 0,
+                onset_phase: 0.0,
+                points: vec![PartialPoint {
+                    frame: 0,
+                    erb_smooth: 5.0,
+                    erb_drift: 0.0,
+                    amp_smooth: 0.01,
+                    amp_drift: 0.0,
+                    inst_phase: 0.0,
+                }],
+            },
+            PartialTrack {
+                id: 20,
+                channel: 0,
+                onset_frame: 0,
+                onset_phase: 0.0,
+                points: vec![PartialPoint {
+                    frame: 0,
+                    erb_smooth: 5.0,
+                    erb_drift: 0.0,
+                    amp_smooth: 0.9,
+                    amp_drift: 0.1,
+                    inst_phase: 0.0,
+                }],
+            },
+        ];
+        let ir_json = format_ir_summary_json(&anat, "");
+        assert!(ir_json.contains("\"tonal_tracks_sample_order\": \"descending_energy\""));
+        let pos_20 = ir_json.find("\"id\": 20").unwrap();
+        let pos_10 = ir_json.find("\"id\": 10").unwrap();
+        assert!(pos_20 < pos_10, "higher energy track should come first");
+
+        // 6. presets --recipes / --all / -q flags
+        run(&s_vec(&["presets", "-q"])).unwrap();
+        run(&s_vec(&["presets", "--recipes", "-q"])).unwrap();
+        run(&s_vec(&["presets", "--all", "-q"])).unwrap();
+        run(&s_vec(&["presets", "--recipes", "--json"])).unwrap();
+        run(&s_vec(&["presets", "--recipes", "--full"])).unwrap();
+        run(&s_vec(&["presets", "--all", "--full"])).unwrap();
+        let err_both = run(&s_vec(&["presets", "--recipes", "--all"])).unwrap_err();
+        assert_eq!(err_both.kind, ExitKind::Usage);
+
+        // 7. sculpt --only-hits & --warmth-bias & --squeeze-ratio 1.0 warning
+        let only_hits_wav = tmp.path.join("only_hits.wav");
+        run(&s_vec(&[
+            "sculpt",
+            "demo:corner1",
+            "-o",
+            only_hits_wav.to_str().unwrap(),
+            "--only-hits",
+            "--warmth",
+            "0.5",
+            "--warmth-bias",
+            "-0.25",
+            "--squeeze",
+            "0.5",
+            "--squeeze-ratio",
+            "1.0",
+            "--max-seconds",
+            "0.2",
+            "--json",
+            "-q",
+        ]))
+        .expect("sculpt --only-hits");
+        assert!(only_hits_wav.is_file());
     }
 }

@@ -1074,17 +1074,16 @@ fn stretch_residual_hann_ola(src: &[f64], target_len: usize) -> Vec<f64> {
         let ana_start = ((out_pos as f64) / scale).round() as usize;
         let clamped_ana = ana_start.min(src.len().saturating_sub(1));
         let end = (out_pos + grain_len).min(target_len);
-        for pos in out_pos..end {
-            let k = pos - out_pos;
+        for (k, ((out_slot, w_slot), &w)) in out[out_pos..end]
+            .iter_mut()
+            .zip(w_sum[out_pos..end].iter_mut())
+            .zip(window.iter())
+            .enumerate()
+        {
             let src_idx = clamped_ana + k;
-            let sample = if src_idx < src.len() {
-                src[src_idx]
-            } else {
-                0.0
-            };
-            let w = window[k];
-            out[pos] += w * sample;
-            w_sum[pos] += w;
+            let sample = src.get(src_idx).copied().unwrap_or(0.0);
+            *out_slot += w * sample;
+            *w_slot += w;
         }
         out_pos += syn_hop;
     }
@@ -1201,9 +1200,16 @@ fn apply_body_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_body: f64, 
         }
     }
 
-    for ch in 0..num_channels {
-        for f in 0..num_frames {
-            let refs = &host_at_frame[ch][f];
+    for (ch, (host_ch_frames, donor_ch_frames)) in host_at_frame
+        .iter()
+        .zip(donor_tonal_dist.iter_mut())
+        .enumerate()
+    {
+        for (f, (refs, donor_dist)) in host_ch_frames
+            .iter()
+            .zip(donor_ch_frames.iter_mut())
+            .enumerate()
+        {
             if refs.is_empty() {
                 continue;
             }
@@ -1224,7 +1230,7 @@ fn apply_body_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_body: f64, 
                 *v /= host_sum;
             }
 
-            let mut p_donor = donor_tonal_dist[ch][f].clone();
+            let mut p_donor = donor_dist.clone();
             let donor_tonal_sum: f64 = p_donor.iter().sum();
             if donor_tonal_sum <= 1e-12 {
                 // Fallback to donor dust band envelope at (ch, f) when donor has no tonal partials here.
@@ -1430,7 +1436,12 @@ fn apply_dust_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_dust: f64) 
 
             let mut sum_h = 0.0;
             let mut sum_d = 0.0;
-            for b in 0..num_bands {
+            for (b, ((orig_row, h_t_slot), d_t_slot)) in orig_blended
+                .iter_mut()
+                .zip(h_target_col.iter_mut())
+                .zip(d_target_col.iter_mut())
+                .enumerate()
+            {
                 let h_orig = host
                     .dust
                     .orig_band_envelopes
@@ -1453,7 +1464,7 @@ fn apply_dust_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_dust: f64) 
                 let orig_sq = (1.0 - t_dust).powi(2) * h_orig * h_orig
                     + t_dust.powi(2) * d_orig * d_orig
                     + 2.0 * (1.0 - t_dust) * t_dust * rho * h_orig * d_orig;
-                orig_blended[b][f] = orig_sq.max(0.0).sqrt();
+                orig_row[f] = orig_sq.max(0.0).sqrt();
 
                 let h_tgt = host
                     .dust
@@ -1474,8 +1485,8 @@ fn apply_dust_graft(host: &mut SoundAnatomy, donor: &SoundAnatomy, t_dust: f64) 
                     .unwrap_or(0.0)
                     .max(0.0);
 
-                h_target_col[b] = h_tgt;
-                d_target_col[b] = d_tgt;
+                *h_t_slot = h_tgt;
+                *d_t_slot = d_tgt;
                 sum_h += h_tgt;
                 sum_d += d_tgt;
             }
@@ -1577,10 +1588,11 @@ mod tests {
         assert!((t1.iter().sum::<f64>() - 1.0).abs() < 1e-12);
         assert!((t_mid.iter().sum::<f64>() - 1.0).abs() < 1e-12);
 
-        for b in 0..4 {
-            assert!((t0[b] - host[b]).abs() < 1e-12);
-            assert!((t1[b] - donor[b]).abs() < 1e-12);
-            assert!(t_mid[b] >= 0.0);
+        for ((((&v0, &vh), &v1), &vd), &vm) in t0.iter().zip(&host).zip(&t1).zip(&donor).zip(&t_mid)
+        {
+            assert!((v0 - vh).abs() < 1e-12);
+            assert!((v1 - vd).abs() < 1e-12);
+            assert!(vm >= 0.0);
         }
     }
 

@@ -8,10 +8,16 @@ Split any drum loop, chord, or texture into pitched **Body**, sharp **Hits**, an
 
 ### Step 0 — Install (`<5s` Prebuilt Binary or Source Build)
 
-Fastest path (downloads a prebuilt release binary for Linux x86_64 or macOS Intel/Apple Silicon in `<5s`, falling back to building from source if unavailable):
+Fastest path (downloads a prebuilt release binary for Linux x86_64, macOS Intel/Apple Silicon, or Windows x86_64 in `<5s`, falling back to building from source if unavailable):
 
 ```sh
+# macOS / Linux:
 curl -fsSL https://raw.githubusercontent.com/clintburgos/sacredwaves2/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows PowerShell (prebuilt x86_64 binary):
+irm https://github.com/clintburgos/sacredwaves2/releases/latest/download/sacredwaves-x86_64-pc-windows-msvc.zip -OutFile sw.zip; Expand-Archive sw.zip "$env:LOCALAPPDATA\sacredwaves" -Force; Remove-Item sw.zip; $env:PATH += ";$env:LOCALAPPDATA\sacredwaves"
 ```
 
 Or clone and install locally (requires Rust `1.85+` when building from source via `--from-source` or fallback):
@@ -43,7 +49,7 @@ sacredwaves demo
 
 **How to Listen:** Audition `lofi.wav` or `exports/demo_showcase/*.wav` directly (`afplay lofi.wav` on macOS, `aplay lofi.wav` / `xdg-open lofi.wav` on Linux), drag into any DAW (Ableton/Logic/Reaper), or press `Space` inside `sacredwaves serve --open`.
 
-Optional: export `SACREDWAVES_FIXTURES_DIR=/path/to/samples` to surface your own `.wav`/`.m4a`/`.flac`/`.aif`/`.mp3` files alongside `demo:corner1..4` in the Workbench and `torture-suite`.
+Optional: export `SACREDWAVES_FIXTURES_DIR=/path/to/samples` to surface your own `.wav`/`.m4a`/`.mp4`/`.flac`/`.aif`/`.aiff`/`.mp3`/`.caf`/`.ogg`/`.opus`/`.aac` files alongside `demo:corner1..4` in the Workbench and `torture-suite`.
 
 ### Musician's Plain-English Parameter Cheat Sheet
 
@@ -55,7 +61,7 @@ Optional: export `SACREDWAVES_FIXTURES_DIR=/path/to/samples` to surface your own
 | **Time Stretch & Drift** | Slow/speed Body & Dust while keeping Hits sharp; scale vibrato | Stage 2: `--time-stretch`, `--micro-drift`, `--tone-tilt` |
 | **Sub-Bass Lock & Mono** | Freeze pitch/phase/mono below cutoff (`100 Hz`) for tight PA bass | Stage 3: `--sub-clean`, `--sub-clean-cutoff`, `--sub-mono` |
 | **Blend / Clash & Missing Fund.** | Smooth beating chords or add gritty rub; fake sub on phone speakers | Stage 3: `--dissonance`, `--roughness`, `--missing-fund` |
-| **Squeeze, Warmth & Fracture** | Per-band glue, tape/tube saturation, lo-fi stepped grit, hit ducking | Stage 4: `--squeeze`, `--warmth`, `--asymmetry`, `--fracture`, `--duck` |
+| **Squeeze, Warmth & Fracture** | Per-band glue, tape/tube saturation, lo-fi stepped grit, hit ducking | Stage 4: `--squeeze`, `--squeeze-ratio` (default `2.5`), `--warmth`, `--warmth-bias` (`--asymmetry`), `--fracture`, `--duck` |
 | **Output Trim & Ceiling** | Clean gain before `0.9999` soft-ceiling or 32-bit float headroom | Stage 5: `--output-gain-db`, `--bypass-ceiling --bit-depth 32f` |
 
 ## Signal Flow & The 3 Physical Morphologies
@@ -71,7 +77,7 @@ Human hearing resolves frequency on a nonlinear **Equivalent Rectangular Bandwid
 ### Pipeline Alignment (`UnifiedAnatomyOperator::apply` & UI Stage 1–5)
 
 ```text
-PCM Audio (WAV/M4A/FLAC/AIFF/MP3 or demo:corner1..4)
+PCM Audio (.wav, .m4a, .mp4, .flac, .aif, .aiff, .mp3, .caf, .ogg, .opus, .aac, or demo:corner1..4)
   │
   ▼  CosineEarFilterbank (single-STFT 2048/4096-pt, hop 512, 48 ERB bands)
   ├──▶ TransientSplit ──▶ TransientLayer (Hits)
@@ -95,6 +101,9 @@ PCM Audio (WAV/M4A/FLAC/AIFF/MP3 or demo:corner1..4)
                                    Bypass Soft-Ceiling Limiter (32-bit Float Headroom) ──▶ 16/24/32f WAV
 ```
 
+**Design Phase -> Execution Stage Mapping (`DESIGN_SPEC.md`):** `Phase 4 (Chimera) -> Stage 1`, `Phase 1 (Macros) -> Stage 2`, `Phase 3 (Chord Clarity & Sub-Bass) -> Stage 3`, `Phase 2 (Dynamics & Warmth) -> Stage 4`, and `Output Trim & Ceiling -> Stage 5`.
+Stage 2–4 transforms live inside `UnifiedAnatomyOperator::apply` behind `AnatomyOperator`, executed after `Stage 1` (`ChimeraComposer`) and before `Stage 5` (`LayerMask` + output trim).
+
 **Resolution Disclosure:** `DefaultMorphologyDecomposer` uses a single-STFT `2048`-sample window (or `4096`-sample high-resolution mode via `--fft-size 4096` / Workbench slot selector for tighter sub-bass and bell partial separation) with a fixed `512`-sample hop and `48` ERB bands, rather than a multi-resolution wavelet transform.
 
 ## CLI Reference
@@ -108,10 +117,11 @@ sacredwaves                                       # Concise 3-line quickstart (e
 sacredwaves --version | -V | -v | version         # Print version (exit 0)
 sacredwaves help [<subcommand>]                   # Top-level or focused subcommand help
 
-sacredwaves analyze <input|-> [--fft-size 2048|4096] [--max-seconds <f64>] [--export-ir <file>] [--json] [-q]
+sacredwaves analyze <input|-> [--fft-size 2048|4096] [--max-seconds <f64>] [--fast] [--export-ir <file>] [--include-ir] [--json] [-q]
+sacredwaves inspect-ir <path.swir> [--json] [-q]
 sacredwaves sculpt <input|-> ... (-o <out.wav|-> | --out-dir <dir>) [OPTIONS]
 sacredwaves chimera <host> <donor> -o <out.wav|-> [OPTIONS]
-sacredwaves presets [<slug_or_name>] [--json] [-q]
+sacredwaves presets [<slug_or_name>] [--recipes] [--all] [--full] [--json] [-q]
 sacredwaves stems <input|-> ... --out-dir <dir> [OPTIONS]
 sacredwaves demo [--out exports/demo_showcase] [--bit-depth 16|24|32|32f] [--json] [-q]
 sacredwaves torture-suite [--out exports/torture_suite] [--fixtures-dir <dir>] [--synthetic] [--max-seconds 12.0] [--json] [-q]
@@ -129,11 +139,11 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 | Group | Flags |
 | :--- | :--- |
 | **I/O, Analysis & Patching** | `-o, --output <path\|->`, `--out-dir <dir>`, `--bit-depth 16\|24\|32\|32f\|float32`, `--fft-size 2048\|4096`, `--max-seconds <f64>`, `--save-ir <file>`, `--load-ir <file>`, `--preset <slug>`, `--params-json <file\|->`, `--write-patch <file\|->`, `--export-stems <dir>`, `--stem-prefix <name>`, `--mutate <0..1>`, `--mutate-all`, `--seed <u64>`, `--extreme`, `--json`, `-q, --quiet` |
-| **Layer Solo / Mute** | `--solo body\|hits\|dust` (repeatable), `--mute body\|hits\|dust` (repeatable) |
+| **Layer Solo / Mute** | `--solo body\|hits\|dust` (repeatable), `--mute body\|hits\|dust` (repeatable), `--layers <body\|hits\|dust\|all>` (comma-separated), `--only-body`, `--only-hits`, `--only-dust` |
 | **Stage 1 Chimera (`chimera`)** | `--recipe <slug>`, `--align loop\|stretch\|trim`, `--body <0..1>`, `--drift <0..1>`, `--transients <0..1>`, `--dust <0..1>` |
 | **Stage 2 Macro Lenses** | `--pitch-erb <f64>`, `--pitch-semitones <st>`, `--dispersion <f64>`, `--time-stretch <f64>`, `--tone-tilt <f64>`, `--micro-drift <f64>` *(and `--drift` on `sculpt`)*, `--punch <f64>`, `--tonal-mix <f64>`, `--dust-mix <f64>` |
 | **Stage 3 Psychoacoustics** | `--sub-clean <0..1>` *(alias `--sub-lock`)*, `--sub-clean-cutoff <hz>`, `--sub-mono`, `--dissonance <f64>` *(alias `--blend-clash`)*, `--roughness <f64>`, `--missing-fund <f64>` |
-| **Stage 4 Nonlinear Chamber** | `--squeeze <0..1>`, `--squeeze-ratio <f64>`, `--warmth <f64>`, `--asymmetry <-1..1>`, `--fracture <0..1>`, `--duck <0..1>`, `--duck-dust <0..1>`, `--duck-release-ms <ms>`, `--shimmer <0..1>`, `--tonal-nl <0..1>`, `--transient-nl <0..1>`, `--preserve-transients`, `--preserve-transient-crest`, `--dust-nl <0..1>` |
+| **Stage 4 Nonlinear Chamber** | `--squeeze <0..1>`, `--squeeze-ratio <f64>` *(default `2.5`; `1.0` disables squeeze)*, `--warmth <f64>`, `--warmth-bias <-1..1>` *(alias `--asymmetry`)*, `--fracture <0..1>`, `--duck <0..1>`, `--duck-dust <0..1>`, `--duck-release-ms <ms>`, `--shimmer <0..1>`, `--tonal-nl <0..1>`, `--transient-nl <0..1>`, `--bypass-hits-fx` *(alias `--preserve-transients`)*, `--bypass-hits-squeeze` *(alias `--preserve-transient-crest`)*, `--dust-nl <0..1>`, `--{body,hits,dust}-squeeze <0..1>`, `--{body,hits,dust}-warmth <f64>` |
 | **Stage 5 Output Trim** | `--output-gain-db <db>`, `--bypass-ceiling` *(disables the 0.9999 soft-ceiling limiter; pair with `--bit-depth 32f` for float headroom)* |
 
 Precedence: `SculptParams::default()` -> `--recipe` (`chimera`) -> `--preset` -> `--params-json` (partial merge on top of recipe/preset) -> explicit CLI flags -> `--mutate`.
@@ -148,6 +158,7 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
 - `band_loudness_histogram`: 48 ERB bins peak-normalized to `[0, 1]` and μ-law compressed (`ln(1 + 9 * (hist[b] / max(hist))) / ln(10)` via `ear_space::loudness_map(9.0, ...)`).
 - `transient_density_hz`: channel-averaged transient attack rate in hits/sec (`events.len() / num_channels / duration_sec`).
 - `drift_volatility`: energy-weighted RMS pitch-drift deviation in ERB (`sqrt(sum(amp^2 * erb_drift^2) / sum(amp^2))`, falling back to unweighted RMS if total weight is zero).
+- `energy_estimator`, `parseval_layer_energies` & `parseval_layer_percentages`: `energy_estimator` reports `"time_domain_pcm"` in default mode (`layer_energies` / `layer_percentages` from synthesized PCM squared sums) or `"parseval_ir_fast"` under `--fast`, while `parseval_layer_energies` and `parseval_layer_percentages` always report the Parseval IR `[body, hits, dust]` breakdown in both modes.
 
 ## HTTP Workbench API
 
@@ -165,15 +176,17 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
 | `/api/presets` | `GET` | Returns `schema_version`, 17 presets (`presets`), 7 Chimera recipes (`chimera_recipes`), `defaults`, `chimera_defaults`, and canonical `normal`/`extreme` `ranges`. |
 | `/api/slots` | `GET`, `DELETE` | Lists loaded slots, or deletes `?slot=<id>` (or all slots if `slot` is omitted). |
 | `/api/original` | `GET`, `HEAD` | Streams dry WAV (`?slot=<id>`, optional `?bit_depth=32`; auto-uses 32f if `peak > 1.0`). |
-| `/api/exports/<relpath>` | `GET`, `HEAD` | Downloads an exported `.wav` or `.json` file (safe relative subpaths under `exports/`). |
+| `/api/exports/<relpath>` | `GET`, `HEAD` | Downloads an exported `.wav`, `.json`, or `.zip` file (safe relative subpaths under `exports/`). |
+| `/api/patch` | `GET`, `POST` | Reads or updates the server's active `SculptParams` (+ optional `chimera`) patch and returns `X-Active-Patch-Version`. |
 | `/api/analyze` | `POST` | Analyzes a disk path, `demo:corner*`, `fixture:*`, or `export:*` into a named slot. |
 | `/api/upload` | `POST` | Decodes raw audio bytes (`?slot=<id>&name=<file>&max_seconds=<f64>&fft_size=<2048\|4096>`). |
 | `/api/swap` | `POST` | Swaps `slot_a` (`host`) and `slot_b` (`donor`) and their bounce undo stacks in memory. |
 | `/api/bounce` | `POST` | Resamples sculpted/chimera audio (honoring solo/mute `LayerMask`) back into `target_slot` with 3-deep undo. |
 | `/api/undo-bounce` | `POST` | Restores the prior slot decomposition from the bounce undo stack. |
-| `/api/preview` | `POST` | Renders sculpted WAV (or JSON via `?telemetry=json`) with per-`host_id` cancellation (`499`) and telemetry headers. |
+| `/api/preview` | `POST` | Renders sculpted WAV (or JSON via `?telemetry=json`) with per-`host_id` cancellation (`499`) and telemetry headers (uses `/api/patch` when `params`/`preset`/`recipe`/`chimera` are omitted). |
 | `/api/export` | `POST` | Writes `16`/`24`/`32`-bit WAV + `.json` patch sidecar to `exports/` and returns `download_url`. |
 | `/api/export-stems` | `POST` | Exports isolated `body`, `hits`, and `dust` WAV stems and returns per-stem download URLs. |
+| `/api/export-stems-zip` | `GET`, `POST` | Packages isolated `body`, `hits`, and `dust` WAV stems plus JSON sidecar into a `.zip` download in `exports/`. |
 
 ### Minimal JSON Schemas
 
@@ -205,8 +218,8 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
     "params": { "output_gain_db": -1.5, "bypass_ceiling": false }
   }
   ```
-  - Without `?telemetry=json`: returns `audio/wav` (`Pcm16` by default, `Float32` when `bit_depth: 32`) plus headers `X-Render-Ms`, `X-Output-Duration-Sec`, `X-Output-Peak-Dbfs`, `X-Output-Rms-Dbfs`, `X-Pre-Ceiling-Peak-Dbfs`, `X-Output-Crest-Db`, `X-Output-Channel-Peaks`, `X-Output-Channel-Rms`, `X-Ceiling-Samples`, `X-Limited-Samples`, `X-Over-0dbfs-Samples`, `X-Sculpted-Histogram`, `X-Sculpted-Ratios`, `X-Sculpted-Profile`, and `X-Waveform-Envelope`.
-  - With `POST /api/preview?telemetry=json`: returns JSON with `render_ms`, `duration_sec`, `output_peak_dbfs`, `output_rms_dbfs`, `pre_ceiling_peak_dbfs`, `crest_factor_db`, `channel_peaks_dbfs`, `channel_rms_dbfs`, `ceiling_samples`, `limited_samples`, `over_0dbfs_samples`, `sculpted_histogram`, `sculpted_ratios`, `sculpted_profile`, and `waveform_envelope`.
+  - Without `?telemetry=json`: returns `audio/wav` (`Pcm16` by default, `Float32` when `bit_depth: 32`) plus headers `X-Render-Ms`, `X-Output-Duration-Sec`, `X-Output-Peak-Dbfs`, `X-Output-Rms-Dbfs`, `X-Pre-Ceiling-Peak-Dbfs`, `X-Output-Crest-Db`, `X-Output-Channel-Peaks`, `X-Output-Channel-Rms`, `X-Ceiling-Samples`, `X-Limited-Samples`, `X-Over-0dbfs-Samples`, `X-Post-Render-Null-Db`, `X-Active-Patch-Version`, `X-Sculpted-Histogram`, `X-Layer-Histograms`, `X-Sculpted-Ratios`, `X-Sculpted-Profile`, `X-Waveform-Envelope`, and (when applicable) `X-Sculpt-Warnings`.
+  - With `POST /api/preview?telemetry=json`: returns JSON with `render_ms`, `duration_sec`, `output_peak_dbfs`, `output_rms_dbfs`, `pre_ceiling_peak_dbfs`, `crest_factor_db`, `channel_peaks_dbfs`, `channel_rms_dbfs`, `ceiling_samples`, `limited_samples`, `over_0dbfs_samples`, `post_render_null_db`, `sculpted_histogram`, `layer_histograms`, `sculpted_ratios`, `sculpted_profile`, `waveform_envelope`, and optional `warnings`.
 
 ## Rust Library Quickstart
 
@@ -244,7 +257,7 @@ Examples: `cargo run --release -p sacredwaves_core --example sculpt_demo` and `c
 
 - **Port `7878` already in use:** Pass `--port 7880` (or `--port 0` to bind an OS-assigned free port) to `sacredwaves serve`.
 - **`sacredwaves` or `cargo` not on `PATH`:** Source `. "$HOME/.cargo/env"` for Rustup, and ensure `~/.cargo/bin` and `~/.local/bin` (default `./scripts/install.sh` target) are in your shell `PATH`.
-- **Audio decoding errors (`.m4a`/`.caf`/`.opus`/etc.):** `sacredwaves` decodes `.wav`/`.flac`/`.aif`/`.mp3`/`.m4a`/`.aac`/`.alac` natively via `hound`/`symphonia`, then falls back to `/usr/bin/afconvert` (macOS) and `ffmpeg` on `PATH`. Install `ffmpeg` on Linux/Windows for exotic containers.
+- **Audio decoding errors (`.m4a`/`.mp4`/`.caf`/`.opus`/etc.):** `sacredwaves` decodes `.wav`, `.m4a`, `.mp4`, `.flac`, `.aif`, `.aiff`, `.mp3`, `.caf`, `.ogg`, `.opus`, and `.aac` (native `hound`/`symphonia` decoders plus `/usr/bin/afconvert` on macOS and `ffmpeg` fallback on `PATH`; install `ffmpeg` on Linux/Windows for exotic containers).
 - **Lean `elan` fails to find toolchain:** Run `lake` commands from inside `cd proofs` so `elan` reads `proofs/lean-toolchain` (`leanprover/lean4:v4.36.0`).
 - **Clipping on 16/24-bit export under `--extreme` or `--bypass-ceiling`:** Integer PCM hard-clips peaks above `0 dBFS`. Pass `--bit-depth 32f` (or `32`) to preserve float headroom, or lower `--output-gain-db`.
 
@@ -263,29 +276,29 @@ All **30 theorems** across the 5 Lean 4 modules in [`proofs/SacredWaves.lean`](p
 | [`PerceptualScale::erbScale_subadditive_nonneg`](proofs/SacredWaves/PerceptualScale.lean#L69) | [`prop_erb_scale_subadditive_nonneg`](crates/sacredwaves_core/tests/theorem_gate.rs#L600) | `ear_space::erb_from_hz` | Exact Formula Proof |
 | [`PerceptualScale::loudnessMap_unit_bounds`](proofs/SacredWaves/PerceptualScale.lean#L99) | [`prop_loudness_map_unit_bounds`](crates/sacredwaves_core/tests/theorem_gate.rs#L610) | `ear_space::loudness_map` | Idealized Specification Model |
 | [`Filterbank::filterbank_perfect_reconstruction`](proofs/SacredWaves/Filterbank.lean#L20) | [`prop_filterbank_perfect_reconstruction`](crates/sacredwaves_core/tests/theorem_gate.rs#L632) | `CosineEarFilterbank::{analyze_channel, synthesize_channel, shape_bands_time}` | Exact Formula Proof |
-| [`Filterbank::filterbank_energy_conservation`](proofs/SacredWaves/Filterbank.lean#L27) | [`prop_filterbank_energy_conservation`](crates/sacredwaves_core/tests/theorem_gate.rs#L673) | `EarGrid::band_weights` | Exact Formula Proof |
-| [`Filterbank::filterbank_band_bounded`](proofs/SacredWaves/Filterbank.lean#L35) | [`prop_filterbank_band_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L690) | `CosineEarFilterbank::analyze_channel`, `EarGrid::band_weights` | Exact Formula Proof |
-| [`Filterbank::morphology_split_identity`](proofs/SacredWaves/Filterbank.lean#L52) | [`prop_morphology_split_identity`](crates/sacredwaves_core/tests/theorem_gate.rs#L712) | `CosineEarFilterbank::{analyze_channel, synthesize_channel}` | Idealized Specification Model |
-| [`PhaseCoherence::phase_step_bounded`](proofs/SacredWaves/PhaseCoherence.lean#L28) | [`prop_phase_step_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L747) | `resynth::integrate_phase` | Exact Formula Proof |
-| [`PhaseCoherence::phase_accumulator_telescope`](proofs/SacredWaves/PhaseCoherence.lean#L33) | [`prop_phase_accumulator_telescope`](crates/sacredwaves_core/tests/theorem_gate.rs#L759) | `resynth::integrate_phase` | Exact Formula Proof |
-| [`PhaseCoherence::phase_unit_circle_bounded`](proofs/SacredWaves/PhaseCoherence.lean#L42) | [`prop_phase_unit_circle_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L775) | `resynth::{integrate_phase, synthesize_tonal_layer}` | Exact Formula Proof |
-| [`PhaseCoherence::onset_phase_alignment`](proofs/SacredWaves/PhaseCoherence.lean#L46) | [`prop_onset_phase_alignment`](crates/sacredwaves_core/tests/theorem_gate.rs#L818) | `resynth::{integrate_phase, synthesize_tonal_layer}` | Exact Formula Proof |
-| [`PhaseCoherence::stretch_phase_continuity`](proofs/SacredWaves/PhaseCoherence.lean#L81) | [`prop_stretch_phase_continuity`](crates/sacredwaves_core/tests/theorem_gate.rs#L884) | `resynth::synthesize_tonal_layer` | Idealized Specification Model |
-| [`NonlinearBounds::warmth_zero_at_zero`](proofs/SacredWaves/NonlinearBounds.lean#L55) | [`prop_warmth_zero_at_zero`](crates/sacredwaves_core/tests/theorem_gate.rs#L935) | `nonlinear_chamber::asymmetric_warmth` | Exact Formula Proof |
-| [`NonlinearBounds::warmth_strictly_bounded`](proofs/SacredWaves/NonlinearBounds.lean#L60) | [`prop_warmth_strictly_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L943) | `nonlinear_chamber::asymmetric_warmth` | Exact Formula Proof |
-| [`NonlinearBounds::warmth_strictly_mono`](proofs/SacredWaves/NonlinearBounds.lean#L72) | [`prop_warmth_strictly_mono`](crates/sacredwaves_core/tests/theorem_gate.rs#L958) | `nonlinear_chamber::asymmetric_warmth` | Exact Formula Proof |
-| [`NonlinearBounds::squeeze_bounded_gain`](proofs/SacredWaves/NonlinearBounds.lean#L82) | [`prop_squeeze_bounded_gain`](crates/sacredwaves_core/tests/theorem_gate.rs#L969) | `nonlinear_chamber::bucket_squeeze` | Exact Formula Proof |
-| [`NonlinearBounds::fracture_passive_bound`](proofs/SacredWaves/NonlinearBounds.lean#L99) | [`prop_fracture_passive_bound`](crates/sacredwaves_core/tests/theorem_gate.rs#L981) | `nonlinear_chamber::stepped_fracture` | Exact Formula Proof |
-| [`NonlinearBounds::coupled_layer_finite_bound`](proofs/SacredWaves/NonlinearBounds.lean#L131) | [`prop_coupled_layer_finite_bound`](crates/sacredwaves_core/tests/theorem_gate.rs#L992) | `nonlinear_chamber::transient_duck_gain` | Idealized Specification Model |
-| [`NonlinearBounds::transientDuckEnvelope_bounded`](proofs/SacredWaves/NonlinearBounds.lean#L143) | [`prop_transient_duck_envelope_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L1006) | `nonlinear_chamber::transient_duck_gain` | Exact Formula Proof |
-| [`NonlinearBounds::nearestFracture_error_bound`](proofs/SacredWaves/NonlinearBounds.lean#L161) | [`prop_nearest_fracture_error_bound`](crates/sacredwaves_core/tests/theorem_gate.rs#L1024) | `nonlinear_chamber::nearest_fracture` | Exact Formula Proof |
-| [`NonlinearBounds::audioWarmth_zero_at_zero`](proofs/SacredWaves/NonlinearBounds.lean#L187) | [`prop_audio_warmth_zero_at_zero`](crates/sacredwaves_core/tests/theorem_gate.rs#L1039) | `nonlinear_chamber::apply_audio_warmth` | Exact Formula Proof |
-| [`NonlinearBounds::audioWarmth_bounded`](proofs/SacredWaves/NonlinearBounds.lean#L209) | [`prop_audio_warmth_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L1047) | `nonlinear_chamber::apply_audio_warmth` | Exact Formula Proof |
-| [`EnvelopeTransport::envelope_lerp_mass_conserved`](proofs/SacredWaves/EnvelopeTransport.lean#L50) | [`prop_envelope_lerp_mass_conserved`](crates/sacredwaves_core/tests/theorem_gate.rs#L1068) | `chimera::envelope_lerp` | Exact Formula Proof |
-| [`EnvelopeTransport::quantile_transport_mass_conserved`](proofs/SacredWaves/EnvelopeTransport.lean#L66) | [`prop_quantile_transport_mass_conserved`](crates/sacredwaves_core/tests/theorem_gate.rs#L1086) | `chimera::transport_distribution` | Idealized Specification Model |
-| [`EnvelopeTransport::envelope_transport_constant_speed`](proofs/SacredWaves/EnvelopeTransport.lean#L91) | [`prop_envelope_transport_constant_speed`](crates/sacredwaves_core/tests/theorem_gate.rs#L1104) | `chimera::quantile_displace` | Exact Formula Proof |
-| [`EnvelopeTransport::plomp_levelt_roughness_bounded`](proofs/SacredWaves/EnvelopeTransport.lean#L152) | [`prop_plomp_levelt_roughness_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L1134) | `psychoacoustics::plomp_levelt_roughness` | Exact Formula Proof |
-| [`EnvelopeTransport::sub_lock_preserves_fundamental`](proofs/SacredWaves/EnvelopeTransport.lean#L227) | [`prop_sub_lock_preserves_fundamental`](crates/sacredwaves_core/tests/theorem_gate.rs#L1144) | `psychoacoustics::apply_sub_clean_lock` | Idealized Specification Model |
+| [`Filterbank::filterbank_energy_conservation`](proofs/SacredWaves/Filterbank.lean#L27) | [`prop_filterbank_energy_conservation`](crates/sacredwaves_core/tests/theorem_gate.rs#L674) | `EarGrid::band_weights` | Exact Formula Proof |
+| [`Filterbank::filterbank_band_bounded`](proofs/SacredWaves/Filterbank.lean#L35) | [`prop_filterbank_band_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L691) | `CosineEarFilterbank::analyze_channel`, `EarGrid::band_weights` | Exact Formula Proof |
+| [`Filterbank::morphology_split_identity`](proofs/SacredWaves/Filterbank.lean#L52) | [`prop_morphology_split_identity`](crates/sacredwaves_core/tests/theorem_gate.rs#L717) | `CosineEarFilterbank::{analyze_channel, synthesize_channel}` | Idealized Specification Model |
+| [`PhaseCoherence::phase_step_bounded`](proofs/SacredWaves/PhaseCoherence.lean#L28) | [`prop_phase_step_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L756) | `resynth::integrate_phase` | Exact Formula Proof |
+| [`PhaseCoherence::phase_accumulator_telescope`](proofs/SacredWaves/PhaseCoherence.lean#L33) | [`prop_phase_accumulator_telescope`](crates/sacredwaves_core/tests/theorem_gate.rs#L768) | `resynth::integrate_phase` | Exact Formula Proof |
+| [`PhaseCoherence::phase_unit_circle_bounded`](proofs/SacredWaves/PhaseCoherence.lean#L42) | [`prop_phase_unit_circle_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L784) | `resynth::{integrate_phase, synthesize_tonal_layer}` | Exact Formula Proof |
+| [`PhaseCoherence::onset_phase_alignment`](proofs/SacredWaves/PhaseCoherence.lean#L46) | [`prop_onset_phase_alignment`](crates/sacredwaves_core/tests/theorem_gate.rs#L827) | `resynth::{integrate_phase, synthesize_tonal_layer}` | Exact Formula Proof |
+| [`PhaseCoherence::stretch_phase_continuity`](proofs/SacredWaves/PhaseCoherence.lean#L81) | [`prop_stretch_phase_continuity`](crates/sacredwaves_core/tests/theorem_gate.rs#L894) | `resynth::synthesize_tonal_layer` | Idealized Specification Model |
+| [`NonlinearBounds::warmth_zero_at_zero`](proofs/SacredWaves/NonlinearBounds.lean#L55) | [`prop_warmth_zero_at_zero`](crates/sacredwaves_core/tests/theorem_gate.rs#L945) | `nonlinear_chamber::asymmetric_warmth` | Exact Formula Proof |
+| [`NonlinearBounds::warmth_strictly_bounded`](proofs/SacredWaves/NonlinearBounds.lean#L60) | [`prop_warmth_strictly_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L953) | `nonlinear_chamber::asymmetric_warmth` | Exact Formula Proof |
+| [`NonlinearBounds::warmth_strictly_mono`](proofs/SacredWaves/NonlinearBounds.lean#L72) | [`prop_warmth_strictly_mono`](crates/sacredwaves_core/tests/theorem_gate.rs#L968) | `nonlinear_chamber::asymmetric_warmth` | Exact Formula Proof |
+| [`NonlinearBounds::squeeze_bounded_gain`](proofs/SacredWaves/NonlinearBounds.lean#L82) | [`prop_squeeze_bounded_gain`](crates/sacredwaves_core/tests/theorem_gate.rs#L979) | `nonlinear_chamber::bucket_squeeze` | Exact Formula Proof |
+| [`NonlinearBounds::fracture_passive_bound`](proofs/SacredWaves/NonlinearBounds.lean#L99) | [`prop_fracture_passive_bound`](crates/sacredwaves_core/tests/theorem_gate.rs#L991) | `nonlinear_chamber::stepped_fracture` | Exact Formula Proof |
+| [`NonlinearBounds::coupled_layer_finite_bound`](proofs/SacredWaves/NonlinearBounds.lean#L131) | [`prop_coupled_layer_finite_bound`](crates/sacredwaves_core/tests/theorem_gate.rs#L1002) | `nonlinear_chamber::transient_duck_gain` | Idealized Specification Model |
+| [`NonlinearBounds::transientDuckEnvelope_bounded`](proofs/SacredWaves/NonlinearBounds.lean#L143) | [`prop_transient_duck_envelope_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L1016) | `nonlinear_chamber::transient_duck_gain` | Exact Formula Proof |
+| [`NonlinearBounds::nearestFracture_error_bound`](proofs/SacredWaves/NonlinearBounds.lean#L161) | [`prop_nearest_fracture_error_bound`](crates/sacredwaves_core/tests/theorem_gate.rs#L1034) | `nonlinear_chamber::nearest_fracture` | Exact Formula Proof |
+| [`NonlinearBounds::audioWarmth_zero_at_zero`](proofs/SacredWaves/NonlinearBounds.lean#L187) | [`prop_audio_warmth_zero_at_zero`](crates/sacredwaves_core/tests/theorem_gate.rs#L1049) | `nonlinear_chamber::apply_audio_warmth` | Exact Formula Proof |
+| [`NonlinearBounds::audioWarmth_bounded`](proofs/SacredWaves/NonlinearBounds.lean#L209) | [`prop_audio_warmth_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L1057) | `nonlinear_chamber::apply_audio_warmth` | Exact Formula Proof |
+| [`EnvelopeTransport::envelope_lerp_mass_conserved`](proofs/SacredWaves/EnvelopeTransport.lean#L50) | [`prop_envelope_lerp_mass_conserved`](crates/sacredwaves_core/tests/theorem_gate.rs#L1078) | `chimera::envelope_lerp` | Exact Formula Proof |
+| [`EnvelopeTransport::quantile_transport_mass_conserved`](proofs/SacredWaves/EnvelopeTransport.lean#L66) | [`prop_quantile_transport_mass_conserved`](crates/sacredwaves_core/tests/theorem_gate.rs#L1096) | `chimera::transport_distribution` | Idealized Specification Model |
+| [`EnvelopeTransport::envelope_transport_constant_speed`](proofs/SacredWaves/EnvelopeTransport.lean#L91) | [`prop_envelope_transport_constant_speed`](crates/sacredwaves_core/tests/theorem_gate.rs#L1114) | `chimera::quantile_displace` | Exact Formula Proof |
+| [`EnvelopeTransport::plomp_levelt_roughness_bounded`](proofs/SacredWaves/EnvelopeTransport.lean#L152) | [`prop_plomp_levelt_roughness_bounded`](crates/sacredwaves_core/tests/theorem_gate.rs#L1144) | `psychoacoustics::plomp_levelt_roughness` | Exact Formula Proof |
+| [`EnvelopeTransport::sub_lock_preserves_fundamental`](proofs/SacredWaves/EnvelopeTransport.lean#L227) | [`prop_sub_lock_preserves_fundamental`](crates/sacredwaves_core/tests/theorem_gate.rs#L1154) | `psychoacoustics::apply_sub_clean_lock` | Idealized Specification Model |
 
 ### Idealized Model vs. Rust Deltas
 
@@ -344,7 +357,7 @@ cargo run --release -p sacredwaves_core --example chimera_demo
 | `crates/sacredwaves_core/src/lib.rs` | Exposes the `sacredwaves_core` DSP modules, ergonomic crate-root re-exports, 3-morphology IR traits, and runnable quickstart doctest. |
 | `crates/sacredwaves_core/src/types.rs` | Defines `AudioBuffer`, `SoundAnatomy`, parameter structs, `LayerMask`, `SynthesizeResult`, and extensible DSP trait boundaries. |
 | `crates/sacredwaves_core/src/demo_fixtures.rs` | Synthesizes four deterministic stereo `demo:corner1..4` fixtures in memory for zero-file onboarding and regression testing. |
-| `crates/sacredwaves_core/src/audio_io.rs` | Resolves `demo:` URIs or decodes `.wav`/`.m4a`/`.flac`/`.aif`/`.mp3` stems into normalized buffers, computes quantized stats, and encodes 16/24/32f `.wav` exports. |
+| `crates/sacredwaves_core/src/audio_io.rs` | Resolves `demo:` URIs or decodes `.wav`/`.m4a`/`.mp4`/`.flac`/`.aif`/`.aiff`/`.mp3`/`.caf`/`.ogg`/`.opus`/`.aac` stems into normalized buffers, computes quantized stats, and encodes 16/24/32f `.wav` exports. |
 | `crates/sacredwaves_core/src/ear_space.rs` | Implements forward/inverse Glasberg–Moore ERB coordinates, μ-law loudness mapping, and the partition-of-unity `CosineEarFilterbank`. |
 | `crates/sacredwaves_core/src/transient_split.rs` | Isolates time-localized percussive attacks across ERB bands prior to tonal tracking so transients never smear. |
 | `crates/sacredwaves_core/src/tonal_threads.rs` | Tracks polyphonic and inharmonic inner-ear partial trajectories while separating smooth frequency contours from living micro-drift. |
@@ -359,8 +372,8 @@ cargo run --release -p sacredwaves_core --example chimera_demo
 | `crates/sacredwaves_core/web/{index.html,style.css,app.js}` | Implements the accessible dark-studio Workbench UI with live ERB spectrum/waveform/delta canvas, solo/mute bar, and keyboard shortcuts. |
 | `crates/sacredwaves_core/examples/{sculpt_demo,chimera_demo}.rs` | Demonstrates programmatic loading, decomposition, sculpting, chimera grafting, and synthesis on `demo:corner*` fixtures. |
 | `crates/sacredwaves_core/tests/{theorem_gate,challenger_regressions,torture_suite}.rs` | Verifies 1-to-1 Lean theorem coverage, edge-case DSP regressions, and 4-corner torture renders. |
-| `crates/sacredwaves_cli/src/main.rs` | Provides the `sacredwaves` CLI binary exposing `analyze`, `sculpt`, `chimera`, `presets`, `stems`, `demo`, `torture-suite`, and `serve`. |
-| `scripts/install.sh` | Installs the prebuilt `sacredwaves` release binary (`<5s`) or falls back to `cargo install --path crates/sacredwaves_cli`. |
+| `crates/sacredwaves_cli/src/main.rs` | Provides the `sacredwaves` CLI binary exposing `analyze`, `sculpt`, `chimera`, `presets`, `inspect-ir`, `stems`, `demo`, `torture-suite`, and `serve`. |
+| `scripts/install.sh` | Installs the prebuilt `sacredwaves` release binary (`<5s`) or falls back to Cargo (`--path` locally or `--git` when piped). |
 
 ## Further Reading
 

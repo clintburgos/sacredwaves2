@@ -135,11 +135,10 @@ fn extract_band_masked_segment(
 
             let mut m = 0.0;
             let mut wsum = 0.0;
-            for b in 0..num_bands {
-                let wb = &band_weights[b];
+            for (wb, &bm) in band_weights.iter().zip(band_mask.iter()) {
                 if gk1 < wb.len() {
                     let w = wb[gk0] * (1.0 - frac) + wb[gk1] * frac;
-                    m += w * band_mask[b];
+                    m += w * bm;
                     wsum += w;
                 }
             }
@@ -152,10 +151,18 @@ fn extract_band_masked_segment(
     }
 
     buf[0] *= bin_gain[0];
-    for k in 1..half_n {
-        let g = bin_gain[k];
-        buf[k] *= g;
-        buf[n_fft - k] *= g;
+    let pos_len = half_n.saturating_sub(1);
+    if pos_len > 0 {
+        let neg_start = n_fft - half_n + 1;
+        let (b_pos, b_neg) = buf.split_at_mut(neg_start);
+        for ((&g, pos_slot), neg_slot) in bin_gain[1..half_n]
+            .iter()
+            .zip(b_pos[1..half_n].iter_mut())
+            .zip(b_neg[..pos_len].iter_mut().rev())
+        {
+            *pos_slot *= g;
+            *neg_slot *= g;
+        }
     }
     if n_fft % 2 == 0 {
         buf[half_n] *= bin_gain[half_n];
@@ -220,11 +227,11 @@ fn overlap_safe_tapers(
         .iter()
         .map(|&peak| {
             let mut taper = vec![0.0_f64; duration_samples];
-            for i in 0..duration_samples {
+            for (i, (slot, &h)) in taper.iter_mut().zip(hann.iter()).enumerate() {
                 let pos = peak as isize - half_win as isize + i as isize;
                 if pos >= 0 && (pos as usize) < total_samples {
                     let denom = weight_sum[pos as usize].max(1.0);
-                    taper[i] = hann[i] / denom;
+                    *slot = h / denom;
                 }
             }
             taper
@@ -308,21 +315,26 @@ pub fn extract_transients(
         let u_start = f.saturating_sub(med_radius);
         let u_end = (f + med_radius + 1).min(num_frames);
 
-        let total_e: f64 = (0..num_bands).map(|b| mid_band_energies[b][f]).sum();
+        let total_e: f64 = mid_band_energies.iter().map(|row| row[f]).sum();
         let mut sum_log_crest = 0.0;
         let mut active_jump_bands = 0usize;
 
-        for b in 0..num_bands {
-            let e = mid_band_energies[b][f];
-            let med = median_of(&mid_band_energies[b][u_start..u_end]);
-            let eps = 1e-4 * lookahead_band_mean[b][f] + 1e-7 * global_max_energy + 1e-18;
+        for (((mid_row, look_row), crest_row), mask_row) in mid_band_energies
+            .iter()
+            .zip(lookahead_band_mean.iter())
+            .zip(crest.iter_mut())
+            .zip(band_masks.iter_mut())
+        {
+            let e = mid_row[f];
+            let med = median_of(&mid_row[u_start..u_end]);
+            let eps = 1e-4 * look_row[f] + 1e-7 * global_max_energy + 1e-18;
             let s_b = e / (med + eps);
-            crest[b][f] = s_b;
+            crest_row[f] = s_b;
 
             let rising = if f == 0 {
                 s_b > 2.0
             } else {
-                e > 1.15 * mid_band_energies[b][f - 1] || s_b > 2.2
+                e > 1.15 * mid_row[f - 1] || s_b > 2.2
             };
 
             let mask_b = if rising && s_b > 1.3 {
@@ -330,7 +342,7 @@ pub fn extract_transients(
             } else {
                 0.0
             };
-            band_masks[b][f] = mask_b;
+            mask_row[f] = mask_b;
 
             if rising && s_b > 2.0 {
                 active_jump_bands += 1;
@@ -348,17 +360,12 @@ pub fn extract_transients(
 
     // 4. Peak-pick candidate frames & anchor at exact sample peak with >= 30 ms refractory spacing
     let mut candidates: Vec<(usize, f64)> = Vec::new();
-    for f in 0..num_frames {
-        let s = onset_score[f];
+    for (f, &s) in onset_score.iter().enumerate() {
         if s <= 0.0 {
             continue;
         }
         let left = if f > 0 { onset_score[f - 1] } else { 0.0 };
-        let right = if f + 1 < num_frames {
-            onset_score[f + 1]
-        } else {
-            0.0
-        };
+        let right = onset_score.get(f + 1).copied().unwrap_or(0.0);
         if (f + 1 == num_frames || s > right) && s >= left {
             candidates.push((f, s));
         }

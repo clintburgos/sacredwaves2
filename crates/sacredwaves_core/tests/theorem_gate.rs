@@ -636,13 +636,14 @@ proptest! {
         let grid = fb.grid();
         prop_assert_eq!(grid.band_weights.len(), grid.num_bands);
         let num_bins = grid.band_weights[0].len();
-        for k in 0..num_bins {
-            let mut w_sum = 0.0;
-            for (b, band_w) in grid.band_weights.iter().enumerate() {
-                let w = band_w[k];
+        let mut w_sums = vec![0.0_f64; num_bins];
+        for (b, band_w) in grid.band_weights.iter().enumerate() {
+            for (k, (&w, sum)) in band_w.iter().zip(w_sums.iter_mut()).enumerate() {
                 prop_assert!(w >= -1e-12, "negative weight {w} at ({b},{k})");
-                w_sum += w;
+                *sum += w;
             }
+        }
+        for (k, &w_sum) in w_sums.iter().enumerate() {
             prop_assert!((w_sum - 1.0).abs() < 1e-9, "bin {k} weight sum = {w_sum}");
         }
 
@@ -696,7 +697,11 @@ proptest! {
         let num_bins = weights[0].len().min(bin_energies.len());
         let total_e: f64 = bin_energies[..num_bins].iter().sum();
         for (b, band_w) in weights.iter().enumerate() {
-            let band_e: f64 = (0..num_bins).map(|k| band_w[k] * band_w[k] * bin_energies[k]).sum();
+            let band_e: f64 = band_w
+                .iter()
+                .zip(&bin_energies[..num_bins])
+                .map(|(&w, &e)| w * w * e)
+                .sum();
             prop_assert!(band_e <= total_e + 1e-9 * (1.0 + total_e), "band {b} exceeded total energy");
         }
 
@@ -728,8 +733,12 @@ proptest! {
         let y_d = fb.synthesize_channel(&d_sub, pcm.len());
 
         let sig_rms = rms(&pcm);
-        let sum_diff: Vec<f64> = (0..pcm.len())
-            .map(|i| pcm[i] - (y_t[i] + y_h[i] + y_d[i]))
+        let sum_diff: Vec<f64> = pcm
+            .iter()
+            .zip(&y_t)
+            .zip(&y_h)
+            .zip(&y_d)
+            .map(|(((&p, &t), &h), &d)| p - (t + h + d))
             .collect();
         if sig_rms > 1e-6 {
             let null_db = db(rms(&sum_diff) / sig_rms);
@@ -870,8 +879,9 @@ proptest! {
             let omega = 2.0 * PI * freq / sr;
             let analytic_d2 = 0.8 * (2.0 * (omega * 0.5).sin()).powi(2);
             let y = &y_pos[0];
-            for n in inner_start..inner_end {
-                let d2 = (y[n + 1] - 2.0 * y[n] + y[n - 1]).abs();
+            for (offset, w) in y[inner_start - 1..=inner_end].windows(3).enumerate() {
+                let n = inner_start + offset;
+                let d2 = (w[2] - 2.0 * w[1] + w[0]).abs();
                 prop_assert!(
                     d2 <= analytic_d2 + 1e-3,
                     "phase discontinuity after fade_samples={fade_samples} at n={n}: d2={d2}, analytic={analytic_d2}"
@@ -915,8 +925,8 @@ proptest! {
         let omega = 2.0 * PI * freq / grid.sample_rate as f64;
         let analytic_d2 = (2.0 * (omega * 0.5).sin()).powi(2);
         let mut max_d2 = 0.0_f64;
-        for n in (margin + 1)..(y.len() - margin - 1) {
-            let d2 = (y[n + 1] - 2.0 * y[n] + y[n - 1]).abs();
+        for w in y[margin..y.len() - margin].windows(3) {
+            let d2 = (w[2] - 2.0 * w[1] + w[0]).abs();
             max_d2 = max_d2.max(d2);
         }
         prop_assert!(
@@ -1377,8 +1387,8 @@ fn dsp_non_integer_stretch_phase_continuity() {
         );
 
         let mut max_d2 = 0.0_f64;
-        for i in 1..(interior.len() - 1) {
-            let d2 = (interior[i + 1] - 2.0 * interior[i] + interior[i - 1]).abs();
+        for w in interior.windows(3) {
+            let d2 = (w[2] - 2.0 * w[1] + w[0]).abs();
             max_d2 = max_d2.max(d2);
         }
         assert!(

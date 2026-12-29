@@ -89,24 +89,23 @@ pub fn apply_sub_clean_lock(anatomy: &mut SoundAnatomy, cutoff_hz: f64, strength
         });
 
         let mut handled = vec![false; candidates.len()];
-        for i in 0..candidates.len() {
-            if handled[i] {
-                continue;
-            }
-            handled[i] = true;
-            let anchor_erb = candidates[i].2;
-            for j in (i + 1)..candidates.len() {
-                if handled[j] {
-                    continue;
-                }
-                if (candidates[j].2 - anchor_erb).abs() <= SUB_CLUSTER_ERB {
-                    handled[j] = true;
-                    let (ti, pi, _, _) = candidates[j];
-                    let pt = &mut anatomy.tonal.tracks[ti].points[pi];
-                    pt.amp_smooth *= keep;
-                    pt.amp_drift *= keep;
+        let mut i = 0;
+        while i < candidates.len() {
+            if !handled[i] {
+                handled[i] = true;
+                let anchor_erb = candidates[i].2;
+                for (h_slot, &(ti, pi, erb, _)) in
+                    handled[i + 1..].iter_mut().zip(candidates[i + 1..].iter())
+                {
+                    if !*h_slot && (erb - anchor_erb).abs() <= SUB_CLUSTER_ERB {
+                        *h_slot = true;
+                        let pt = &mut anatomy.tonal.tracks[ti].points[pi];
+                        pt.amp_smooth *= keep;
+                        pt.amp_drift *= keep;
+                    }
                 }
             }
+            i += 1;
         }
     }
 }
@@ -206,7 +205,6 @@ fn apply_dissonance_gravity(
         if clusters.len() < 2 {
             continue;
         }
-        let n = clusters.len();
         let amp_max = clusters
             .iter()
             .map(|c| c.amp)
@@ -221,16 +219,16 @@ fn apply_dissonance_gravity(
         let mut next_erb = init_erb.clone();
 
         for _step in 0..num_steps {
-            for i in 0..n {
+            for (i, (next_slot, &init_e)) in next_erb.iter_mut().zip(init_erb.iter()).enumerate() {
+                let cur_i = cur_erb[i];
                 let mut grad = 0.0_f64;
                 let mut weight_sum = 0.0_f64;
-                for j in 0..n {
+                for (j, (&cur_j, &w)) in cur_erb.iter().zip(norm_amp.iter()).enumerate() {
                     if i == j {
                         continue;
                     }
-                    let w = norm_amp[j];
                     weight_sum += w;
-                    let diff = cur_erb[i] - cur_erb[j];
+                    let diff = cur_i - cur_j;
                     let delta = diff.abs();
                     if delta < 1e-5 {
                         if diss_sign > 0.0 {
@@ -244,10 +242,10 @@ fn apply_dissonance_gravity(
                 }
                 let norm_grad = grad / weight_sum.max(1.0);
                 let step_delta = (diss_sign * step_lr * norm_grad).clamp(-max_substep, max_substep);
-                let displaced = (cur_erb[i] + step_delta)
-                    .clamp(init_erb[i] - max_disp, init_erb[i] + max_disp)
+                let displaced = (cur_i + step_delta)
+                    .clamp(init_e - max_disp, init_e + max_disp)
                     .clamp(min_upper_erb, max_erb);
-                next_erb[i] = displaced;
+                *next_slot = displaced;
             }
             cur_erb.copy_from_slice(&next_erb);
         }
@@ -570,10 +568,12 @@ pub fn apply_sub_mono_fold(anatomy: &mut SoundAnatomy, cutoff_hz: f64) {
 
     // 1) Fold `< cutoff_hz` dust envelopes symmetrically: 0.5 * (L + R).
     if anatomy.dust.band_envelopes.len() >= 2 {
-        let num_bands = anatomy.dust.band_envelopes[0]
-            .len()
-            .min(anatomy.dust.band_envelopes[1].len());
-        for b in 0..num_bands {
+        let (left_ch, right_ch) = anatomy.dust.band_envelopes.split_at_mut(1);
+        for (b, (left_band, right_band)) in left_ch[0]
+            .iter_mut()
+            .zip(right_ch[0].iter_mut())
+            .enumerate()
+        {
             let band_hz = anatomy
                 .grid
                 .band_center_hz
@@ -582,11 +582,7 @@ pub fn apply_sub_mono_fold(anatomy: &mut SoundAnatomy, cutoff_hz: f64) {
                 .or_else(|| anatomy.grid.band_center_erb.get(b).map(|&e| hz_from_erb(e)))
                 .unwrap_or(1000.0);
             if band_hz < cutoff_hz {
-                let (left_bands, right_bands) = anatomy.dust.band_envelopes.split_at_mut(1);
-                for (vl, vr) in left_bands[0][b]
-                    .iter_mut()
-                    .zip(right_bands[0][b].iter_mut())
-                {
+                for (vl, vr) in left_band.iter_mut().zip(right_band.iter_mut()) {
                     let avg = 0.5 * (vl.max(0.0) + vr.max(0.0));
                     *vl = avg;
                     *vr = avg;
@@ -637,20 +633,20 @@ pub fn apply_sub_mono_fold(anatomy: &mut SoundAnatomy, cutoff_hz: f64) {
     let mut next_id = anatomy.tonal.tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
     let mut cloned_tracks: Vec<PartialTrack> = Vec::new();
 
-    for i in 0..sub_indices.len() {
-        if paired[i] || track_meta[i].0 != 0 {
+    for (i, (&ti_l, &meta_i)) in sub_indices.iter().zip(track_meta.iter()).enumerate() {
+        if paired[i] || meta_i.0 != 0 {
             continue;
         }
         let mut best_j: Option<usize> = None;
         let mut best_dist = 0.45_f64;
-        for j in 0..sub_indices.len() {
-            if paired[j] || track_meta[j].0 != 1 {
+        for (j, (&is_paired, &meta_j)) in paired.iter().zip(track_meta.iter()).enumerate() {
+            if is_paired || meta_j.0 != 1 {
                 continue;
             }
-            if track_meta[i].1.abs_diff(track_meta[j].1) > 2 {
+            if meta_i.1.abs_diff(meta_j.1) > 2 {
                 continue;
             }
-            let d_erb = (track_meta[i].2 - track_meta[j].2).abs();
+            let d_erb = (meta_i.2 - meta_j.2).abs();
             if d_erb <= best_dist {
                 best_dist = d_erb;
                 best_j = Some(j);
@@ -660,9 +656,8 @@ pub fn apply_sub_mono_fold(anatomy: &mut SoundAnatomy, cutoff_hz: f64) {
         if let Some(j) = best_j {
             paired[i] = true;
             paired[j] = true;
-            let ti_l = sub_indices[i];
             let ti_r = sub_indices[j];
-            let l_stronger = track_meta[i].3 >= track_meta[j].3;
+            let l_stronger = meta_i.3 >= track_meta[j].3;
 
             let (low, high) = if ti_l < ti_r {
                 let (a, b) = anatomy.tonal.tracks.split_at_mut(ti_r);

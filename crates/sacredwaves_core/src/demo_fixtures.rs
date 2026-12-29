@@ -262,9 +262,9 @@ fn synth_corner1_percussive() -> AudioBuffer {
     }
 
     // Subtle vinyl dust floor
-    for i in 0..len {
-        left[i] += 0.008 * splitmix64(&mut rng_l);
-        right[i] += 0.008 * splitmix64(&mut rng_r);
+    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+        *l += 0.008 * splitmix64(&mut rng_l);
+        *r += 0.008 * splitmix64(&mut rng_r);
     }
 
     AudioBuffer::stereo(sr, left, right)
@@ -355,15 +355,15 @@ fn synth_corner2_polyphonic() -> AudioBuffer {
     // Gentle stereo room air
     let mut prev_l = 0.0;
     let mut prev_r = 0.0;
-    for i in 0..len {
+    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
         let nl = splitmix64(&mut rng_l);
         let nr = splitmix64(&mut rng_r);
         let air_l = 0.65 * prev_l + 0.35 * nl;
         let air_r = 0.65 * prev_r + 0.35 * nr;
         prev_l = air_l;
         prev_r = air_r;
-        left[i] += 0.009 * air_l;
-        right[i] += 0.009 * air_r;
+        *l += 0.009 * air_l;
+        *r += 0.009 * air_r;
     }
 
     AudioBuffer::stereo(sr, left, right)
@@ -380,15 +380,15 @@ fn synth_corner3_microtexture() -> AudioBuffer {
     // Textured stochastic grit bed with undulating bandpass-like envelope
     let mut lp_l = 0.0_f64;
     let mut lp_r = 0.0_f64;
-    for i in 0..len {
+    for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
         let t = i as f64 / sr_f;
         let flutter = 0.35 + 0.65 * (0.5 + 0.5 * (2.0 * PI * (3.5 + 2.5 * t) * t).sin());
         let nl = splitmix64(&mut rng);
         let nr = splitmix64(&mut rng);
         lp_l = 0.55 * lp_l + 0.45 * nl;
         lp_r = 0.55 * lp_r + 0.45 * nr;
-        left[i] += 0.09 * flutter * (nl - lp_l * 0.6);
-        right[i] += 0.09 * flutter * (nr - lp_r * 0.6);
+        *l += 0.09 * flutter * (nl - lp_l * 0.6);
+        *r += 0.09 * flutter * (nr - lp_r * 0.6);
     }
 
     // Skittering chirping FM formants + resonant micro-click bursts

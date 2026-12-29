@@ -562,6 +562,13 @@ fn shape_bands_time_cancellable(
 
     let half_bins = fft_size / 2;
     let has_nyquist = fft_size % 2 == 0;
+    let mirror_end = if has_nyquist {
+        half_bins
+    } else {
+        half_bins + 1
+    };
+    let pos_len = mirror_end.saturating_sub(1);
+    let neg_start = fft_size - mirror_end + 1;
     let gains_empty = gains_per_band_frame.is_empty();
 
     for frame_idx in 0..num_frames {
@@ -588,7 +595,7 @@ fn shape_bands_time_cancellable(
             let target_frame = clamped_sample / hop_size;
 
             bin_gains.fill(0.0);
-            for b in 0..num_bands {
+            for (b, weights) in grid.band_weights.iter().take(num_bands).enumerate() {
                 let g = if b < gains_per_band_frame.len() {
                     let band_gains = &gains_per_band_frame[b];
                     if band_gains.is_empty() {
@@ -600,25 +607,24 @@ fn shape_bands_time_cancellable(
                     0.0
                 };
                 if g != 0.0 {
-                    if let Some(weights) = grid.band_weights.get(b) {
-                        for (bg, &w) in bin_gains.iter_mut().zip(weights.iter()) {
-                            *bg += g * w;
-                        }
+                    for (bg, &w) in bin_gains.iter_mut().zip(weights.iter()) {
+                        *bg += g * w;
                     }
                 }
             }
         }
 
         fft_buf[0] *= bin_gains[0];
-        let mirror_end = if has_nyquist {
-            half_bins
-        } else {
-            half_bins + 1
-        };
-        for k in 1..mirror_end {
-            let g = bin_gains[k];
-            fft_buf[k] *= g;
-            fft_buf[fft_size - k] *= g;
+        if pos_len > 0 {
+            let (fb_pos, fb_neg) = fft_buf.split_at_mut(neg_start);
+            for ((&g, pos_slot), neg_slot) in bin_gains[1..mirror_end]
+                .iter()
+                .zip(fb_pos[1..mirror_end].iter_mut())
+                .zip(fb_neg[..pos_len].iter_mut().rev())
+            {
+                *pos_slot *= g;
+                *neg_slot *= g;
+            }
         }
         if has_nyquist {
             fft_buf[half_bins] *= bin_gains[half_bins];
@@ -769,7 +775,11 @@ fn synthesize_dust_layer_cancellable(
         let mut excite_gains = vec![vec![0.0; out_frames]; num_bands];
         let mut has_unseeded_excite = false;
 
-        for b in 0..num_bands {
+        for (b, (r_row, e_row)) in ratio_gains
+            .iter_mut()
+            .zip(excite_gains.iter_mut())
+            .enumerate()
+        {
             let orig_band = orig_ch
                 .and_then(|bands| bands.get(b))
                 .map(|v| v.as_slice())
@@ -779,11 +789,7 @@ fn synthesize_dust_layer_cancellable(
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
 
-            for (f, (r_slot, e_slot)) in ratio_gains[b]
-                .iter_mut()
-                .zip(excite_gains[b].iter_mut())
-                .enumerate()
-            {
+            for (f, (r_slot, e_slot)) in r_row.iter_mut().zip(e_row.iter_mut()).enumerate() {
                 let orig = sample_envelope_linear(orig_band, f, stretch).max(0.0);
                 let target = sample_envelope_linear(target_band, f, stretch).max(0.0);
                 if orig > 1e-12 {
@@ -1112,8 +1118,8 @@ mod tests {
             // Check interior (beyond 5 ms fade) second-difference bound matches continuous 440 Hz sine.
             let fade = (0.005 * sr as f64).round() as usize + 10;
             let mut max_d2 = 0.0_f64;
-            for n in (fade + 1)..(out_len - fade - 1) {
-                let d2 = (y[0][n + 1] - 2.0 * y[0][n] + y[0][n - 1]).abs();
+            for w in y[0][fade..out_len - fade].windows(3) {
+                let d2 = (w[2] - 2.0 * w[1] + w[0]).abs();
                 max_d2 = max_d2.max(d2);
             }
             let expected_d2 = 0.5 * (2.0 * PI * 440.0 / sr as f64).powi(2);
@@ -1224,9 +1230,9 @@ mod tests {
         let lag = 384usize;
         let mut num = 0.0_f64;
         let mut den = 0.0_f64;
-        for i in 0..(stretched_noise.len() - lag) {
-            num += stretched_noise[i] * stretched_noise[i + lag];
-            den += stretched_noise[i] * stretched_noise[i];
+        for (&a, &b) in stretched_noise.iter().zip(stretched_noise[lag..].iter()) {
+            num += a * b;
+            den += a * a;
         }
         let acf = (num / den.max(1e-18)).abs();
         assert!(
