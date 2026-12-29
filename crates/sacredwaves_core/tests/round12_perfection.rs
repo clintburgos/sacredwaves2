@@ -161,10 +161,8 @@ fn web_ui_and_readme_round12_contracts() {
         .find("\n  async function ")
         .unwrap_or(app_js.len() - cli_start);
     let cli_fn = &app_js[cli_start..cli_start + cli_end];
-    assert!(cli_fn.contains(r#"sanitizeSlotFilenameHint(state.host?.path, "<exported_host.wav>")"#));
-    assert!(
-        cli_fn.contains(r#"sanitizeSlotFilenameHint(state.donor?.path, "<exported_donor.wav>")"#)
-    );
+    assert!(cli_fn.contains(r#"slotSavedWavFilename("host")"#));
+    assert!(cli_fn.contains(r#"slotSavedWavFilename("donor")"#));
 
     let copy_json_start = app_js
         .find("async function copyJsonPatch(")

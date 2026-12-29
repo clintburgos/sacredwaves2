@@ -22,9 +22,9 @@ use crate::nonlinear_chamber::collect_sculpt_warnings;
 use crate::presets::{
     builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, find_chimera_recipe,
     find_param_range, find_preset, format_chimera_params_json, format_sculpt_params_json,
-    json_escape, json_unescape, merge_sculpt_patch_json, parameter_ranges,
+    json_escape, json_unescape, merge_sculpt_patch_json_with_warnings, parameter_ranges,
     parse_chimera_params_json, parse_patch_layer_mask, parse_sculpt_patch_json,
-    validate_and_merge_chimera_json, validate_and_merge_sculpt_params_json,
+    validate_and_merge_chimera_json, validate_and_merge_sculpt_params_json_with_warnings,
     validate_http_patch_root_keys, UnifiedAnatomyOperator,
 };
 use crate::resynth::{PhaseCoherentSynthesizer, SubCleanLock, SynthesisOptions};
@@ -1128,11 +1128,15 @@ fn handle_post_patch(
         base_chimera = None;
     }
 
-    let (mut next_params, mut next_chimera) =
-        match merge_sculpt_patch_json(&base_params, base_chimera.as_ref(), &merge_body_str) {
-            Ok((p, c)) => (p, c),
+    let (mut next_params, mut next_chimera, patch_warnings) =
+        match merge_sculpt_patch_json_with_warnings(
+            &base_params,
+            base_chimera.as_ref(),
+            &merge_body_str,
+        ) {
+            Ok((p, c, w)) => (p, c, w),
             Err(merge_err) => match parse_chimera_params_json(&merge_body_str) {
-                Ok(c) => (base_params, Some(c)),
+                Ok(c) => (base_params, Some(c), Vec::new()),
                 Err(_) => {
                     return send_json_error(
                         stream,
@@ -1161,11 +1165,27 @@ fn handle_post_patch(
     let updated = format_active_patch_json(&next_params, next_chimera.as_ref(), next_mask);
     *guard = Some(updated.clone());
     let next_ver = (state.active_patch_version.fetch_add(1, Ordering::SeqCst) + 1).to_string();
-    send_json_ok_with_headers(
-        stream,
-        &updated,
-        &[("X-Active-Patch-Version", next_ver.as_str())],
-    )
+    if patch_warnings.is_empty() {
+        send_json_ok_with_headers(
+            stream,
+            &updated,
+            &[("X-Active-Patch-Version", next_ver.as_str())],
+        )
+    } else {
+        let warning_refs: Vec<&str> = patch_warnings.iter().map(String::as_str).collect();
+        let warnings_json = serialize_str_array(&warning_refs);
+        let warnings_header = patch_warnings.join(" | ");
+        let trimmed = updated.strip_suffix('}').unwrap_or(&updated);
+        let body_with_warnings = format!("{trimmed},\"warnings\":{warnings_json}}}");
+        send_json_ok_with_headers(
+            stream,
+            &body_with_warnings,
+            &[
+                ("X-Active-Patch-Version", next_ver.as_str()),
+                ("X-Sculpt-Warnings", warnings_header.as_str()),
+            ],
+        )
+    }
 }
 
 fn handle_get_original(
@@ -1219,7 +1239,7 @@ fn handle_get_original(
     let default_depth = if audio.peak() > 1.0 {
         ExportBitDepth::Float32
     } else {
-        ExportBitDepth::Pcm16
+        ExportBitDepth::Pcm24
     };
     let depth = match query.get("bit_depth").map(String::as_str) {
         Some("32") | Some("32f") | Some("float32") => ExportBitDepth::Float32,
@@ -3088,12 +3108,30 @@ fn handle_post_export_stems(
         );
     }
     let sidecar_dl_url = format!("/api/exports/{}", percent_encode_component(&sidecar_name));
-    out.push_str(&format!(
-        "],\"sidecar_json_path\":{},\"sidecar_download_url\":{}}}",
-        json_str(&sidecar_path.to_string_lossy()),
-        json_str(&sidecar_dl_url),
-    ));
-    send_json_ok(stream, &out)
+    let warnings = combine_warnings(&prepared.range_warnings, &prepared.params);
+    if warnings.is_empty() {
+        out.push_str(&format!(
+            "],\"sidecar_json_path\":{},\"sidecar_download_url\":{}}}",
+            json_str(&sidecar_path.to_string_lossy()),
+            json_str(&sidecar_dl_url),
+        ));
+        send_json_ok(stream, &out)
+    } else {
+        let warning_refs: Vec<&str> = warnings.iter().map(String::as_str).collect();
+        let warnings_json = serialize_str_array(&warning_refs);
+        let warnings_header = warnings.join(" | ");
+        out.push_str(&format!(
+            "],\"sidecar_json_path\":{},\"sidecar_download_url\":{},\"warnings\":{}}}",
+            json_str(&sidecar_path.to_string_lossy()),
+            json_str(&sidecar_dl_url),
+            warnings_json,
+        ));
+        send_json_ok_with_headers(
+            stream,
+            &out,
+            &[("X-Sculpt-Warnings", warnings_header.as_str())],
+        )
+    }
 }
 
 fn crc32_ieee(data: &[u8]) -> u32 {
@@ -3447,17 +3485,39 @@ fn export_stems_zip_from_json(
     }
     stems_json.push(']');
 
-    let payload = format!(
-        "{{\"filename\":{},\"exported_path\":{},\"download_url\":{},\"bytes\":{},\"bit_depth\":{},\"sidecar_filename\":{},\"stems\":{}}}",
-        json_str(&zip_filename),
-        json_str(&zip_path.to_string_lossy()),
-        json_str(&dl_url),
-        zip_bytes.len(),
-        json_str(bit_depth_tag(depth)),
-        json_str(&sidecar_name),
-        stems_json,
-    );
-    send_json_ok_with_headers(stream, &payload, &[("X-Stems-Telemetry-Json", &stems_json)])
+    let warnings = combine_warnings(&prepared.range_warnings, &prepared.params);
+    let warnings_header = warnings.join(" | ");
+    let payload = if warnings.is_empty() {
+        format!(
+            "{{\"filename\":{},\"exported_path\":{},\"download_url\":{},\"bytes\":{},\"bit_depth\":{},\"sidecar_filename\":{},\"stems\":{}}}",
+            json_str(&zip_filename),
+            json_str(&zip_path.to_string_lossy()),
+            json_str(&dl_url),
+            zip_bytes.len(),
+            json_str(bit_depth_tag(depth)),
+            json_str(&sidecar_name),
+            stems_json,
+        )
+    } else {
+        let warning_refs: Vec<&str> = warnings.iter().map(String::as_str).collect();
+        let warnings_json = serialize_str_array(&warning_refs);
+        format!(
+            "{{\"filename\":{},\"exported_path\":{},\"download_url\":{},\"bytes\":{},\"bit_depth\":{},\"sidecar_filename\":{},\"stems\":{},\"warnings\":{}}}",
+            json_str(&zip_filename),
+            json_str(&zip_path.to_string_lossy()),
+            json_str(&dl_url),
+            zip_bytes.len(),
+            json_str(bit_depth_tag(depth)),
+            json_str(&sidecar_name),
+            stems_json,
+            warnings_json,
+        )
+    };
+    let mut headers = vec![("X-Stems-Telemetry-Json", stems_json.as_str())];
+    if !warnings.is_empty() {
+        headers.push(("X-Sculpt-Warnings", warnings_header.as_str()));
+    }
+    send_json_ok_with_headers(stream, &payload, &headers)
 }
 
 struct PreparedSculpt {
@@ -3708,11 +3768,15 @@ fn compose_and_sculpt(
         chimera_base = None;
     }
 
+    let mut merge_warnings = Vec::new();
     if let Some(params_val) = json.get("params") {
         if !matches!(params_val, JsonValue::Null) {
             let params_json = serialize_json_value(params_val);
-            sculpt_params = validate_and_merge_sculpt_params_json(&sculpt_params, &params_json)
-                .map_err(|e| (400, "Bad Request", e.to_string()))?;
+            let (merged, w) =
+                validate_and_merge_sculpt_params_json_with_warnings(&sculpt_params, &params_json)
+                    .map_err(|e| (400, "Bad Request", e.to_string()))?;
+            sculpt_params = merged;
+            merge_warnings = w;
         }
     }
 
@@ -3785,8 +3849,11 @@ fn compose_and_sculpt(
         None
     };
 
-    let range_warnings =
-        collect_preclamp_range_warnings(&sculpt_params, chimera_candidate.as_ref());
+    let mut range_warnings = merge_warnings;
+    range_warnings.extend(collect_preclamp_range_warnings(
+        &sculpt_params,
+        chimera_candidate.as_ref(),
+    ));
 
     clamp_sculpt_params(&mut sculpt_params);
     if let Some(cp) = &mut chimera_candidate {

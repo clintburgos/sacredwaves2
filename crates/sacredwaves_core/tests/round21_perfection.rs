@@ -904,12 +904,12 @@ const instrumented = rawAppJs.replace(
 
   await sw.els.downloadHostSlotBtn.click();
   assert.deepStrictEqual(downloads[downloads.length - 1], {
-    href: '/api/original?slot=host&bit_depth=24',
+    href: '/api/original?slot=host',
     download: 'corner1_percussive_slotA.wav',
   });
   await sw.els.downloadDonorSlotBtn.click();
   assert.deepStrictEqual(downloads[downloads.length - 1], {
-    href: '/api/original?slot=donor&bit_depth=24',
+    href: '/api/original?slot=donor',
     download: 'my_donor_slotB.wav',
   });
 

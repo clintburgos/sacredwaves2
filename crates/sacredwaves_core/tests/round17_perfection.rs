@@ -665,7 +665,7 @@ const instrumented = rawAppJs.replace(
   assert(!singleCmd.includes('# Export bounced'), 'buildCliCommand must never contain # Export bounced');
   assert(!singleCmd.includes('\n'), `buildCliCommand single mode must be single-line, got:\n${singleCmd}`);
   assert(singleCmd.startsWith('sacredwaves sculpt '), `expected sacredwaves sculpt command, got: ${singleCmd}`);
-  assert(singleCmd.includes('my_host__bounce_.wav'), `expected sanitized host hint, got: ${singleCmd}`);
+  assert(singleCmd.includes('my_host_bounce_slotA.wav'), `expected sanitized host hint, got: ${singleCmd}`);
 
   await sw.copyCliCommand();
   assert.strictEqual(copiedText, singleCmd);

@@ -122,7 +122,7 @@
             </div>
             <div class="slot-head-actions">
               <button type="button" id="play-host-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Host audio">Play Host</button>
-              <button type="button" id="download-host-slot-btn" class="btn btn-ghost btn-compact" disabled hidden title="Download current Slot A (Host) 24-bit WAV">Save Slot WAV</button>
+              <button type="button" id="download-host-slot-btn" class="btn btn-ghost btn-compact" disabled hidden title="Download current Slot A (Host) WAV (24-bit PCM, or 32-bit Float when >0 dBFS)">Save Slot WAV</button>
               <button type="button" id="host-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot A Host audio before last bounce (Shift+U)">Undo A (0/3)</button>
               <button type="button" id="swap-slots-btn" class="btn btn-secondary btn-compact" disabled title="Swap Host (A) and Donor (B) in memory (Shift+S)">Swap A ↔ B</button>
               <span class="slot-badge" id="host-badge">Unloaded</span>
@@ -180,7 +180,7 @@
             <div class="slot-head-actions">
               <button type="button" id="enable-chimera-slot-btn" class="btn btn-accent btn-compact" hidden>Enable Layer Blend (Chimera)</button>
               <button type="button" id="play-donor-raw-btn" class="btn btn-ghost btn-compact" disabled title="Audition raw dry Donor audio">Play Donor</button>
-              <button type="button" id="download-donor-slot-btn" class="btn btn-ghost btn-compact" disabled hidden title="Download current Slot B (Donor) 24-bit WAV">Save Slot WAV</button>
+              <button type="button" id="download-donor-slot-btn" class="btn btn-ghost btn-compact" disabled hidden title="Download current Slot B (Donor) WAV (24-bit PCM, or 32-bit Float when >0 dBFS)">Save Slot WAV</button>
               <button type="button" id="donor-undo-bounce-btn" class="btn btn-ghost btn-compact" disabled hidden title="Restore previous Slot B Donor audio before last bounce (Shift+U)">Undo B (0/3)</button>
               <span class="slot-badge" id="donor-badge">Unloaded</span>
             </div>
@@ -495,7 +495,7 @@
           <div class="panel-head">
             <div>
               <h2 id="h-phase1">Stage 1 · Source Blend <span class="dsp-sub">(Chimera Graft)</span></h2>
-              <p class="chamber-sub">Cross-sound fusion: Host sets output length, sample rate, and channels; Donor lends tone, pitch drift, drum hits, or air texture.</p>
+              <p class="chamber-sub">Cross-sound fusion: Host sets output length, sample rate, and channels; Donor lends tone, pitch drift, impacts, attacks &amp; drum hits, or air texture.</p>
             </div>
             <div class="chamber-actions">
               <span class="phase-pill" id="chimera-state-pill">Standby (Single Mode)</span>
@@ -550,7 +550,7 @@
                   <button type="button" class="s-val" id="v-transients_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits from Donor: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-transients_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-transients_from_donor">
-                <p class="s-help" id="help-transients_from_donor">Blends Host and Donor drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits; CLI: --transients).</p>
+                <p class="s-help" id="help-transients_from_donor">Blends Host and Donor impacts, attacks &amp; drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits; CLI: --transients).</p>
               </div>
               <div class="slider-row" data-group="chimera" data-param="dust_from_donor" data-default="0">
                 <div class="s-head">
@@ -585,7 +585,7 @@
               <div class="s-head">
                 <div class="s-label-wrap">
                   <label for="s-pitch_shift_erb">Pitch Shift <span id="pitch-unit-label">(Semitones)</span></label>
-                  <button type="button" id="pitch-unit-toggle" class="unit-toggle-btn" aria-pressed="true" aria-label="Toggle pitch unit between Semitones and ERB" title="Switch Pitch Shift between true musical Semitones and inner-ear ERB Warp">Semitones</button>
+                  <button type="button" id="pitch-unit-toggle" class="unit-toggle-btn" aria-pressed="true" aria-label="Toggle pitch unit between Semitones and ERB" title="In-Tune Musical Pitch Mode — keeps chords &amp; intervals harmonic (--pitch-semitones)">Semitones</button>
                   <button type="button" class="lock-pin" data-lock-param="pitch_shift_erb" aria-pressed="true" aria-label="Lock Pitch Shift during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
                 </div>
                 <button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st</span></button>
@@ -730,7 +730,7 @@
                 <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension. Works strongest when Bell Dispersion is near 1.00x (Blend-Clash · CLI: --dissonance / --blend-clash).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension. Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash · CLI: --dissonance / --blend-clash).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">

@@ -389,6 +389,46 @@ fn main() {
     }
 }
 
+fn is_boolean_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-h" | "--help"
+            | "-v"
+            | "-V"
+            | "--version"
+            | "-q"
+            | "--quiet"
+            | "--json"
+            | "--fast"
+            | "--include-ir"
+            | "--continue-on-error"
+            | "--only-body"
+            | "--only-hits"
+            | "--only-dust"
+            | "--mutate-all"
+            | "--extreme"
+            | "--bypass-ceiling"
+            | "--sub-mono"
+            | "--bypass-body-fx"
+            | "--no-bypass-body-fx"
+            | "--bypass-hits-fx"
+            | "--no-bypass-hits-fx"
+            | "--preserve-transients"
+            | "--no-preserve-transients"
+            | "--bypass-hits-squeeze"
+            | "--no-bypass-hits-squeeze"
+            | "--preserve-transient-crest"
+            | "--no-preserve-transient-crest"
+            | "--bypass-dust-fx"
+            | "--no-bypass-dust-fx"
+            | "--recipes"
+            | "--all"
+            | "--full"
+            | "--synthetic"
+            | "--open"
+    )
+}
+
 fn normalize_args(raw: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(raw.len());
     let mut after_double_dash = false;
@@ -403,16 +443,16 @@ fn normalize_args(raw: &[String]) -> Vec<String> {
             continue;
         }
         if arg.starts_with("--") {
-            if !arg.starts_with("--help=") {
-                if let Some((flag, val)) = arg.split_once('=') {
+            if let Some((flag, val)) = arg.split_once('=') {
+                if !is_boolean_flag(flag) {
                     out.push(flag.to_string());
                     out.push(val.to_string());
                     continue;
                 }
             }
-        } else if arg.starts_with('-') && arg.len() >= 3 && !arg.starts_with("-h=") {
+        } else if arg.starts_with('-') && arg.len() >= 3 {
             let bytes = arg.as_bytes();
-            if bytes[1].is_ascii_alphabetic() && bytes[2] == b'=' {
+            if bytes[1].is_ascii_alphabetic() && bytes[2] == b'=' && !is_boolean_flag(&arg[..2]) {
                 out.push(arg[..2].to_string());
                 out.push(arg[3..].to_string());
                 continue;
@@ -510,6 +550,16 @@ fn closest_match<'a>(query: &str, candidates: &[&'a str], max_dist: usize) -> Op
 }
 
 fn unknown_flag_error(flag: &str, subcmd: &str, valid_flags: &[&str]) -> CliError {
+    if let Some((name, _)) = flag.split_once('=') {
+        if is_boolean_flag(name) && valid_flags.contains(&name) {
+            return CliError::usage(
+                format!("flag '{name}' does not take a value (got '{flag}'; pass '{name}' alone)"),
+                Some(format!(
+                    "run 'sacredwaves {subcmd} --help' for valid options"
+                )),
+            );
+        }
+    }
     let hint = match closest_match(flag, valid_flags, 4) {
         Some(sug) => format!("did you mean '{sug}'? run 'sacredwaves {subcmd} --help'"),
         None => format!("run 'sacredwaves {subcmd} --help' for valid options"),
@@ -705,6 +755,16 @@ fn run(args: &[String]) -> Result<(), CliError> {
         "serve" => cmd_serve(&args[1..]),
         other if other.starts_with('-') => {
             const TOP_FLAGS: &[&str] = &["-h", "--help", "-v", "-V", "--version"];
+            if let Some((name, _)) = other.split_once('=') {
+                if is_boolean_flag(name) && TOP_FLAGS.contains(&name) {
+                    return Err(CliError::usage(
+                        format!(
+                            "flag '{name}' does not take a value (got '{other}'; pass '{name}' alone)"
+                        ),
+                        Some("run 'sacredwaves --help' for valid commands and options".to_string()),
+                    ));
+                }
+            }
             let hint = match closest_match(other, TOP_FLAGS, 4) {
                 Some(sug) => format!(
                     "did you mean '{sug}'? run 'sacredwaves --help' for valid commands and options"
@@ -1140,6 +1200,12 @@ TIP:
     --only-body / --only-hits / --only-dust (--solo body|hits|dust) on sculpt/stems/chimera
     applies a non-destructive LayerMask solo on top of any --preset (matching the Web UI's
     Body Only / Hits Only / Dust Only buttons).
+
+JSON MIRRORS:
+    macros.sub_lock and macros.blend_clash in SculptParams / GET /api/presets / GET /api/patch
+    are deprecated auto-synced v0.1 compatibility mirrors of canonical psycho.sub_clean_strength
+    and psycho.dissonance_gravity (so hand-authored JSON patches should edit psycho.* or omit
+    the unused mirror).
 
 {}
 {}
@@ -2045,6 +2111,7 @@ fn format_patch_json(
     params: &SculptParams,
     chimera: Option<&ChimeraParams>,
     recipe: Option<&str>,
+    preset: Option<&str>,
     mask: Option<LayerMask>,
 ) -> String {
     let mut out = String::from("{\n  \"schema_version\": 1,\n");
@@ -2053,6 +2120,9 @@ fn format_patch_json(
     }
     if let Some(slug) = recipe {
         out.push_str(&format!("  \"recipe\": {},\n", json_str(slug)));
+    }
+    if let Some(slug) = preset {
+        out.push_str(&format!("  \"preset\": {},\n", json_str(slug)));
     }
     if let Some(m) = mask {
         out.push_str(&format!(
@@ -2075,9 +2145,10 @@ fn write_patch_target(
     params: &SculptParams,
     chimera: Option<&ChimeraParams>,
     recipe: Option<&str>,
+    preset: Option<&str>,
     mask: LayerMask,
 ) -> Result<(), CliError> {
-    let content = format_patch_json(params, chimera, recipe, Some(mask));
+    let content = format_patch_json(params, chimera, recipe, preset, Some(mask));
     match target {
         OutputTarget::Stdout => {
             write_stdout_str(&content);
@@ -2113,19 +2184,30 @@ fn read_patch_json_raw(spec: &str) -> Result<String, CliError> {
     }
 }
 
+struct MergedPatchJson {
+    params: SculptParams,
+    chimera: Option<ChimeraParams>,
+    mask: Option<LayerMask>,
+    warnings: Vec<String>,
+}
+
 fn merge_patch_json_str(
     base_params: &SculptParams,
     base_chimera: Option<&ChimeraParams>,
     raw: &str,
     spec: &str,
-) -> Result<(SculptParams, Option<ChimeraParams>, Option<LayerMask>), CliError> {
-    let (params, chimera) = presets::merge_sculpt_patch_json(base_params, base_chimera, raw)
-        .map_err(|e| {
-            CliError::usage(
-                format!("invalid JSON patch '{spec}': {e}"),
-                Some("expected wrapped {\"params\": {...}} or bare SculptParams JSON".to_string()),
-            )
-        })?;
+) -> Result<MergedPatchJson, CliError> {
+    let (params, chimera, warnings) = presets::merge_sculpt_patch_json_with_warnings(
+        base_params,
+        base_chimera,
+        raw,
+    )
+    .map_err(|e| {
+        CliError::usage(
+            format!("invalid JSON patch '{spec}': {e}"),
+            Some("expected wrapped {\"params\": {...}} or bare SculptParams JSON".to_string()),
+        )
+    })?;
     let mask = presets::parse_patch_layer_mask(raw).map_err(|e| {
         CliError::usage(
             format!("invalid JSON patch '{spec}': {e}"),
@@ -2134,7 +2216,12 @@ fn merge_patch_json_str(
             ),
         )
     })?;
-    Ok((params, chimera, mask))
+    Ok(MergedPatchJson {
+        params,
+        chimera,
+        mask,
+        warnings,
+    })
 }
 
 const IR_MAGIC: &[u8; 8] = b"SWIR0001";
@@ -4339,6 +4426,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
         params = spec.params;
     }
     let mut json_mask: Option<LayerMask> = None;
+    let mut patch_warnings: Vec<String> = Vec::new();
     if let Some(ref json_spec) = params_json_spec {
         let raw = read_patch_json_raw(json_spec)?;
         if let Ok(Some(mode)) = presets::parse_patch_mode(&raw) {
@@ -4349,14 +4437,16 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 ));
             }
         }
-        let (merged_params, _, parsed_mask) = merge_patch_json_str(&params, None, &raw, json_spec)?;
-        params = merged_params;
-        json_mask = parsed_mask;
+        let merged = merge_patch_json_str(&params, None, &raw, json_spec)?;
+        params = merged.params;
+        json_mask = merged.mask;
+        patch_warnings = merged.warnings;
     }
     overrides.apply_to(&mut params);
     let mask = solo_mute.resolve(json_mask);
 
-    let mut warnings = overrides.collect_range_warnings(params.extreme_physics);
+    let mut warnings = patch_warnings;
+    warnings.extend(overrides.collect_range_warnings(params.extreme_physics));
     warnings.extend(overrides.collect_bypass_conflict_warnings());
     for w in &warnings {
         emit_cli_warning(w, quiet, json_output);
@@ -4398,7 +4488,14 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     );
 
     if let Some(ref patch_target) = write_patch_target_opt {
-        write_patch_target(patch_target, &params, None, None, mask)?;
+        write_patch_target(
+            patch_target,
+            &params,
+            None,
+            None,
+            resolved_preset_slug.as_deref(),
+            mask,
+        )?;
     }
 
     let decomposer = DefaultMorphologyDecomposer::with_fft_size(fft_size);
@@ -5210,15 +5307,16 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         params = spec.params;
     }
     let mut json_mask: Option<LayerMask> = None;
+    let mut patch_warnings: Vec<String> = Vec::new();
     if let Some(ref json_spec) = params_json_spec {
         let raw = read_patch_json_raw(json_spec)?;
-        let (merged_params, merged_chimera, parsed_mask) =
-            merge_patch_json_str(&params, Some(&graft), &raw, json_spec)?;
-        params = merged_params;
-        if let Some(ch) = merged_chimera {
+        let merged = merge_patch_json_str(&params, Some(&graft), &raw, json_spec)?;
+        params = merged.params;
+        if let Some(ch) = merged.chimera {
             graft = ch;
         }
-        json_mask = parsed_mask;
+        json_mask = merged.mask;
+        patch_warnings = merged.warnings;
     }
 
     chimera_ov.apply_to(&mut graft);
@@ -5229,7 +5327,8 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
         graft.extreme_physics = true;
     }
 
-    let mut warnings = sculpt_ov.collect_range_warnings(params.extreme_physics);
+    let mut warnings = patch_warnings;
+    warnings.extend(sculpt_ov.collect_range_warnings(params.extreme_physics));
     warnings.extend(sculpt_ov.collect_bypass_conflict_warnings());
     for w in &warnings {
         emit_cli_warning(w, quiet, json_output);
@@ -5285,6 +5384,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
             &params,
             Some(&graft),
             resolved_recipe_slug.as_deref(),
+            resolved_preset_slug.as_deref(),
             mask,
         )?;
     }
@@ -7030,6 +7130,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
         params = spec.params;
     }
     let mut json_mask: Option<LayerMask> = None;
+    let mut patch_warnings: Vec<String> = Vec::new();
     if let Some(ref json_spec) = params_json_spec {
         let raw = read_patch_json_raw(json_spec)?;
         if let Ok(Some(mode)) = presets::parse_patch_mode(&raw) {
@@ -7043,9 +7144,8 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 ));
             }
         }
-        let (merged_params, merged_chimera, parsed_mask) =
-            merge_patch_json_str(&params, None, &raw, json_spec)?;
-        if merged_chimera.is_some() {
+        let merged = merge_patch_json_str(&params, None, &raw, json_spec)?;
+        if merged.chimera.is_some() {
             return Err(CliError::usage(
                 "JSON patch specifies Chimera graft/recipe settings",
                 Some(
@@ -7054,13 +7154,15 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 ),
             ));
         }
-        params = merged_params;
-        json_mask = parsed_mask;
+        params = merged.params;
+        json_mask = merged.mask;
+        patch_warnings = merged.warnings;
     }
     overrides.apply_to(&mut params);
     let selection = solo_mute.resolve(json_mask);
 
-    let mut warnings = overrides.collect_range_warnings(params.extreme_physics);
+    let mut warnings = patch_warnings;
+    warnings.extend(overrides.collect_range_warnings(params.extreme_physics));
     warnings.extend(overrides.collect_bypass_conflict_warnings());
     if selection.tonal && params.macros.tonal_mix <= 1e-12 {
         warnings.push(
@@ -7120,7 +7222,14 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     );
 
     if let Some(ref patch_target) = write_patch_target_opt {
-        write_patch_target(patch_target, &params, None, None, selection)?;
+        write_patch_target(
+            patch_target,
+            &params,
+            None,
+            None,
+            resolved_preset_slug.as_deref(),
+            selection,
+        )?;
     }
 
     let decomposer = DefaultMorphologyDecomposer::with_fft_size(fft_size);
@@ -8903,7 +9012,7 @@ mod tests {
             ..ChimeraParams::default()
         };
 
-        let patch_text = format_patch_json(&p, Some(&c), None, Some(LayerMask::default()));
+        let patch_text = format_patch_json(&p, Some(&c), None, None, Some(LayerMask::default()));
         let (parsed_p, parsed_c) = presets::parse_sculpt_patch_json(&patch_text).unwrap();
         assert!((parsed_p.macros.pitch_shift_erb - p.macros.pitch_shift_erb).abs() < 1e-15);
         assert_eq!(parsed_p.macros.pitch_shift_semitones, 5.0);
@@ -10338,5 +10447,83 @@ mod tests {
             .join("-stems")
             .join("-leading_host_body.wav")
             .is_file());
+    }
+
+    #[test]
+    fn test_round22_cli_boolean_eq_and_write_patch_preset() {
+        // 1. normalize_args preserves --<bool_flag>=<val> and -<bool>=<val>, while splitting value flags
+        let norm = normalize_args(&s_vec(&[
+            "sculpt",
+            "--extreme=true",
+            "--bypass-ceiling=false",
+            "--export-stems=out_stems",
+            "--load-ir=cache.swir",
+            "--bit-depth=16",
+            "-q=true",
+            "-o=out.wav",
+            "--",
+            "--fast=true",
+        ]));
+        assert_eq!(
+            norm,
+            vec![
+                "sculpt",
+                "--extreme=true",
+                "--bypass-ceiling=false",
+                "--export-stems",
+                "out_stems",
+                "--load-ir",
+                "cache.swir",
+                "--bit-depth",
+                "16",
+                "-q=true",
+                "-o",
+                "out.wav",
+                "--",
+                "--fast=true",
+            ]
+        );
+
+        // 2. Boolean flags with =val fail with ExitKind::Usage and explicit message
+        for args in [
+            vec!["--version=1"],
+            vec!["analyze", "--fast=true", "demo:corner1"],
+            vec!["analyze", "--json=true", "demo:corner1"],
+            vec!["analyze", "-q=true", "demo:corner1"],
+            vec!["sculpt", "--extreme=true", "demo:corner1", "-o", "a.wav"],
+            vec![
+                "sculpt",
+                "--bypass-ceiling=false",
+                "demo:corner1",
+                "-o",
+                "a.wav",
+            ],
+            vec!["presets", "--recipes=foo"],
+            vec!["presets", "--full=1"],
+            vec!["torture-suite", "--synthetic=true"],
+            vec!["serve", "--open=1"],
+        ] {
+            let n = normalize_args(&s_vec(&args));
+            let err = run(&n).unwrap_err();
+            assert_eq!(err.kind, ExitKind::Usage, "expected exit 2 for {args:?}");
+            assert!(
+                err.message.contains("does not take a value"),
+                "expected 'does not take a value' for {args:?}, got: {}",
+                err.message
+            );
+        }
+
+        // 3. format_patch_json includes "preset" when provided and omits it when None
+        let p = SculptParams::default();
+        let with_preset = format_patch_json(
+            &p,
+            None,
+            None,
+            Some("07_psycho_dissonance_sublock"),
+            Some(LayerMask::default()),
+        );
+        assert!(with_preset.contains("\"preset\": \"07_psycho_dissonance_sublock\""));
+        let without_preset = format_patch_json(&p, None, None, None, Some(LayerMask::default()));
+        assert!(!without_preset.contains("\"preset\""));
     }
 }

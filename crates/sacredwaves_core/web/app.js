@@ -222,8 +222,8 @@
     hoverIndex: null,
     undoStack: [],
     redoStack: [],
-    bounceUndoHistory: { host: [], donor: [] },
-    bounceOrderStack: [],
+    bounceUndoHistory: { host: new Array(), donor: new Array() },
+    bounceOrderStack: new Array(),
     lastTrackUndoTime: 0,
     lastTrackUndoParam: null,
     gestureUndoBaseLen: 0,
@@ -715,6 +715,14 @@
       Math.abs(v * 100 - Math.round(v * 100)) > 0.05 ||
       (Math.abs(v - d) > 1e-7 && Math.abs(v - d) < 0.005);
     const fmtFixed = (v, d = resolvedDef) => v.toFixed(hasSubCentPrecision(v, d) ? 3 : 2);
+    const STRETCH_TOL = 0.0004 - 1e-9;
+    const fmtStretchRatio = (v, d = resolvedDef) => {
+      const diff = Math.abs(v - 1.0);
+      if (diff >= STRETCH_TOL && (diff < 0.001 - 1e-6 || v.toFixed(3) === "1.000")) {
+        return v.toFixed(4);
+      }
+      return fmtFixed(v, d);
+    };
     switch (param) {
       case "pitch_shift_erb": {
         if (state.pitchUnit === "st") {
@@ -731,12 +739,13 @@
       }
       case "dispersion_stretch": {
         const d = cleanZero(rawN, 0.0004);
-        return `${fmtFixed(d, resolvedDef)}x`;
+        if (Math.abs(d - 1) < STRETCH_TOL) return "1.00x";
+        return `${fmtStretchRatio(d, resolvedDef)}x`;
       }
       case "time_stretch": {
         const t = cleanZero(rawN, 0.0004);
-        if (Math.abs(t - 1) < 0.0004) return "1.00x";
-        return t > 1 ? `${fmtFixed(t, resolvedDef)}x slower` : `${fmtFixed(t, resolvedDef)}x faster`;
+        if (Math.abs(t - 1) < STRETCH_TOL) return "1.00x";
+        return t > 1 ? `${fmtStretchRatio(t, resolvedDef)}x slower` : `${fmtStretchRatio(t, resolvedDef)}x faster`;
       }
       case "sub_clean_cutoff_hz":
         return `${Math.abs(n - Math.round(n)) > 0.04 ? n.toFixed(1) : Math.round(n)} Hz`;
@@ -881,6 +890,7 @@
 
     let tol;
     if (param === "pitch_shift_erb") tol = state.pitchUnit === "erb" ? 0.0004 : 0.004;
+    else if (param === "time_stretch" || param === "dispersion_stretch") tol = 0.0004 - 1e-9;
     else if (param === "squeeze_ratio" || param === "output_gain_db") tol = 0.004;
     else if (param === "sub_clean_cutoff_hz" || param === "duck_release_ms") tol = 0.04;
     else if (param === "warmth_asymmetry" || PCT_PARAMS.has(param)) tol = 0.0005;
@@ -1629,7 +1639,7 @@
     refreshPresetModifiedBadges();
     updateLegendVisibility();
     drawHistogram();
-    saveLocalState();
+    if (opts.persist !== false) saveLocalState();
   }
 
   function applyChamberBypassUi(chamber, bypassed, opts = {}) {
@@ -1836,6 +1846,7 @@
       stashedChimeraRecipeSlug: state.stashedChimeraRecipeSlug,
       presetBaselineExtreme: Boolean(state.presetBaselineExtreme),
       stashedChimeraBaselineExtreme: Boolean(state.stashedChimeraBaselineExtreme),
+      pitchUnit: state.pitchUnit,
       params,
       chimera,
       bypassed: { ...state.bypassed },
@@ -2156,7 +2167,9 @@
     if ("stashedChimeraBaselineExtreme" in obj) {
       state.stashedChimeraBaselineExtreme = Boolean(obj.stashedChimeraBaselineExtreme);
     }
-    if (obj.params) applySculptParams(obj.params);
+    const preferredPitchUnit = obj.pitchUnit === "erb" || obj.pitchUnit === "st" ? obj.pitchUnit : undefined;
+    if (obj.params) applySculptParams(obj.params, { preferredPitchUnit });
+    else if (preferredPitchUnit) setPitchUnit(preferredPitchUnit, false);
     if (obj.chimera) applyChimeraParams(obj.chimera);
     if (obj.bypassed) applyAllBypassUi(obj.bypassed);
     if (obj.solo) state.solo = { ...obj.solo };
@@ -3878,6 +3891,7 @@
       state.bounceOrderStack = state.bounceOrderStack.filter((s) => s !== slot);
       state.cachedFiles[slot] = null;
       const uiRes = updateSlotUi(slot, json);
+      saveLocalState();
       finishAnalysisCount();
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
       setStatus("ok", `${slot.toUpperCase()} analyzed${staleNotice}`);
@@ -3955,6 +3969,7 @@
       }
       state.cachedFiles[slot] = file;
       const uiRes = updateSlotUi(slot, json);
+      saveLocalState();
       finishAnalysisCount();
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
       setStatus("ok", `${slot.toUpperCase()} uploaded${staleNotice}`);
@@ -4014,6 +4029,7 @@
 
       const hostUiRes = updateSlotUi("host", json.host || null);
       const donorUiRes = updateSlotUi("donor", json.donor || null);
+      saveLocalState();
       if (state.mode === "single" && state.donor) {
         setMode("chimera");
       }
@@ -5013,14 +5029,27 @@
     return safe || fallback;
   }
 
+  function slotSavedWavFilename(slot) {
+    const slotData = state[slot];
+    const fallback = slot === "host" ? "host_slot" : "donor_slot";
+    const stem = sanitizeSlotWavStem(slotData?.path, fallback);
+    const suffix = slot === "host" ? "_slotA" : "_slotB";
+    return stem.endsWith(suffix) ? `${stem}.wav` : `${stem}${suffix}.wav`;
+  }
+
   function downloadSlotWav(slot) {
     if (!state[slot]) return;
-    const fallback = slot === "host" ? "host_slot" : "donor_slot";
-    const stem = sanitizeSlotWavStem(state[slot].path, fallback);
-    const suffix = slot === "host" ? "_slotA" : "_slotB";
-    const filename = stem.endsWith(suffix) ? `${stem}.wav` : `${stem}${suffix}.wav`;
-    triggerBrowserDownload(`/api/original?slot=${slot}&bit_depth=24`, filename);
-    setStatus("ok", `Downloading ${slot === "host" ? "Slot A (Host)" : "Slot B (Donor)"} WAV (${filename})`);
+    const filename = slotSavedWavFilename(slot);
+    triggerBrowserDownload(`/api/original?slot=${encodeURIComponent(slot)}`, filename);
+    const slotLabel = slot === "host" ? "Slot A (Host)" : "Slot B (Donor)";
+    if (typeof state[slot].peak_dbfs === "number" && state[slot].peak_dbfs > 0.0) {
+      setStatus(
+        "ok",
+        `Saved ${slotLabel} WAV (${filename}) (auto-promoted to 32-bit Float to preserve >0 dBFS headroom)`
+      );
+    } else {
+      setStatus("ok", `Downloading ${slotLabel} WAV (${filename})`);
+    }
   }
 
   function appendCopyDiskPathButton(container, diskPath) {
@@ -5507,6 +5536,7 @@
         resetAllParameters(false, { keepExtreme: true, keepMask: false });
         schedulePatchSync();
       }
+      saveLocalState();
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
       setStatus("ok", `Bounced to ${targetSlot.toUpperCase()}${staleNotice}`);
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
@@ -5567,13 +5597,18 @@
           ? updateSlotUi(slot, null)
           : updateSlotUi(slot, json);
       if (bounceRec?.didReset && bounceRec.prevSnap) {
-        restoreFullSnapshotObj(JSON.parse(bounceRec.prevSnap));
-        schedulePatchSync();
+        try {
+          restoreFullSnapshotObj(JSON.parse(bounceRec.prevSnap));
+          schedulePatchSync();
+        } catch {
+          // Ignore malformed persisted pre-bounce snapshot.
+        }
       }
       if (slot === "donor" && bounceRec?.wasSingleMode && !state.donor) {
         setMode("single");
       }
       updateActionButtonsState();
+      saveLocalState();
       const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
       setStatus(
         "ok",
@@ -5826,13 +5861,6 @@
     return `'${s.replace(/'/g, "'\\''")}'`;
   }
 
-  function sanitizeSlotFilenameHint(rawPath, fallback) {
-    if (!rawPath) return fallback;
-    const base = String(rawPath).split(/[/\\]/).pop() || "";
-    const cleaned = base.replace(/[^A-Za-z0-9._-]/g, "_");
-    return cleaned || fallback;
-  }
-
   function buildCliCommand() {
     const eff = collectEffectiveState();
     const p = eff.params;
@@ -5843,10 +5871,8 @@
 
     const hostNeedsExport = Boolean(state.host && !state.host.cli_path);
     const donorNeedsExport = Boolean(state.mode === "chimera" && state.donor && !state.donor.cli_path);
-    const hostHint = sanitizeSlotFilenameHint(state.host?.path, "<exported_host.wav>");
-    const donorHint = sanitizeSlotFilenameHint(state.donor?.path, "<exported_donor.wav>");
-    const hostPath = state.host?.cli_path || (hostNeedsExport ? hostHint : "<path/to/host.wav>");
-    const donorPath = state.donor?.cli_path || (donorNeedsExport ? donorHint : "<path/to/donor.wav>");
+    const hostPath = state.host?.cli_path || (hostNeedsExport ? slotSavedWavFilename("host") : "<path/to/host.wav>");
+    const donorPath = state.donor?.cli_path || (donorNeedsExport ? slotSavedWavFilename("donor") : "<path/to/donor.wav>");
     const subcmd = state.mode === "chimera" ? "chimera" : "sculpt";
     const posParts =
       state.mode === "chimera"
@@ -6707,12 +6733,19 @@
         updateSoloMuteUi();
         updateLayerButtonStates();
       }
+      const patchMacros = parsed.macros || {};
+      const patchSt = typeof patchMacros.pitch_shift_semitones === "number" ? patchMacros.pitch_shift_semitones : 0;
+      const patchErb = typeof patchMacros.pitch_shift_erb === "number" ? patchMacros.pitch_shift_erb : 0;
+      const applyOpts =
+        Math.abs(patchErb) <= 1e-6 && Math.abs(patchSt) <= 1e-6
+          ? { preferredPitchUnit: state.pitchUnit }
+          : {};
       if (parsed.chimera && typeof parsed.chimera === "object") {
-        applySculptParams(parsed);
+        applySculptParams(parsed, applyOpts);
         applyChimeraParams(parsed.chimera);
         setMode("chimera");
       } else {
-        applySculptParams(parsed);
+        applySculptParams(parsed, applyOpts);
         setMode("single");
       }
       const soloSlug = detectLayerSoloSlug(parsed);
@@ -6917,6 +6950,17 @@
   function saveLocalState() {
     try {
       const raw = collectRawState();
+      const sanitizeBounceList = (list) =>
+        Array.isArray(list)
+          ? list
+              .filter((e) => e && typeof e === "object" && typeof e.prevSnap === "string")
+              .slice(-8)
+              .map((e) => ({
+                didReset: Boolean(e.didReset),
+                prevSnap: e.prevSnap,
+                wasSingleMode: Boolean(e.wasSingleMode),
+              }))
+          : [];
       const payload = {
         mode: state.mode,
         activePresetSlug: state.activePresetSlug,
@@ -6932,6 +6976,13 @@
         bypassed: raw.bypassed,
         solo: raw.solo,
         mute: raw.mute,
+        bounceUndoHistory: {
+          host: sanitizeBounceList(state.bounceUndoHistory?.host),
+          donor: sanitizeBounceList(state.bounceUndoHistory?.donor),
+        },
+        bounceOrderStack: Array.isArray(state.bounceOrderStack)
+          ? state.bounceOrderStack.filter((s) => s === "host" || s === "donor").slice(-16)
+          : [],
         autoPreview: els.autoPreview.checked,
         rmsMatch: els.rmsLevelMatch.checked,
         loop: els.loopToggle.checked,
@@ -6982,6 +7033,24 @@
       if (saved.bypassed) applyAllBypassUi(saved.bypassed);
       if (saved.solo) state.solo = { ...saved.solo };
       if (saved.mute) state.mute = { ...saved.mute };
+      const restoreBounceList = (list) =>
+        Array.isArray(list)
+          ? list
+              .filter((e) => e && typeof e === "object" && typeof e.prevSnap === "string")
+              .slice(-8)
+              .map((e) => ({
+                didReset: Boolean(e.didReset),
+                prevSnap: e.prevSnap,
+                wasSingleMode: Boolean(e.wasSingleMode),
+              }))
+          : new Array();
+      state.bounceUndoHistory = {
+        host: restoreBounceList(saved.bounceUndoHistory?.host),
+        donor: restoreBounceList(saved.bounceUndoHistory?.donor),
+      };
+      state.bounceOrderStack = Array.isArray(saved.bounceOrderStack)
+        ? saved.bounceOrderStack.filter((s) => s === "host" || s === "donor").slice(-16)
+        : new Array();
       if (saved.activePresetSlug !== undefined) {
         state.activePresetSlug = saved.activePresetSlug || null;
       }
@@ -6997,7 +7066,7 @@
           : false;
       state.stashedChimeraBaselineExtreme = Boolean(saved.stashedChimeraBaselineExtreme ?? false);
       updateSoloMuteUi();
-      if (saved.mode) setMode(saved.mode, { skipRecipeClear: true });
+      if (saved.mode) setMode(saved.mode, { skipRecipeClear: true, persist: false });
     } catch {
       // Ignore malformed stored state.
     }
@@ -7075,6 +7144,9 @@
     if (els.pitchUnitToggle) {
       els.pitchUnitToggle.setAttribute("aria-pressed", String(isSt));
       els.pitchUnitToggle.textContent = isSt ? "Semitones" : "ERB Warp";
+      els.pitchUnitToggle.title = isSt
+        ? "In-Tune Musical Pitch Mode — keeps chords & intervals harmonic (--pitch-semitones)"
+        : "Inharmonic Ear-Band Warp Mode — bends overtone spacing into bell/glass timbres (--pitch-erb)";
     }
     if (els.pitchUnitLabel) {
       els.pitchUnitLabel.textContent = isSt ? "(Semitones)" : "(ERB Warp)";
@@ -7128,6 +7200,13 @@
       } else {
         setStatus("ok", `Pitch Shift clamped to ${sign}${clamped.toFixed(1)} ${unitTok}`);
       }
+    } else if (Math.abs(clamped) > 1e-4 || Math.abs(curVal) > 1e-4) {
+      setStatus(
+        "ok",
+        nextUnit === "erb"
+          ? "Switched Pitch Mode to ERB Warp (inharmonic overtone bend)"
+          : "Switched Pitch Mode to Semitones (in-tune harmonic shift)"
+      );
     } else {
       setStatus("ok", `Pitch unit: ${nextUnit === "st" ? "Semitones" : "ERB Warp"}`);
     }
@@ -8682,6 +8761,57 @@
       const loadedSlots = Array.isArray(slotsData?.slots) ? slotsData.slots : [];
       const hostSlot = loadedSlots.find((s) => s.id === "host");
       const donorSlot = loadedSlots.find((s) => s.id === "donor");
+      if (slotsData && Array.isArray(slotsData.slots)) {
+        const hasServerUndo = (s) =>
+          Boolean(s && (typeof s.undo_depth === "number" ? s.undo_depth > 0 : s.can_undo === true));
+        let prunedStaleBounce = false;
+        for (const [slot, slotObj] of [
+          ["host", hostSlot],
+          ["donor", donorSlot],
+        ]) {
+          if (!hasServerUndo(slotObj)) {
+            if (state.bounceUndoHistory[slot].length > 0) {
+              state.bounceUndoHistory[slot] = new Array();
+              prunedStaleBounce = true;
+            }
+          } else if (typeof slotObj.undo_depth === "number" && slotObj.undo_depth > 0) {
+            if (state.bounceUndoHistory[slot].length > slotObj.undo_depth) {
+              state.bounceUndoHistory[slot] = state.bounceUndoHistory[slot].slice(-slotObj.undo_depth);
+              prunedStaleBounce = true;
+            }
+          }
+        }
+        const maxDepthFor = (slotObj) => {
+          if (!hasServerUndo(slotObj)) return 0;
+          if (typeof slotObj.undo_depth === "number" && slotObj.undo_depth > 0) return slotObj.undo_depth;
+          return Infinity;
+        };
+        const hostMax = maxDepthFor(hostSlot);
+        const donorMax = maxDepthFor(donorSlot);
+        const keptReversed = new Array();
+        let hostCount = 0;
+        let donorCount = 0;
+        for (let i = state.bounceOrderStack.length - 1; i >= 0; i--) {
+          const s = state.bounceOrderStack[i];
+          if (s === "host" && hostCount < hostMax) {
+            hostCount += 1;
+            keptReversed.push(s);
+          } else if (s === "donor" && donorCount < donorMax) {
+            donorCount += 1;
+            keptReversed.push(s);
+          } else {
+            prunedStaleBounce = true;
+          }
+        }
+        const nextOrderStack = Array.from(keptReversed.reverse());
+        if (nextOrderStack.length !== state.bounceOrderStack.length) {
+          state.bounceOrderStack = nextOrderStack;
+          prunedStaleBounce = true;
+        }
+        if (prunedStaleBounce) {
+          saveLocalState();
+        }
+      }
       if (hostSlot) updateSlotUi("host", hostSlot);
       if (donorSlot) {
         updateSlotUi("donor", donorSlot);
@@ -8722,7 +8852,7 @@
     setMonitorHpf(state.monitorHpf, false);
     setScaleMode(state.scaleMode, false);
     syncLockPinsUi();
-    setMode("single");
+    setMode("single", { persist: false });
     bindEvents();
     updateAllSliderDisplays();
     updateActionButtonsState();

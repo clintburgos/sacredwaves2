@@ -134,7 +134,7 @@ fn web_ui_round15_contracts_and_behavioral_harness() {
         r#"<label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>"#
     ));
     assert!(index_html.contains(
-        "Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension. Works strongest when Bell Dispersion is near 1.00x (Blend-Clash · CLI: --dissonance / --blend-clash)."
+        "Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension. Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash · CLI: --dissonance / --blend-clash)."
     ));
     assert!(index_html.contains(
         "via Chord Smooth ↔ Clash (CLI: <code>--dissonance</code> / <code>--blend-clash</code>)"

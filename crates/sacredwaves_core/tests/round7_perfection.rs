@@ -197,8 +197,8 @@ fn web_ui_round7_contracts_wcag_warmth_focus_solo_bypass_waveform_and_rehydratio
         r#"Keeps deep bass <span id="help-sub-cutoff-label">(&lt;100 Hz)</span> clean, steady, and solid"#
     ));
     assert!(index_html.contains("Smooth (-1) pulls nearby chord tones into warm harmony"));
-    assert!(index_html.contains("Bell Dispersion is near 1.00x"));
-    assert!(index_html.contains("Blends Host and Donor drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits"));
+    assert!(index_html.contains("Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift"));
+    assert!(index_html.contains("Blends Host and Donor impacts, attacks &amp; drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits"));
     assert!(index_html.contains("Blends Host and Donor air/texture (0% = Host texture, 50% = 50/50 mix, 100% = replaces Host texture with Donor texture"));
     assert!(index_html.contains(
         "Lets loud sustained notes breathe extra air and vinyl shimmer into the Dust layer"

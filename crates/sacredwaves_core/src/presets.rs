@@ -1955,6 +1955,7 @@ fn merge_sculpt_obj(
     context: &str,
     allowed: &[&str],
     ignore_readonly: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<SculptParams, SculptError> {
     if ignore_readonly {
         let mut all_allowed: Vec<&str> =
@@ -2097,6 +2098,11 @@ fn merge_sculpt_obj(
                 s
             } else {
                 // When both changed or neither changed, canonical psycho.* wins / matches base.
+                if l_changed && s_changed && (l - s).abs() > 1e-6 {
+                    warnings.push(format!(
+                        "JSON patch has differing psycho.sub_clean_strength ({s}) and legacy mirror macros.sub_lock ({l}); using canonical psycho.sub_clean_strength (omit macros.sub_lock or set both equal)"
+                    ));
+                }
                 s
             };
             out.macros.sub_lock = chosen;
@@ -2123,6 +2129,11 @@ fn merge_sculpt_obj(
                 d
             } else {
                 // When both changed or neither changed, canonical psycho.* wins / matches base.
+                if b_changed && d_changed && (b - d).abs() > 1e-6 {
+                    warnings.push(format!(
+                        "JSON patch has differing psycho.dissonance_gravity ({d}) and legacy mirror macros.blend_clash ({b}); using canonical psycho.dissonance_gravity (omit macros.blend_clash or set both equal)"
+                    ));
+                }
                 d
             };
             out.psycho.dissonance_gravity = chosen;
@@ -2263,12 +2274,13 @@ fn parse_bypassed_flags(
 
 /// Merges a wrapped or bare JSON patch onto `base` (and optional `base_chimera`), preserving
 /// unspecified base fields, synchronizing unified sub-lock/dissonance fields, applying `"bypassed"`
-/// chamber resets, resolving `"preset"`/`"recipe"` base names, and rejecting unknown keys.
-pub fn merge_sculpt_patch_json(
+/// chamber resets, resolving `"preset"`/`"recipe"` base names, rejecting unknown keys, and returning
+/// any mirror/canonical conflict warnings.
+pub fn merge_sculpt_patch_json_with_warnings(
     base: &SculptParams,
     base_chimera: Option<&ChimeraParams>,
     json: &str,
-) -> Result<(SculptParams, Option<ChimeraParams>), SculptError> {
+) -> Result<(SculptParams, Option<ChimeraParams>, Vec<String>), SculptError> {
     let root = PatchJsonParser::new(json).parse_root()?;
     let PatchJson::Obj(root_map) = root else {
         return Err(SculptError::InvalidParameter(
@@ -2283,7 +2295,6 @@ pub fn merge_sculpt_patch_json(
     let mut resolved_base = base.clone();
     let mut resolved_chimera_base = base_chimera.cloned();
     if base == &SculptParams::default() {
-        let mut set_from_recipe = false;
         if let Some(PatchJson::Str(recipe_name)) = root_map.get("recipe") {
             let trimmed = recipe_name.trim();
             if !trimmed.is_empty()
@@ -2295,25 +2306,23 @@ pub fn merge_sculpt_patch_json(
                     if resolved_chimera_base.is_none() {
                         resolved_chimera_base = Some(rec.chimera);
                     }
-                    set_from_recipe = true;
                 }
             }
         }
-        if !set_from_recipe {
-            if let Some(PatchJson::Str(preset_name)) = root_map.get("preset") {
-                let trimmed = preset_name.trim();
-                if !trimmed.is_empty()
-                    && !trimmed.eq_ignore_ascii_case("single")
-                    && !trimmed.eq_ignore_ascii_case("chimera")
-                {
-                    if let Some(spec) = find_preset(trimmed) {
-                        resolved_base = spec.params;
-                    }
+        if let Some(PatchJson::Str(preset_name)) = root_map.get("preset") {
+            let trimmed = preset_name.trim();
+            if !trimmed.is_empty()
+                && !trimmed.eq_ignore_ascii_case("single")
+                && !trimmed.eq_ignore_ascii_case("chimera")
+            {
+                if let Some(spec) = find_preset(trimmed) {
+                    resolved_base = spec.params;
                 }
             }
         }
     }
 
+    let mut warnings = Vec::new();
     let mut params = match root_map.get("params") {
         Some(PatchJson::Obj(p_map)) => {
             let mut root_allowed: Vec<&str> =
@@ -2321,11 +2330,23 @@ pub fn merge_sculpt_patch_json(
             root_allowed.extend_from_slice(ROOT_WRAPPED_KEYS);
             root_allowed.extend_from_slice(ROOT_READONLY_KEYS);
             validate_object_keys(&root_map, &root_allowed, "root", true)?;
-            merge_sculpt_obj(&resolved_base, p_map, "params", PARAMS_KEYS, false)?
+            merge_sculpt_obj(
+                &resolved_base,
+                p_map,
+                "params",
+                PARAMS_KEYS,
+                false,
+                &mut warnings,
+            )?
         }
-        None | Some(PatchJson::Null) => {
-            merge_sculpt_obj(&resolved_base, &root_map, "root", ROOT_BARE_KEYS, true)?
-        }
+        None | Some(PatchJson::Null) => merge_sculpt_obj(
+            &resolved_base,
+            &root_map,
+            "root",
+            ROOT_BARE_KEYS,
+            true,
+            &mut warnings,
+        )?,
         Some(_) => {
             return Err(SculptError::InvalidParameter(
                 "JSON patch 'params' field must be an object or null".into(),
@@ -2381,6 +2402,18 @@ pub fn merge_sculpt_patch_json(
     params.base_sub_lock = params.psycho.sub_clean_strength;
     params.base_dissonance = params.psycho.dissonance_gravity;
 
+    Ok((params, chimera, warnings))
+}
+
+/// Merges a wrapped or bare JSON patch onto `base` (and optional `base_chimera`), preserving
+/// unspecified base fields, synchronizing unified sub-lock/dissonance fields, applying `"bypassed"`
+/// chamber resets, resolving `"preset"`/`"recipe"` base names, and rejecting unknown keys.
+pub fn merge_sculpt_patch_json(
+    base: &SculptParams,
+    base_chimera: Option<&ChimeraParams>,
+    json: &str,
+) -> Result<(SculptParams, Option<ChimeraParams>), SculptError> {
+    let (params, chimera, _) = merge_sculpt_patch_json_with_warnings(base, base_chimera, json)?;
     Ok((params, chimera))
 }
 
@@ -2527,20 +2560,31 @@ pub fn parse_sculpt_patch_json(
     merge_sculpt_patch_json(&SculptParams::default(), None, json)
 }
 
-/// Validates a bare `SculptParams` JSON object against `PARAMS_KEYS` and merges it onto `base`.
-pub fn validate_and_merge_sculpt_params_json(
+/// Validates a bare `SculptParams` JSON object against `PARAMS_KEYS`, merges it onto `base`,
+/// and returns any mirror/canonical conflict warnings.
+pub fn validate_and_merge_sculpt_params_json_with_warnings(
     base: &SculptParams,
     json: &str,
-) -> Result<SculptParams, SculptError> {
+) -> Result<(SculptParams, Vec<String>), SculptError> {
     let root = PatchJsonParser::new(json).parse_root()?;
     let PatchJson::Obj(map) = root else {
         return Err(SculptError::InvalidParameter(
             "JSON 'params' field must be an object".into(),
         ));
     };
-    let mut out = merge_sculpt_obj(base, &map, "params", PARAMS_KEYS, false)?;
+    let mut warnings = Vec::new();
+    let mut out = merge_sculpt_obj(base, &map, "params", PARAMS_KEYS, false, &mut warnings)?;
     out.base_sub_lock = out.psycho.sub_clean_strength;
     out.base_dissonance = out.psycho.dissonance_gravity;
+    Ok((out, warnings))
+}
+
+/// Validates a bare `SculptParams` JSON object against `PARAMS_KEYS` and merges it onto `base`.
+pub fn validate_and_merge_sculpt_params_json(
+    base: &SculptParams,
+    json: &str,
+) -> Result<SculptParams, SculptError> {
+    let (out, _) = validate_and_merge_sculpt_params_json_with_warnings(base, json)?;
     Ok(out)
 }
 
