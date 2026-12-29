@@ -640,8 +640,8 @@ const instrumented = rawAppJs.replace(
   await sw.__initPromise;
 
   // Item 4: clash_unified formatted labels use Smooth / Clash
-  assert.strictEqual(sw.formatValue('clash_unified', 0.45), '+0.45 Clash');
-  assert.strictEqual(sw.formatValue('clash_unified', -0.45), '-0.45 Smooth');
+  assert.strictEqual(sw.formatValue('clash_unified', 0.45), '+0.45 Clash (~0.14 ERB)');
+  assert.strictEqual(sw.formatValue('clash_unified', -0.45), '-0.45 Smooth (~0.14 ERB)');
 
   // Item 2: What Changed tooltip in updateActionButtonsState
   sw.state.host = { path: 'demo:corner1' };

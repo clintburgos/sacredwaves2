@@ -25,11 +25,11 @@ jobs:
             archive_ext: tar.gz
             bin_name: sacredwaves
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
             archive_ext: tar.gz
             bin_name: sacredwaves
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
             archive_ext: tar.gz
             bin_name: sacredwaves
           - target: x86_64-pc-windows-msvc

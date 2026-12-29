@@ -164,7 +164,7 @@
 
           <div class="quick-corners" id="host-quick-corners"></div>
           <div class="meta-row">
-            <div class="meta-line" id="host-meta">No host analyzed yet. Click "Load &amp; Play Built-in Demo", choose a demo corner, or drop a file.</div>
+            <div class="meta-line" id="host-meta">No host analyzed yet. Click "Load &amp; Play Built-in Demo", Play, or Demo 1–4, or drop a file.</div>
             <button type="button" id="host-reanalyze-full-btn" class="btn btn-secondary btn-compact" hidden>Re-analyze Full Clip</button>
           </div>
         </article>
@@ -352,7 +352,7 @@
               <button type="button" id="ab-wet-btn" class="seg-btn active" data-ab="wet" aria-pressed="true" disabled title="Listen to sculpted Wet audio (Key: B)">B: Wet</button>
               <button type="button" id="ab-null-btn" class="seg-btn" data-ab="null" aria-pressed="false" disabled title="What Changed — subtracts Original from Sculpted so silence (&quot;null&quot;) means zero change (Key: N)">What Changed</button>
             </div>
-            <span class="monitor-trim-readout" id="monitor-trim-readout" title="Live playback gain attenuation applied for loudness matching &amp; DAC safety">Dry 0.0 dB · Wet 0.0 dB</span>
+            <span class="monitor-trim-readout" id="monitor-trim-readout" title="Live playback volume trim applied for Loudness Match &amp; speaker safety">Dry 0.0 dB · Wet 0.0 dB</span>
             <label class="auto-check" title="Matches perceived ear loudness between Dry and Wet so volume jumps don't fool your ears">
               <input type="checkbox" id="rms-level-match" checked>
               <span>Loudness Match</span>
@@ -576,7 +576,7 @@
             </div>
             <div class="chamber-actions">
               <button type="button" id="mutate-macros-btn" class="btn btn-ghost btn-compact chamber-mutate" data-chamber="macros" aria-label="Mutate Stage 2 Pitch, Time and 3-Layer Mix" title="Randomize unlocked Stage 2 sliders">Mutate</button>
-              <button type="button" id="bypass-macros-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="macros" aria-pressed="false" aria-label="Bypass Stage 2 Pitch, Time and 3-Layer Mix" title="Bypass all Stage 2 Macro Lenses">Bypass</button>
+              <button type="button" id="bypass-macros-btn" class="btn btn-ghost btn-compact chamber-bypass" data-chamber="macros" aria-pressed="false" aria-label="Bypass Stage 2 Pitch, Time and 3-Layer Mix" title="Bypass Stage 2 Pitch, Time &amp; 3-Layer Mix">Bypass</button>
               <button type="button" id="reset-macros-btn" class="btn btn-ghost btn-compact chamber-reset" data-chamber="macros" aria-label="Reset Stage 2 Pitch, Time and 3-Layer Mix" title="Reset all Stage 2 sliders to defaults">Reset</button>
             </div>
           </div>
@@ -588,7 +588,7 @@
                   <button type="button" id="pitch-unit-toggle" class="unit-toggle-btn" aria-pressed="true" aria-label="Toggle pitch unit between Semitones and ERB" title="In-Tune Musical Pitch Mode — keeps chords &amp; intervals harmonic (--pitch-semitones)">Semitones</button>
                   <button type="button" class="lock-pin" data-lock-param="pitch_shift_erb" aria-pressed="true" aria-label="Lock Pitch Shift during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
                 </div>
-                <button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st</span></button>
+                <button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st (~0.00 ERB)</span></button>
               </div>
               <input type="range" id="s-pitch_shift_erb" min="-24" max="24" step="0.1" value="0" aria-describedby="help-pitch_shift_erb">
               <p class="s-help" id="help-pitch_shift_erb">Semitones keeps chords and melodies in tune; ERB Warp shifts along ear-spaced pitch bands, bending overtones into metallic bell or glass timbres (CLI: --pitch-semitones / --pitch-erb).</p>
@@ -621,10 +621,10 @@
                   <label for="s-tone_body_tilt">Tone Brightness Tilt</label>
                   <button type="button" class="lock-pin" data-lock-param="tone_body_tilt" aria-pressed="false" aria-label="Lock Tone Brightness Tilt during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-tone_body_tilt" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Tone Brightness Tilt: </span><span class="s-val-text">0.00 Flat</span></button>
+                <button type="button" class="s-val" id="v-tone_body_tilt" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Tone Brightness Tilt: </span><span class="s-val-text">0.00 Flat (0.0 dB)</span></button>
               </div>
               <input type="range" id="s-tone_body_tilt" min="-1" max="1" step="0.01" value="0" aria-describedby="help-tone_body_tilt">
-              <p class="s-help" id="help-tone_body_tilt">Tilts tonal Body brightness around 1 kHz (negative = dark/warm, positive = airy/bright) while honoring Sub-Bass Lock (CLI: --tone-tilt).</p>
+              <p class="s-help" id="help-tone_body_tilt">Tilts tonal Body brightness around 1 kHz (negative = dark/warm, positive = airy/bright) while honoring Sub-Bass Lock (±6.0 dB per ±15 ear-bands around 1 kHz; CLI: --tone-tilt).</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="micro_drift_scale" data-default="1">
               <div class="s-head">
@@ -727,7 +727,7 @@
                   <label for="s-clash_unified">Chord Smooth ↔ Clash (Harmonic Blend / Tension)</label>
                   <button type="button" class="lock-pin" data-lock-param="clash_unified" aria-pressed="false" aria-label="Lock Chord Smooth to Clash during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral</span></button>
+                <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Clash: </span><span class="s-val-text">0.00 Neutral (0.00 ERB)</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
               <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Clash (+1) adds bell-like shimmer and spectral tension. Strongest at normal or compact Bell Dispersion (&lt;= 1.00x); wide stretch (&gt; 1.50x) spreads overtones apart and softens the shift (Blend-Clash · CLI: --dissonance / --blend-clash).</p>

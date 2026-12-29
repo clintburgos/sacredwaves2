@@ -642,7 +642,7 @@ fn web_ui_and_core_round10_contracts() {
         r#""32-bit Float""#,
         "`~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)}`",
         "const spreadTitleBase = `(${p.spectral_spread_erb.toFixed(2)} ERB)`;",
-        "return `${stSign}${st.toFixed(decimals)} st`;",
+        "return `${stSign}${st.toFixed(decimals)} st (~${erbSign}${erbApprox.toFixed(2)} ERB)`;",
         "readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB ear-band shift) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;",
         r#"parts.push("--blend-clash""#,
         r#"parts.push("--grit""#,

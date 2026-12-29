@@ -17,12 +17,16 @@ env:
 
 jobs:
   rust:
-    name: Rust (${{ matrix.os }})
+    name: Rust (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - label: ubuntu-latest
+            os: ubuntu-latest
+          - label: macos-latest
+            os: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

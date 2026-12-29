@@ -707,6 +707,57 @@
     return 0;
   }
 
+  const STRETCH_TOL = 0.0004 - 1e-9;
+
+  function isOnboardingDismissed() {
+    return Boolean(els.onboardingBanner?.hidden);
+  }
+
+  function unloadedHostMetaText() {
+    return isOnboardingDismissed()
+      ? "No host analyzed yet. Click Play or Render Preview, choose Demo 1–4, or drop a file."
+      : 'No host analyzed yet. Click "Load & Play Built-in Demo", Play, or Demo 1–4, or drop a file.';
+  }
+
+  function refreshUnloadedHostMeta() {
+    if (!state.host && els.hostMeta) {
+      els.hostMeta.textContent = unloadedHostMetaText();
+    }
+  }
+
+  function unloadedStatusHintSuffix() {
+    return isOnboardingDismissed()
+      ? " — click Play, choose Demo 1–4, or drop a file to hear it"
+      : " — click Load & Play Built-in Demo or drop a file to hear it";
+  }
+
+  function unloadedQueuedStatusText() {
+    return isOnboardingDismissed()
+      ? "Setting queued — click Play, choose Demo 1–4, or drop a file to hear it"
+      : "Setting queued — click Load & Play Built-in Demo, drop a file, or press Render Preview to hear it";
+  }
+
+  function hasBufferDurationMismatch(
+    wetBuf = state.wetAudioBuffer,
+    dryBuf = state.dryAudioBuffer
+  ) {
+    return Boolean(
+      wetBuf &&
+        dryBuf &&
+        (Math.abs(wetBuf.duration - dryBuf.duration) > 0.02 ||
+          (typeof wetBuf.length === "number" &&
+            typeof dryBuf.length === "number" &&
+            Math.abs(wetBuf.length - dryBuf.length) >
+              Math.max(2, Math.round(0.001 * (wetBuf.sampleRate || 44100)))))
+    );
+  }
+
+  function isNullAuditionStretchMismatched() {
+    const tsRow = document.querySelector('.slider-row[data-param="time_stretch"]');
+    const tsVal = tsRow ? getSliderModelValue(tsRow) : 1;
+    return Math.abs(tsVal - 1.0) >= STRETCH_TOL || hasBufferDurationMismatch();
+  }
+
   function formatValue(param, val, defVal) {
     const resolvedDef = defVal !== undefined ? Number(defVal) : defaultValueForParam(param);
     const rawN = Number(val);
@@ -715,7 +766,6 @@
       Math.abs(v * 100 - Math.round(v * 100)) > 0.05 ||
       (Math.abs(v - d) > 1e-7 && Math.abs(v - d) < 0.005);
     const fmtFixed = (v, d = resolvedDef) => v.toFixed(hasSubCentPrecision(v, d) ? 3 : 2);
-    const STRETCH_TOL = 0.0004 - 1e-9;
     const fmtStretchRatio = (v, d = resolvedDef) => {
       const diff = Math.abs(v - 1.0);
       if (diff >= STRETCH_TOL && (diff < 0.001 - 1e-6 || v.toFixed(3) === "1.000")) {
@@ -729,7 +779,9 @@
           const st = cleanZero(rawN, 0.003);
           const stSign = st > 0 ? "+" : "";
           const decimals = Math.abs(st * 10 - Math.round(st * 10)) > 0.02 ? 2 : 1;
-          return `${stSign}${st.toFixed(decimals)} st`;
+          const erbApprox = cleanZero(semitonesToErbDeltaAt1k(st), 0.005);
+          const erbSign = erbApprox > 0 ? "+" : "";
+          return `${stSign}${st.toFixed(decimals)} st (~${erbSign}${erbApprox.toFixed(2)} ERB)`;
         }
         const erb = cleanZero(rawN, 0.0004);
         const stApprox = cleanZero(erbDeltaToSemitonesAt1k(erb), 0.05);
@@ -771,8 +823,11 @@
         return `${fmtFixed(cleanZero(rawN, 0.0004), resolvedDef)}x Buzz`;
       case "tone_body_tilt": {
         const t = cleanZero(rawN, 0.0004);
-        if (t === 0) return "0.00 Flat (Dark↔Bright)";
-        return t > 0 ? `+${fmtFixed(t, resolvedDef)} Bright` : `${fmtFixed(t, resolvedDef)} Dark`;
+        const tiltDb = cleanZero(Math.min(4, Math.max(-4, t)) * ((20 * Math.LN2) / Math.LN10), 0.04);
+        if (t === 0) return "0.00 Flat (0.0 dB)";
+        return t > 0
+          ? `+${fmtFixed(t, resolvedDef)} Bright (+${tiltDb.toFixed(1)} dB)`
+          : `${fmtFixed(t, resolvedDef)} Dark (${tiltDb.toFixed(1)} dB)`;
       }
       case "warmth_asymmetry": {
         const a = cleanZero(rawN, 0.0005);
@@ -781,8 +836,11 @@
       }
       case "clash_unified": {
         const c = cleanZero(rawN, 0.0004);
-        if (c === 0) return "0.00 Neutral";
-        return c > 0 ? `+${fmtFixed(c, resolvedDef)} Clash` : `${fmtFixed(c, resolvedDef)} Smooth`;
+        const erbDrive = Math.min(state.extremePhysics ? 4.0 : 1.5, 0.30 * Math.abs(c));
+        if (c === 0) return "0.00 Neutral (0.00 ERB)";
+        return c > 0
+          ? `+${fmtFixed(c, resolvedDef)} Clash (~${erbDrive.toFixed(2)} ERB)`
+          : `${fmtFixed(c, resolvedDef)} Smooth (~${erbDrive.toFixed(2)} ERB)`;
       }
       default:
         if (PCT_PARAMS.has(param)) {
@@ -890,7 +948,7 @@
 
     let tol;
     if (param === "pitch_shift_erb") tol = state.pitchUnit === "erb" ? 0.0004 : 0.004;
-    else if (param === "time_stretch" || param === "dispersion_stretch") tol = 0.0004 - 1e-9;
+    else if (param === "time_stretch" || param === "dispersion_stretch") tol = STRETCH_TOL;
     else if (param === "squeeze_ratio" || param === "output_gain_db") tol = 0.004;
     else if (param === "sub_clean_cutoff_hz" || param === "duck_release_ms") tol = 0.04;
     else if (param === "warmth_asymmetry" || PCT_PARAMS.has(param)) tol = 0.0005;
@@ -1045,10 +1103,7 @@
       } else {
         schedulePatchSync();
         if (!state.host) {
-          setStatus(
-            "ok",
-            "Setting queued — click Load & Play Built-in Demo, drop a file, or press Render Preview to hear it"
-          );
+          setStatus("ok", unloadedQueuedStatusText());
         }
         scheduleAutoPreview();
       }
@@ -3499,9 +3554,7 @@
     if (els.stickyPlayBtn) els.stickyPlayBtn.disabled = waitingDonorOnly;
 
     const hasWet = Boolean(state.wetAudioBuffer || state.previewBlobUrl);
-    const tsRow = document.querySelector('.slider-row[data-param="time_stretch"]');
-    const tsVal = tsRow ? getSliderModelValue(tsRow) : 1;
-    const stretchMismatch = Math.abs(tsVal - 1.0) > 0.01;
+    const stretchMismatch = isNullAuditionStretchMismatched();
 
     for (const btn of [els.abDryBtn, els.stickyAbDryBtn]) {
       if (btn) btn.disabled = !hasHost;
@@ -3653,7 +3706,7 @@
       lineage.title = "";
       meta.classList.remove("is-trimmed");
       meta.textContent = slot === "host"
-        ? 'No host analyzed yet. Click "Load & Play Built-in Demo", choose a demo corner, or drop a file.'
+        ? unloadedHostMetaText()
         : "Optional in Single mode; required for Chimera Layer Blend.";
       let stoppedStaleWet = false;
       if (slot === "host") {
@@ -3766,6 +3819,7 @@
       state.dryBufferPromise = fetchDryAudioBuffer(state.dryBufferUrl);
       Promise.resolve(state.dryBufferPromise).then((decoded) => {
         if (decoded) {
+          updateActionButtonsState();
           drawHistogram();
           updatePlayheadUi();
           applyPlaybackGainMatch();
@@ -3814,6 +3868,7 @@
         const decoded = await ctx.decodeAudioData(buf.slice(0));
         if (state.dryBufferUrl === url) {
           state.dryAudioBuffer = decoded;
+          updateActionButtonsState();
         }
         return decoded;
       }
@@ -4465,7 +4520,7 @@
     const activeBuf = state.abMode === "dry" ? dryBuf || wetBuf : wetBuf || dryBuf;
     const refDur = Math.max(0.01, activeBuf.duration);
     const startOff = loop ? offsetSec % refDur : Math.min(offsetSec, Math.max(0, refDur - 0.01));
-    const stretchMismatch = Boolean(wetBuf && dryBuf && Math.abs(wetBuf.duration - dryBuf.duration) > 0.02);
+    const stretchMismatch = hasBufferDurationMismatch(wetBuf, dryBuf);
 
     applyPlaybackGainMatch();
 
@@ -4520,7 +4575,15 @@
 
   function setAbMode(nextMode) {
     const prevMode = state.abMode;
-    state.abMode = nextMode === "dry" ? "dry" : nextMode === "null" ? "null" : "wet";
+    let resolvedMode = nextMode === "dry" ? "dry" : nextMode === "null" ? "null" : "wet";
+    if (resolvedMode === "null" && isNullAuditionStretchMismatched()) {
+      resolvedMode = "wet";
+      setStatus(
+        "ok",
+        "What Changed (Sculpted minus Original) requires Time Stretch = 1.00x (equal Wet and Dry lengths)"
+      );
+    }
+    state.abMode = resolvedMode;
     const isDry = state.abMode === "dry";
     const isWet = state.abMode === "wet";
     const isNull = state.abMode === "null";
@@ -4543,18 +4606,10 @@
     syncGroup(els.stickyAbDryBtn, els.stickyAbWetBtn, els.stickyAbNullBtn);
     updateAuditioningDryIndicator(false);
 
-    if (isNull) {
-      const tsRow = document.querySelector('.slider-row[data-param="time_stretch"]');
-      const tsVal = tsRow ? getSliderModelValue(tsRow) : 1;
-      if (Math.abs(tsVal - 1.0) > 0.01) {
-        setStatus("ok", "What Changed audition (note: exact silence/null cancellation requires 1.00x Time Stretch)");
-      }
-    }
-
     if (state.audioCtx && (state.wetAudioBuffer || state.dryAudioBuffer)) {
       const wetBuf = state.wetAudioBuffer;
       const dryBuf = state.dryAudioBuffer;
-      const stretchMismatch = Boolean(wetBuf && dryBuf && Math.abs(wetBuf.duration - dryBuf.duration) > 0.02);
+      const stretchMismatch = hasBufferDurationMismatch(wetBuf, dryBuf);
       if (stretchMismatch && prevMode !== state.abMode) {
         const prevDur = Math.max(1e-6, prevMode === "dry" ? dryBuf.duration : wetBuf.duration);
         const nextDur = Math.max(1e-6, isDry ? dryBuf.duration : wetBuf.duration);
@@ -4921,6 +4976,7 @@
         const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
         if (reqId !== state.activePreviewReqId) return;
         state.wetAudioBuffer = decoded;
+        updateActionButtonsState();
       }
 
       const wasPlaying = state.isPlaying || !els.previewAudio.paused;
@@ -5398,6 +5454,9 @@
         edits.push(formatted.replace(/\s*\([^)]*\)/, ""));
       } else if (param === "warmth_drive") {
         edits.push(`Warmth ${formatted.replace(/\s+Drive$/, "")}`);
+      } else if (param === "tone_body_tilt" || param === "clash_unified") {
+        const shortName = SHORT_PARAM_LABELS[param] || param;
+        edits.push(`${shortName} ${formatted.replace(/\s*\([^)]*\)/, "")}`);
       } else {
         const shortName = SHORT_PARAM_LABELS[param] || param;
         edits.push(`${shortName} ${formatted}`);
@@ -5812,7 +5871,7 @@
       statusMsg += ` — Note: ${stageList} is Bypassed (un-bypass to hear changes)`;
     }
     if (!state.host) {
-      statusMsg += " — click Load & Play Built-in Demo or drop a file to hear it";
+      statusMsg += unloadedStatusHintSuffix();
     }
     if (anyAudibleChange) {
       markGainStripStale();
@@ -7002,7 +7061,10 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw);
-      if (saved.onboardingDismissed) els.onboardingBanner.hidden = true;
+      if (saved.onboardingDismissed) {
+        els.onboardingBanner.hidden = true;
+        refreshUnloadedHostMeta();
+      }
       if (typeof saved.monitorHpf === "boolean") {
         setMonitorHpf(saved.monitorHpf, false);
       }
@@ -7815,7 +7877,7 @@
     setStatus(
       "ok",
       `${LAYER_DISPLAY_NAMES[layer] || layer} Solo ${state.solo[layer] ? "On" : "Off"}${
-        !state.host ? " — click Load & Play Built-in Demo or drop a file to hear it" : ""
+        !state.host ? unloadedStatusHintSuffix() : ""
       }`
     );
   }
@@ -7832,7 +7894,7 @@
     setStatus(
       "ok",
       `${LAYER_DISPLAY_NAMES[layer] || layer} Mute ${state.mute[layer] ? "On" : "Off"}${
-        !state.host ? " — click Load & Play Built-in Demo or drop a file to hear it" : ""
+        !state.host ? unloadedStatusHintSuffix() : ""
       }`
     );
   }
@@ -7960,6 +8022,7 @@
     }
     els.dismissOnboardingBtn.addEventListener("click", () => {
       els.onboardingBanner.hidden = true;
+      refreshUnloadedHostMeta();
       saveLocalState();
       (els.hostFixture || els.stickyPlayBtn)?.focus();
     });
@@ -8141,10 +8204,11 @@
       btn.addEventListener("click", () => {
         const next = btn.dataset.ab || "wet";
         setAbMode(next);
+        if (next === "null" && state.abMode !== "null") return;
         const label =
-          next === "dry"
+          state.abMode === "dry"
             ? "Dry (Original)"
-            : next === "null"
+            : state.abMode === "null"
             ? "What Changed (Sculpted − Original)"
             : "Wet (Sculpted)";
         setStatus("ok", `Audition: ${label}`);
@@ -8665,10 +8729,11 @@
           setStatus("ok", "Audition: Wet (Sculpted)");
         }
       } else if (!ev.shiftKey && (ev.key === "n" || ev.key === "N")) {
-        const tsRow = document.querySelector('.slider-row[data-param="time_stretch"]');
-        const tsVal = tsRow ? getSliderModelValue(tsRow) : 1;
-        const stretchMismatch = Math.abs(tsVal - 1.0) > 0.01;
-        if (state.host && (state.wetAudioBuffer || state.previewBlobUrl) && !stretchMismatch) {
+        if (
+          state.host &&
+          (state.wetAudioBuffer || state.previewBlobUrl) &&
+          !isNullAuditionStretchMismatched()
+        ) {
           setAbMode("null");
           setStatus("ok", "Audition: What Changed (Sculpted − Original)");
         }
@@ -8854,6 +8919,7 @@
     syncLockPinsUi();
     setMode("single", { persist: false });
     bindEvents();
+    refreshUnloadedHostMeta();
     updateAllSliderDisplays();
     updateActionButtonsState();
     updateGainStagingStrip(false);
