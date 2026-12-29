@@ -731,7 +731,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "05_body_only",
             name: "Body Only",
-            description: "Solos the tonal sustain Body while muting Hits and Dust. Tip: on the CLI, pass --only-body (--solo body) to apply a non-destructive LayerMask solo on top of any --preset.",
+            description: "Solos the tonal sustain Body while muting Hits and Dust. Tip: on the CLI, pass --only-body (--solo body) to apply a non-destructive layer solo on top of any --preset.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 1.0,
@@ -745,7 +745,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "06_dust_only",
             name: "Dust Only",
-            description: "Solos the air, breath, and vinyl Dust layer at full natural level while muting Body and Hits. Tip: on the CLI, pass --only-dust (--solo dust) to apply a non-destructive LayerMask solo on top of any --preset.",
+            description: "Solos the air, breath, and vinyl Dust layer at full natural level while muting Body and Hits. Tip: on the CLI, pass --only-dust (--solo dust) to apply a non-destructive layer solo on top of any --preset.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 0.0,
@@ -759,7 +759,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "06b_hits_only",
             name: "Hits Only",
-            description: "Solos sharp transient Hits at full natural level while muting Body and Dust. Tip: on the CLI, pass --only-hits (--solo hits) to apply a non-destructive LayerMask solo on top of any --preset.",
+            description: "Solos sharp transient Hits at full natural level while muting Body and Dust. Tip: on the CLI, pass --only-hits (--solo hits) to apply a non-destructive layer solo on top of any --preset.",
             params: SculptParams {
                 macros: MacroControls {
                     tonal_mix: 0.0,
@@ -2469,7 +2469,8 @@ fn fmt_opt_f64(v: Option<f64>) -> String {
     }
 }
 
-/// Formats `SculptParams` as a deterministic JSON object string including all Phase 1–3 fields.
+/// Formats `SculptParams` as a deterministic JSON object string including all Phase 1–3 fields
+/// (including legacy `macros.sub_lock` and `macros.blend_clash` compatibility mirrors).
 pub fn format_sculpt_params_json(p: &SculptParams) -> String {
     let m = &p.macros;
     let n = &p.nonlinear;
@@ -2492,6 +2493,57 @@ pub fn format_sculpt_params_json(p: &SculptParams) -> String {
         m.dust_mix,
         eff_sub,
         eff_clash,
+        n.squeeze_amount,
+        n.squeeze_ratio,
+        n.warmth_drive,
+        n.warmth_asymmetry,
+        n.fracture_steps,
+        n.transient_duck_tonal,
+        n.tonal_excite_dust,
+        n.tonal_nonlinear,
+        n.transient_nonlinear,
+        n.dust_nonlinear,
+        n.duck_dust,
+        n.duck_release_ms,
+        n.preserve_transient_crest,
+        fmt_opt_f64(n.body_squeeze),
+        fmt_opt_f64(n.hits_squeeze),
+        fmt_opt_f64(n.dust_squeeze),
+        fmt_opt_f64(n.body_warmth),
+        fmt_opt_f64(n.hits_warmth),
+        fmt_opt_f64(n.dust_warmth),
+        eff_clash,
+        y.roughness_boost,
+        y.sub_clean_cutoff_hz,
+        eff_sub,
+        y.missing_fundamental,
+        y.sub_mono_fold,
+    )
+}
+
+/// Formats `SculptParams` as a canonical deterministic JSON object string omitting deprecated
+/// `macros.sub_lock` and `macros.blend_clash` mirrors while emitting canonical
+/// `psycho.dissonance_gravity` and `psycho.sub_clean_strength`.
+pub fn format_canonical_sculpt_params_json(p: &SculptParams) -> String {
+    let m = &p.macros;
+    let n = &p.nonlinear;
+    let y = &p.psycho;
+    let eff_sub = p.effective_sub_lock();
+    let eff_clash = p.effective_dissonance_gravity();
+    format!(
+        "{{\"extreme_physics\":{},\"output_gain_db\":{},\"bypass_ceiling\":{},\"macros\":{{\"pitch_shift_erb\":{},\"pitch_shift_semitones\":{},\"dispersion_stretch\":{},\"time_stretch\":{},\"tone_body_tilt\":{},\"micro_drift_scale\":{},\"hit_punch\":{},\"tonal_mix\":{},\"dust_mix\":{}}},\"nonlinear\":{{\"squeeze_amount\":{},\"squeeze_ratio\":{},\"warmth_drive\":{},\"warmth_asymmetry\":{},\"fracture_steps\":{},\"transient_duck_tonal\":{},\"tonal_excite_dust\":{},\"tonal_nonlinear\":{},\"transient_nonlinear\":{},\"dust_nonlinear\":{},\"duck_dust\":{},\"duck_release_ms\":{},\"preserve_transient_crest\":{},\"body_squeeze\":{},\"hits_squeeze\":{},\"dust_squeeze\":{},\"body_warmth\":{},\"hits_warmth\":{},\"dust_warmth\":{}}},\"psycho\":{{\"dissonance_gravity\":{},\"roughness_boost\":{},\"sub_clean_cutoff_hz\":{},\"sub_clean_strength\":{},\"missing_fundamental\":{},\"sub_mono_fold\":{}}}}}",
+        p.extreme_physics,
+        p.output_gain_db,
+        p.bypass_ceiling,
+        m.pitch_shift_erb,
+        m.pitch_shift_semitones,
+        m.dispersion_stretch,
+        m.time_stretch,
+        m.tone_body_tilt,
+        m.micro_drift_scale,
+        m.hit_punch,
+        m.tonal_mix,
+        m.dust_mix,
         n.squeeze_amount,
         n.squeeze_ratio,
         n.warmth_drive,

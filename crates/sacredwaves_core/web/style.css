@@ -88,7 +88,7 @@ body {
 
 .topbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
@@ -100,6 +100,7 @@ body {
 
 .brand {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 12px;
   min-width: 0;
@@ -111,6 +112,7 @@ body {
 }
 
 .brand-mark {
+  flex: 0 0 auto;
   width: 12px;
   height: 36px;
   border-radius: 4px;
@@ -139,7 +141,8 @@ body {
 
 .topbar-controls {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
   align-items: center;
   gap: 10px;
 }

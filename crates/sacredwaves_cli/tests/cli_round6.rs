@@ -429,19 +429,38 @@ fn cli_four_direction_json_merge_parity_over_preset_07() {
         let stdout = String::from_utf8(out.stdout).unwrap();
         let parsed = MiniJson::parse(stdout.trim()).unwrap();
         let params_obj = parsed.get("params").unwrap_or(&parsed);
-        let m_got = params_obj
-            .get("macros")
-            .and_then(|m| m.get(c.macro_key))
-            .and_then(JsonVal::as_f64)
-            .unwrap();
+        assert!(
+            params_obj
+                .get("macros")
+                .and_then(|m| m.get(c.macro_key))
+                .is_none(),
+            "case {idx}: canonical --write-patch must omit deprecated mirror macros.{}",
+            c.macro_key
+        );
         let p_got = params_obj
             .get("psycho")
             .and_then(|p| p.get(c.psycho_key))
             .and_then(JsonVal::as_f64)
             .unwrap();
         assert!(
-            (m_got - c.macro_expected).abs() < 1e-9 && (p_got - c.psycho_expected).abs() < 1e-9,
-            "case {idx}: expected {}={}, {}={}, got {m_got}, {p_got}",
+            (p_got - c.psycho_expected).abs() < 1e-9,
+            "case {idx}: expected {}={}, got {p_got}",
+            c.psycho_key,
+            c.psycho_expected
+        );
+        let (reloaded, _) = sacredwaves_core::presets::parse_sculpt_patch_json(&stdout).unwrap();
+        let (m_reloaded, p_reloaded) = match c.macro_key {
+            "sub_lock" => (reloaded.macros.sub_lock, reloaded.psycho.sub_clean_strength),
+            "blend_clash" => (
+                reloaded.macros.blend_clash,
+                reloaded.psycho.dissonance_gravity,
+            ),
+            other => panic!("unexpected macro_key {other}"),
+        };
+        assert!(
+            (m_reloaded - c.macro_expected).abs() < 1e-9
+                && (p_reloaded - c.psycho_expected).abs() < 1e-9,
+            "case {idx}: parse_sculpt_patch_json expected {}={}, {}={}, got {m_reloaded}, {p_reloaded}",
             c.macro_key,
             c.macro_expected,
             c.psycho_key,

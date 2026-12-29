@@ -49,10 +49,10 @@ pub use macro_lenses::{compute_band_lr_correlation_and_weights, DefaultMacroExtr
 pub use nonlinear_chamber::collect_sculpt_warnings;
 pub use presets::{
     builtin_chimera_recipes, builtin_presets, clamp_sculpt_params, find_chimera_recipe,
-    find_param_range, find_preset, format_chimera_params_json, format_sculpt_params_json,
-    merge_sculpt_patch_json, parameter_ranges, parse_chimera_params_json, parse_patch_layer_mask,
-    parse_patch_mode, parse_sculpt_patch_json, ChimeraRecipeSpec, ParamRange, PresetSpec,
-    UnifiedAnatomyOperator,
+    find_param_range, find_preset, format_canonical_sculpt_params_json, format_chimera_params_json,
+    format_sculpt_params_json, merge_sculpt_patch_json, parameter_ranges,
+    parse_chimera_params_json, parse_patch_layer_mask, parse_patch_mode, parse_sculpt_patch_json,
+    ChimeraRecipeSpec, ParamRange, PresetSpec, UnifiedAnatomyOperator,
 };
 pub use resynth::PhaseCoherentSynthesizer;
 pub use types::*;

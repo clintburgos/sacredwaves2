@@ -992,12 +992,12 @@ OPTIONS:
             out_println!(
                 "\
 USAGE:
-    sacredwaves sculpt <input_path|demo:corner*|-> (-o <output.wav|-> | --out-dir <dir>) [OPTIONS]
+    sacredwaves sculpt <input_path|demo:corner*|->... (-o <output.wav|-> | --out-dir <dir>) [OPTIONS]
     sacredwaves sculpt --load-ir <file.swir> (-o <output.wav|-> | --out-dir <dir>) [OPTIONS]
 
 OPTIONS:
     -o, --output <path|->      Output .wav path (or '-' for stdout WAV; conflicts with --out-dir/--json)
-    --out-dir <dir>            Batch output directory for 1+ inputs (conflicts with -o)
+    --out-dir <dir>            Batch output directory for 1+ inputs (conflicts with -o; directory inputs scan top-level supported audio files sorted alphabetically—pass subdirectories like pack/kicks pack/snares or pack/*/ for nested sample packs)
     --prefix <str>             Batch filename prefix when using --out-dir
     --suffix <str>             Batch filename suffix (before .wav) when using --out-dir
     --continue-on-error        Keep processing remaining batch inputs if one fails
@@ -1012,7 +1012,7 @@ OPTIONS:
     --only-dust                Non-destructively isolate Dust layer (alias for --solo dust)
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
-    Tip (Solo vs Preset):      --only-body / --only-hits / --only-dust (--solo body|hits|dust) applies a non-destructive LayerMask solo on top of any --preset (matching the Web UI's Body Only / Hits Only / Dust Only buttons).
+    Tip (Solo vs Preset):      --only-body / --only-hits / --only-dust (--solo body|hits|dust) applies a non-destructive layer solo on top of any --preset (matching the Web UI's Body Only / Hits Only / Dust Only buttons).
     --fft-size 2048|4096       Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single input only)
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache
@@ -1124,7 +1124,7 @@ STAGE 1: CHIMERA SOURCE BLEND OPTIONS (Host x Donor):
     --only-dust                Non-destructively isolate Dust layer (alias for --solo dust)
     --solo body|hits|dust      Non-destructively solo layer (repeatable)
     --mute body|hits|dust      Non-destructively mute layer (repeatable)
-    Tip (Solo vs Preset):      --only-body / --only-hits / --only-dust (--solo body|hits|dust) applies a non-destructive LayerMask solo on top of any --preset (matching the Web UI's Body Only / Hits Only / Dust Only buttons).
+    Tip (Solo vs Preset):      --only-body / --only-hits / --only-dust (--solo body|hits|dust) applies a non-destructive layer solo on top of any --preset (matching the Web UI's Body Only / Hits Only / Dust Only buttons).
     --fft-size 2048|4096       Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single host only)
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache (0 positionals = composed, 1 donor = host)
@@ -1198,7 +1198,7 @@ OPTIONS:
 
 TIP:
     --only-body / --only-hits / --only-dust (--solo body|hits|dust) on sculpt/stems/chimera
-    applies a non-destructive LayerMask solo on top of any --preset (matching the Web UI's
+    applies a non-destructive layer solo on top of any --preset (matching the Web UI's
     Body Only / Hits Only / Dust Only buttons).
 
 JSON MIRRORS:
@@ -1222,7 +1222,7 @@ USAGE:
     sacredwaves stems --load-ir <file.swir> --out-dir <dir> [OPTIONS]
 
 OPTIONS:
-    --out-dir <dir>            Output directory for *_body.wav, *_hits.wav, *_dust.wav (required)
+    --out-dir <dir>            Output directory for *_body.wav, *_hits.wav, *_dust.wav (required; directory inputs scan top-level supported audio files sorted alphabetically—pass subdirectories like pack/kicks pack/snares or pack/*/ for nested packs)
     --stem-prefix <prefix>     Override stem filename prefix (single input only)
     --prefix <str>             Batch filename prefix for stem outputs
     --suffix <str>             Batch filename suffix (inserted before _body/_hits/_dust.wav)
@@ -1236,7 +1236,7 @@ OPTIONS:
     --only-dust                Export only Dust stem (alias for --solo dust)
     --solo body|hits|dust      Export only soloed stem layer(s) (repeatable)
     --mute body|hits|dust      Omit muted stem layer(s) (repeatable)
-    Tip (Solo vs Preset):      --only-body / --only-hits / --only-dust (--solo body|hits|dust) applies a non-destructive LayerMask solo on top of any --preset (matching the Web UI's Body Only / Hits Only / Dust Only buttons).
+    Tip (Solo vs Preset):      --only-body / --only-hits / --only-dust (--solo body|hits|dust) applies a non-destructive layer solo on top of any --preset (matching the Web UI's Body Only / Hits Only / Dust Only buttons).
     --fft-size 2048|4096       Analysis window: 2048 tight drums, 4096 deep bass & bells (default: 2048)
     --save-ir <file.swir>      Save 3-layer analysis cache (.swir — Body/Hits/Dust breakdown, not a reverb impulse response; single input only)
     --load-ir <file.swir>      Skip audio load/decompose and reuse a saved .swir 3-layer analysis cache
@@ -1380,21 +1380,33 @@ fn expand_batch_inputs(inputs: &[String]) -> Result<Vec<String>, CliError> {
             )
         })?;
         let mut matched: Vec<(String, String, PathBuf)> = Vec::new();
+        let mut has_subdirs = false;
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_file() && is_audio_file(&p) {
+            if p.is_dir() {
+                has_subdirs = true;
+            } else if p.is_file() && is_audio_file(&p) {
                 if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
                     matched.push((name.to_ascii_lowercase(), name.to_string(), p));
                 }
             }
         }
         if matched.is_empty() {
+            let hint = if has_subdirs {
+                let base_lossy = dir_path.to_string_lossy();
+                let base = base_lossy.trim_end_matches(['/', '\\']);
+                format!(
+                    "directory inputs scan top-level audio files only; pass subdirectories directly (e.g. '{base}/sub1' '{base}/sub2')"
+                )
+            } else {
+                "pass a directory containing supported audio files".to_string()
+            };
             return Err(CliError::usage(
                 format!(
                     "'{}' is a directory containing zero supported audio files (.wav, .flac, .mp3, .m4a, .aac, .ogg, .aif, .aiff, .mp4, .caf, .opus)",
                     dir_path.display()
                 ),
-                Some("pass a directory containing supported audio files".to_string()),
+                Some(hint),
             ));
         }
         matched.sort_by(|a, b| {
@@ -2131,7 +2143,7 @@ fn format_patch_json(
         ));
     }
     out.push_str("  \"params\": ");
-    out.push_str(&presets::format_sculpt_params_json(params));
+    out.push_str(&presets::format_canonical_sculpt_params_json(params));
     if let Some(ch) = chimera {
         out.push_str(",\n  \"chimera\": ");
         out.push_str(&presets::format_chimera_params_json(ch));
@@ -4750,7 +4762,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 format_json_f64_array(&r.layer_percentages),
                 format_layer_mask_json(mask),
                 warnings_json,
-                presets::format_sculpt_params_json(&params),
+                presets::format_canonical_sculpt_params_json(&params),
                 format_per_channel_json(&r.metrics.per_channel, "  "),
                 stems_json
             );
@@ -4804,7 +4816,7 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
                 format_layer_mask_json(mask),
                 warnings_json,
                 err_arr,
-                presets::format_sculpt_params_json(&params),
+                presets::format_canonical_sculpt_params_json(&params),
                 arr
             );
         }
@@ -5706,7 +5718,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 format_layer_mask_json(mask),
                 warnings_json,
                 presets::format_chimera_params_json(&graft),
-                presets::format_sculpt_params_json(&params),
+                presets::format_canonical_sculpt_params_json(&params),
                 format_per_channel_json(&r.metrics.per_channel, "  "),
                 stems_json
             );
@@ -5763,7 +5775,7 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
                 warnings_json,
                 err_arr,
                 presets::format_chimera_params_json(&graft),
-                presets::format_sculpt_params_json(&params),
+                presets::format_canonical_sculpt_params_json(&params),
                 arr
             );
         }
@@ -5840,7 +5852,7 @@ fn build_presets_json() -> String {
             format_json_str_array(aliases),
             json_str(p.description),
             p.params.extreme_physics,
-            presets::format_sculpt_params_json(&p.params),
+            presets::format_canonical_sculpt_params_json(&p.params),
             comma
         ));
     }
@@ -5855,7 +5867,7 @@ fn build_presets_json() -> String {
             json_str(r.recommended_host_demo),
             json_str(r.recommended_donor_demo),
             presets::format_chimera_params_json(&r.chimera),
-            presets::format_sculpt_params_json(&r.params),
+            presets::format_canonical_sculpt_params_json(&r.params),
             comma
         ));
     }
@@ -6350,7 +6362,7 @@ fn build_recipes_json() -> String {
             json_str(r.recommended_host_demo),
             json_str(r.recommended_donor_demo),
             presets::format_chimera_params_json(&r.chimera),
-            presets::format_sculpt_params_json(&r.params),
+            presets::format_canonical_sculpt_params_json(&r.params),
             comma
         ));
     }
@@ -6685,7 +6697,7 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
                         nd_pairs,
                         format_json_str_array(&flags),
                         json_str(&equiv_cmd),
-                        presets::format_sculpt_params_json(&spec.params)
+                        presets::format_canonical_sculpt_params_json(&spec.params)
                     );
                 } else {
                     out_println!("Preset:      {} ({})", spec.name, spec.slug);
@@ -6766,7 +6778,7 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
                     format_json_str_array(&flags),
                     json_str(&equiv_cmd),
                     presets::format_chimera_params_json(&recipe.chimera),
-                    presets::format_sculpt_params_json(&recipe.params)
+                    presets::format_canonical_sculpt_params_json(&recipe.params)
                 );
             } else {
                 out_println!("Chimera Recipe: {} ({})", recipe.name, recipe.slug);
@@ -7405,7 +7417,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 job.elapsed_ms,
                 format_layer_mask_json(selection),
                 warnings_json,
-                presets::format_sculpt_params_json(&params),
+                presets::format_canonical_sculpt_params_json(&params),
                 format_stems_array(&job.stems, "  ")
             );
         } else {
@@ -7444,7 +7456,7 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
                 format_layer_mask_json(selection),
                 warnings_json,
                 err_arr,
-                presets::format_sculpt_params_json(&params),
+                presets::format_canonical_sculpt_params_json(&params),
                 items
             );
         }

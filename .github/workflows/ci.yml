@@ -25,9 +25,17 @@ jobs:
         include:
           - label: ubuntu-latest
             os: ubuntu-latest
-          - label: macos-latest
+            extra_target: ""
+          - label: macos-15-intel + aarch64-apple-darwin
             os: macos-15-intel
+            extra_target: aarch64-apple-darwin
+          - label: windows-latest
+            os: windows-latest
+            extra_target: ""
     steps:
+      - name: Configure Git line endings
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -35,11 +43,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.extra_target }}
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
       - name: Check shell installer syntax
+        if: runner.os != 'Windows'
         run: sh -n scripts/install.sh
 
       - name: Check web workbench JavaScript syntax
@@ -63,14 +73,23 @@ jobs:
         run: cargo test --workspace --release
 
       - name: Run core examples
+        shell: bash
         run: |
           cargo run --release -p sacredwaves_core --example sculpt_demo
           cargo run --release -p sacredwaves_core --example chimera_demo
 
       - name: Run CLI zero-file smoke tests
+        shell: bash
         run: |
           cargo run --release -p sacredwaves_cli -- demo --out "${{ runner.temp }}/ci_demo"
           cargo run --release -p sacredwaves_cli -- torture-suite --synthetic --out "${{ runner.temp }}/ci_torture"
+
+      - name: Verify Apple Silicon aarch64-apple-darwin target build
+        if: matrix.extra_target != ''
+        shell: bash
+        run: |
+          cargo check --workspace --all-targets --target ${{ matrix.extra_target }}
+          cargo build --release -p sacredwaves_cli --target ${{ matrix.extra_target }}
 
   msrv:
     name: Rust MSRV (1.85)

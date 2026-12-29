@@ -112,7 +112,7 @@ fn cli_round20_non_destructive_solo_tips_in_presets_and_help() {
         "--only-body (--solo body)",
         "--only-hits (--solo hits)",
         "--only-dust (--solo dust)",
-        "LayerMask solo on top of any --preset",
+        "layer solo on top of any --preset",
     ] {
         assert!(
             o_list.contains(needle),
@@ -132,8 +132,8 @@ fn cli_round20_non_destructive_solo_tips_in_presets_and_help() {
             "sacredwaves presets {slug} missing '{flag}':\n{o_p}"
         );
         assert!(
-            o_p.contains("LayerMask solo on top of any --preset"),
-            "sacredwaves presets {slug} missing LayerMask solo tip:\n{o_p}"
+            o_p.contains("layer solo on top of any --preset"),
+            "sacredwaves presets {slug} missing layer solo tip:\n{o_p}"
         );
     }
 
@@ -148,8 +148,8 @@ fn cli_round20_non_destructive_solo_tips_in_presets_and_help() {
             "{sub} --help missing non-destructive solo options:\n{o_h}"
         );
         assert!(
-            o_h.contains("LayerMask solo on top of any --preset"),
-            "{sub} --help missing LayerMask solo tip:\n{o_h}"
+            o_h.contains("layer solo on top of any --preset"),
+            "{sub} --help missing layer solo tip:\n{o_h}"
         );
     }
 }

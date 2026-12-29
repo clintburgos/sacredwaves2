@@ -428,26 +428,26 @@
         <!-- Presets & Recipes -->
         <div class="preset-bar" title="Sculpt Presets shape Stages 2–5 and preserve Stage 1 blend in Chimera mode">
           <div class="preset-lbl-col">
-            <span class="preset-lbl">Sculpt Presets:</span>
+            <span class="preset-lbl" id="preset-group-lbl">Sculpt Presets:</span>
             <span class="preset-hint">Stages 2–5 (keeps Stage 1 blend)</span>
           </div>
-          <div id="preset-buttons" class="preset-buttons preset-groups"></div>
+          <div id="preset-buttons" class="preset-buttons preset-groups" role="group" aria-labelledby="preset-group-lbl"></div>
         </div>
         <div class="preset-summary" id="preset-summary" aria-live="polite">Hover, focus, or select a preset or recipe to read its plain-English description.</div>
         <div class="preset-bar" id="recipe-bar" title="Chimera Recipes load full Stage 1–5 cross-graft patches">
           <div class="preset-lbl-col">
-            <span class="preset-lbl">Chimera Recipes:</span>
+            <span class="preset-lbl" id="recipe-group-lbl">Chimera Recipes:</span>
             <span class="preset-hint">Full Stage 1–5 cross-grafts</span>
           </div>
-          <div id="recipe-buttons" class="preset-buttons"></div>
+          <div id="recipe-buttons" class="preset-buttons" role="group" aria-labelledby="recipe-group-lbl"></div>
         </div>
         <details class="preset-guide" id="preset-guide">
           <summary>All Presets &amp; Chimera Recipes Guide (tap to read without loading)</summary>
           <div class="preset-guide-list" id="preset-guide-list"></div>
         </details>
         <div class="preset-bar" id="user-presets-bar">
-          <span class="preset-lbl">User Presets:</span>
-          <div id="user-preset-buttons" class="preset-buttons"></div>
+          <span class="preset-lbl" id="user-preset-group-lbl">User Presets:</span>
+          <div id="user-preset-buttons" class="preset-buttons" role="group" aria-labelledby="user-preset-group-lbl"></div>
           <button type="button" id="save-user-preset-btn" class="btn btn-ghost btn-compact" title="Save current settings as a named User Preset in browser storage">+ Save User Preset</button>
         </div>
 
@@ -585,7 +585,7 @@
               <div class="s-head">
                 <div class="s-label-wrap">
                   <label for="s-pitch_shift_erb">Pitch Shift <span id="pitch-unit-label">(Semitones)</span></label>
-                  <button type="button" id="pitch-unit-toggle" class="unit-toggle-btn" aria-pressed="true" aria-label="Toggle pitch unit between Semitones and ERB" title="In-Tune Musical Pitch Mode — keeps chords &amp; intervals harmonic (--pitch-semitones)">Semitones</button>
+                  <button type="button" id="pitch-unit-toggle" class="unit-toggle-btn" aria-pressed="true" aria-label="Pitch Mode: Semitones (activate to switch to ERB Warp)" title="In-Tune Musical Pitch Mode — keeps chords &amp; intervals harmonic (--pitch-semitones)">Semitones</button>
                   <button type="button" class="lock-pin" data-lock-param="pitch_shift_erb" aria-pressed="true" aria-label="Lock Pitch Shift during Mutate" title="Locked during Mutate (click to unlock)">Locked</button>
                 </div>
                 <button type="button" class="s-val" id="v-pitch_shift_erb" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Pitch Shift: </span><span class="s-val-text">0.0 st (~0.00 ERB)</span></button>

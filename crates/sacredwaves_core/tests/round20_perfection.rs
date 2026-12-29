@@ -224,7 +224,7 @@ fn presets_round20_solo_tips_and_params_preserved() {
     assert!(p05.description.contains("--solo body"));
     assert!(p05
         .description
-        .contains("LayerMask solo on top of any --preset"));
+        .contains("layer solo on top of any --preset"));
 
     let p06 = find_preset("06_dust_only").expect("06_dust_only");
     assert_eq!(p06.params.macros.tonal_mix, 0.0);
@@ -235,7 +235,7 @@ fn presets_round20_solo_tips_and_params_preserved() {
     assert!(p06.description.contains("--solo dust"));
     assert!(p06
         .description
-        .contains("LayerMask solo on top of any --preset"));
+        .contains("layer solo on top of any --preset"));
 
     let p06b = find_preset("06b_hits_only").expect("06b_hits_only");
     assert_eq!(p06b.params.macros.tonal_mix, 0.0);
@@ -246,7 +246,7 @@ fn presets_round20_solo_tips_and_params_preserved() {
     assert!(p06b.description.contains("--solo hits"));
     assert!(p06b
         .description
-        .contains("LayerMask solo on top of any --preset"));
+        .contains("layer solo on top of any --preset"));
 }
 
 #[test]

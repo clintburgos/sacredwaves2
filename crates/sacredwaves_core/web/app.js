@@ -804,15 +804,27 @@
       case "duck_release_ms":
         return `${Math.abs(n - Math.round(n)) > 0.04 ? n.toFixed(1) : Math.round(n)} ms`;
       case "squeeze_ratio": {
-        const r = cleanZero(rawN, 0.004);
-        const dec = Math.abs(r * 10 - Math.round(r * 10)) > 0.02 ? 2 : 1;
-        return `${r.toFixed(dec)}:1`;
+        const v = cleanZero(rawN, 0.0004);
+        const dec =
+          Math.abs(v * 100 - Math.round(v * 100)) > 0.05 ||
+          (Math.abs(v - resolvedDef) >= STRETCH_TOL && Math.abs(v - resolvedDef) < 0.005)
+            ? 3
+            : Math.abs(v * 10 - Math.round(v * 10)) > 0.005
+            ? 2
+            : 1;
+        return `${v.toFixed(dec)}:1`;
       }
       case "output_gain_db": {
-        const g = cleanZero(rawN, 0.004);
-        const sign = g > 0 ? "+" : "";
-        const dec = Math.abs(g * 10 - Math.round(g * 10)) > 0.02 ? 2 : 1;
-        return `${sign}${g.toFixed(dec)} dB`;
+        const v = cleanZero(rawN, 0.0004);
+        const sign = v > 0 ? "+" : "";
+        const dec =
+          Math.abs(v * 100 - Math.round(v * 100)) > 0.05 ||
+          (Math.abs(v - resolvedDef) >= STRETCH_TOL && Math.abs(v - resolvedDef) < 0.005)
+            ? 3
+            : Math.abs(v * 10 - Math.round(v * 10)) > 0.005
+            ? 2
+            : 1;
+        return `${sign}${v.toFixed(dec)} dB`;
       }
       case "warmth_drive":
       case "body_warmth":
@@ -949,7 +961,7 @@
     let tol;
     if (param === "pitch_shift_erb") tol = state.pitchUnit === "erb" ? 0.0004 : 0.004;
     else if (param === "time_stretch" || param === "dispersion_stretch") tol = STRETCH_TOL;
-    else if (param === "squeeze_ratio" || param === "output_gain_db") tol = 0.004;
+    else if (param === "squeeze_ratio" || param === "output_gain_db") tol = STRETCH_TOL;
     else if (param === "sub_clean_cutoff_hz" || param === "duck_release_ms") tol = 0.04;
     else if (param === "warmth_asymmetry" || PCT_PARAMS.has(param)) tol = 0.0005;
     else tol = 0.0004;
@@ -1246,8 +1258,9 @@
             startUiVal,
             beforeSnap: JSON.stringify(collectRawState()),
           };
+        } else if (row.dataset.exactModelVal !== undefined) {
+          input.step = "any";
         } else {
-          delete row.dataset.exactModelVal;
           input.step = CURVED_PARAMS[param]
             ? String(CURVED_PARAMS[param].uiStep || 0.001)
             : row.dataset.modelStep || baseStep;
@@ -5523,13 +5536,31 @@
         maskTag && !(soloPresetLayer && maskTag === LAYER_SOLO_TAGS[soloPresetLayer])
           ? maskTag
           : null;
+      let chimeraPrefix = null;
+      if (wasChimera && !state.bypassed.chimera) {
+        if (state.activeRecipeSlug) {
+          const recipe = state.chimeraRecipes.find((r) => r.slug === state.activeRecipeSlug);
+          chimeraPrefix = recipe?.name || state.activeRecipeSlug;
+        } else {
+          const ch = raw.chimera || {};
+          const hasDonorBlend =
+            (ch.body_from_donor ?? 0) > 1e-4 ||
+            (ch.drift_from_donor ?? 0) > 1e-4 ||
+            (ch.transients_from_donor ?? 0) > 1e-4 ||
+            (ch.dust_from_donor ?? 0) > 1e-4;
+          if (hasDonorBlend) {
+            chimeraPrefix = "Chimera";
+          }
+        }
+      }
+      const baseLabel = chimeraPrefix ? `${chimeraPrefix} + ${displayName}` : displayName;
       if (!mod) {
-        return maskTagToAdd ? `${displayName} (${maskTagToAdd})` : displayName;
+        return maskTagToAdd ? `${baseLabel} (${maskTagToAdd})` : baseLabel;
       }
       const tagParts = maskTagToAdd ? [maskTagToAdd, ...edits] : [...edits];
       return tagParts.length > 0
-        ? `${displayName} (${tagParts.join(", ")})`
-        : `${displayName} (modified)`;
+        ? `${baseLabel} (${tagParts.join(", ")})`
+        : `${baseLabel} (modified)`;
     }
     if (wasChimera && state.activeRecipeSlug) {
       const recipe = state.chimeraRecipes.find((r) => r.slug === state.activeRecipeSlug);
@@ -7219,6 +7250,12 @@
     const isSt = state.pitchUnit === "st";
     if (els.pitchUnitToggle) {
       els.pitchUnitToggle.setAttribute("aria-pressed", String(isSt));
+      els.pitchUnitToggle.setAttribute(
+        "aria-label",
+        isSt
+          ? "Pitch Mode: Semitones (activate to switch to ERB Warp)"
+          : "Pitch Mode: ERB Warp (activate to switch to Semitones)"
+      );
       els.pitchUnitToggle.textContent = isSt ? "Semitones" : "ERB Warp";
       els.pitchUnitToggle.title = isSt
         ? "In-Tune Musical Pitch Mode — keeps chords & intervals harmonic (--pitch-semitones)"
@@ -8649,7 +8686,11 @@
       });
 
       input.addEventListener("input", () => {
+        const param = row.dataset.param;
         delete row.dataset.exactModelVal;
+        input.step = CURVED_PARAMS[param]
+          ? String(CURVED_PARAMS[param].uiStep || 0.001)
+          : row.dataset.modelStep || input.dataset.baseStep || "0.01";
         if (isOptionalRow(row)) {
           row.dataset.overrideActive = "true";
         }
@@ -8733,7 +8774,7 @@
         return;
       }
 
-      if (tag === "INPUT" && active.type !== "range" && active.type !== "checkbox") return;
+      if (tag === "INPUT" && active.type !== "range" && active.type !== "checkbox" && active.type !== "file" && active.type !== "radio") return;
 
       if (!ev.shiftKey && (ev.key === "a" || ev.key === "A")) {
         if (state.host) {

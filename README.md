@@ -144,7 +144,7 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 
 **Clipping & Trimming Behavior:** Only `torture-suite` defaults to `--max-seconds 12.0`. `analyze`, `sculpt`, `chimera`, and `stems` default to **untrimmed full clips** (`--max-seconds 0` explicitly enforces untrimmed processing everywhere).
 
-**Piping & Batching:** Pass `-` as input to read audio bytes from `stdin` (cannot combine with `--params-json -`), pass `-o -` to write WAV bytes to `stdout` (cannot combine with `--json`), use `--` to terminate flag parsing before positional filenames starting with `-`, and pass `--out-dir <dir>` with 1+ positional inputs on `sculpt` or `stems`—or with 1+ host inputs and 1 trailing donor on `chimera` (`sacredwaves chimera <host1> [<host2> ...] <donor> --out-dir <dir>`)—for batch processing (mutually exclusive with `-o`).
+**Piping & Batching:** Pass `-` as input to read audio bytes from `stdin` (cannot combine with `--params-json -`), pass `-o -` to write WAV bytes to `stdout` (cannot combine with `--json`), use `--` to terminate flag parsing before positional filenames starting with `-`, and pass `--out-dir <dir>` with 1+ positional inputs on `sculpt` or `stems`—or with 1+ host inputs and 1 trailing donor on `chimera` (`sacredwaves chimera <host1> [<host2> ...] <donor> --out-dir <dir>`)—for batch processing (mutually exclusive with `-o`). Directory inputs scan top-level supported audio files in that folder sorted alphabetically; for nested sample packs, pass subdirectories such as `pack/kicks pack/snares` or `pack/*/`.
 
 **Exit Codes:** `0` success (and `BrokenPipe` on closed stdout), `1` runtime/I/O/decode/DSP error, `2` CLI usage, unknown flag/preset/recipe, or JSON patch schema error (`--json` errors emit structured JSON on `stderr`).
 
@@ -171,7 +171,7 @@ Precedence: `SculptParams::default()` -> `--recipe` (`chimera`) -> `--preset` ->
 
 Built-in presets (`17` total, inspect any via `sacredwaves presets <slug>`, plus short aliases like `unedited`, `glass_bell`, `hits_only`, `extreme_glass`, `lofi`, `lofi_cassette`, `sp404`, `vhs`, `mpc12`, `industrial`): `01_unedited_rebuild`, `02_inharmonic_glass_bell`, `03_per_layer_squeeze_warmth`, `04_digital_fracture`, `05_body_only`, `06b_hits_only`, `06_dust_only`, `07_psycho_dissonance_sublock`, `08_extreme_glass_fracture`, `09_dusty_lofi_cassette`, `10_clean_sub_phone_bass`, `11_shimmer_chord_polish`, `12_sp404_vinyl_glue`, `13_vhs_wobble_pad`, `14_glacial_ambient_drone`, `15_mpc12_crunch`, `16_industrial_techno_punch`.
 
-**Non-Destructive CLI Solo Tip:** Whereas `05_body_only`, `06b_hits_only`, and `06_dust_only` zero the muted layers' mix macros, passing `--only-body`, `--only-hits`, or `--only-dust` (`--solo body|hits|dust`) applies a non-destructive `LayerMask` solo on top of any `--preset` (matching the Web UI's `Body Only` / `Hits Only` / `Dust Only` buttons).
+**Non-Destructive CLI Solo Tip:** Whereas `05_body_only`, `06b_hits_only`, and `06_dust_only` zero the muted layers' mix macros, passing `--only-body`, `--only-hits`, or `--only-dust` (`--solo body|hits|dust`) applies a non-destructive layer solo on top of any `--preset` (matching the Web UI's `Body Only` / `Hits Only` / `Dust Only` buttons).
 
 Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`, `vocal_formant_ghost`, `metallic_impact_swap`, `hyperpop_glitch_fusion`, `808_punch_graft`, `formant_choir_doubler`.
 

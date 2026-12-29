@@ -274,6 +274,13 @@ fn cli_round22_preset_write_patch_and_mirror_conflict_warnings() {
         sculpt_patch_txt.contains(r#""preset": "07_psycho_dissonance_sublock""#),
         "sculpt --write-patch must include root preset slug:\n{sculpt_patch_txt}"
     );
+    assert!(
+        !sculpt_patch_txt.contains("sub_lock")
+            && !sculpt_patch_txt.contains("blend_clash")
+            && sculpt_patch_txt.contains(r#""dissonance_gravity":0.75"#)
+            && sculpt_patch_txt.contains(r#""sub_clean_strength":1"#),
+        "sculpt --write-patch must emit canonical psycho fields and omit deprecated mirrors:\n{sculpt_patch_txt}"
+    );
 
     let stems_dir = tmp.0.join("stems_p07");
     let stems_patch = tmp.0.join("stems_p07.json");
@@ -295,10 +302,17 @@ fn cli_round22_preset_write_patch_and_mirror_conflict_warnings() {
         stems_patch_txt.contains(r#""preset": "07_psycho_dissonance_sublock""#),
         "stems --write-patch must include root preset slug:\n{stems_patch_txt}"
     );
+    assert!(
+        !stems_patch_txt.contains("sub_lock")
+            && !stems_patch_txt.contains("blend_clash")
+            && stems_patch_txt.contains(r#""dissonance_gravity":0.75"#)
+            && stems_patch_txt.contains(r#""sub_clean_strength":1"#),
+        "stems --write-patch must emit canonical psycho fields and omit deprecated mirrors:\n{stems_patch_txt}"
+    );
 
-    // 2. Edit ONLY params.macros.blend_clash from 0.75 to -0.5 and replay via --params-json -> applies -0.5 with zero warnings
+    // 2. Insert ONLY legacy params.macros.blend_clash = -0.5 while psycho.dissonance_gravity stays 0.75 -> applies -0.5 with zero warnings
     let edited_patch_txt =
-        sculpt_patch_txt.replacen(r#""blend_clash":0.75"#, r#""blend_clash":-0.5"#, 1);
+        sculpt_patch_txt.replacen(r#""macros":{"#, r#""macros":{"blend_clash":-0.5,"#, 1);
     assert_ne!(edited_patch_txt, sculpt_patch_txt);
     let edited_patch_path = tmp.0.join("edited_mirror_only.json");
     fs::write(&edited_patch_path, &edited_patch_txt).unwrap();

@@ -3,9 +3,14 @@
 #![warn(missing_docs)]
 
 use std::f64::consts::TAU;
+#[cfg(any(unix, feature = "workbench"))]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(any(unix, feature = "workbench"))]
+use std::path::PathBuf;
 use std::process::Command;
+#[cfg(any(unix, feature = "workbench"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sacredwaves_core::audio_io::load_audio;
@@ -16,8 +21,10 @@ use sacredwaves_core::{
     MorphologyDecomposer, SculptParams,
 };
 
+#[cfg(any(unix, feature = "workbench"))]
 struct TempDirGuard(PathBuf);
 
+#[cfg(any(unix, feature = "workbench"))]
 impl TempDirGuard {
     fn new(prefix: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
@@ -33,6 +40,7 @@ impl TempDirGuard {
     }
 }
 
+#[cfg(any(unix, feature = "workbench"))]
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -145,6 +153,7 @@ fn presets_round19_single_field_sync_json_roundtrip() {
     assert!((rt_canon_sub.psycho.sub_clean_strength - 0.0).abs() < 1e-12);
 }
 
+#[cfg(unix)]
 #[test]
 fn install_sh_round19_posix_and_profile_isolation() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
