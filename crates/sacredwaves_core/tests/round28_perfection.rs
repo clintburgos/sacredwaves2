@@ -94,7 +94,7 @@ fn round28_static_ui_cli_readme_design_spec_and_types_contracts() {
     );
     assert_eq!(
         cli_main
-            .matches("Columns (see plain-English Key below, or run 'sacredwaves presets <name>' for a readable single-preset card):")
+            .matches("Columns (see plain-English Key below, or run 'sacredwaves presets --cards' for 80-column cards or 'sacredwaves presets <name>' for a single-preset card):")
             .count(),
         2,
         "both print_presets_full_table and print_recipes_full_table must include the !quiet musician header note"

@@ -1124,6 +1124,7 @@
       else stateEl.textContent = "Active";
     }
     syncWrappedFlowArrows();
+    updateChimeraStatePill();
   }
 
   function syncSliderChange(row, opts = {}) {
@@ -1698,6 +1699,25 @@
     return clampedLabels;
   }
 
+  function updateChimeraStatePill() {
+    if (!els.chimeraStatePill) return;
+    let text;
+    if (state.mode !== "chimera") {
+      text = "Standby (Single Mode)";
+    } else if (state.bypassed.chimera) {
+      text = "Bypassed (Host Only)";
+    } else if (!state.host && !state.donor) {
+      text = "Awaiting Host + Donor (Slots A & B)";
+    } else if (!state.host) {
+      text = "Awaiting Host (Load Slot A)";
+    } else if (!state.donor) {
+      text = "Awaiting Donor (Load Slot B)";
+    } else {
+      text = "Active (Host + Donor)";
+    }
+    els.chimeraStatePill.textContent = text;
+  }
+
   function setMode(mode, opts = {}) {
     const prevMode = state.mode;
     state.mode = mode === "chimera" ? "chimera" : "single";
@@ -1729,7 +1749,7 @@
 
     els.chimeraPanel.classList.toggle("is-active", isChimera);
     els.chimeraPanel.classList.toggle("is-inactive", !isChimera);
-    els.chimeraStatePill.textContent = isChimera ? "Active (Host + Donor)" : "Standby (Single Mode)";
+    updateChimeraStatePill();
 
     if (els.chimeraControlsBody) {
       els.chimeraControlsBody.inert = !isChimera;
@@ -1786,6 +1806,7 @@
     } else {
       updateStageBreadcrumb();
     }
+    updateChimeraStatePill();
   }
 
   function applyAllBypassUi(map) {
@@ -3826,6 +3847,7 @@
       }
       updateActionButtonsState();
       updateStageBreadcrumb();
+      updateChimeraStatePill();
       updateGainStagingStrip();
       updateAuditioningDryIndicator(false);
       updatePlayheadUi();
@@ -3939,6 +3961,7 @@
     updateGainStagingStrip();
     updateActionButtonsState();
     updateStageBreadcrumb();
+    updateChimeraStatePill();
     updatePlayheadUi();
     drawHistogram();
     return { stoppedStaleWet };
@@ -5404,6 +5427,20 @@
         const telSuffix = telemetry ? ` · ${telemetry}` : "";
         link.textContent = `${stem.layer.toUpperCase()} (${(stem.bytes / 1024).toFixed(0)} KB${telSuffix})`;
         els.exportStatus.appendChild(link);
+      }
+      if (json.sidecar_download_url) {
+        const jsonLink = document.createElement("a");
+        jsonLink.href = json.sidecar_download_url;
+        const urlTail = String(json.sidecar_download_url).split("/").pop() || "";
+        let decodedTail = urlTail.split("?")[0];
+        try {
+          decodedTail = decodeURIComponent(decodedTail);
+        } catch {
+          // Keep raw basename fallback.
+        }
+        jsonLink.download = json.sidecar_filename || decodedTail || "patch.json";
+        jsonLink.textContent = "Patch JSON";
+        els.exportStatus.appendChild(jsonLink);
       }
       if (stems[0]?.exported_path) {
         const sepIdx = Math.max(stems[0].exported_path.lastIndexOf("/"), stems[0].exported_path.lastIndexOf("\\"));

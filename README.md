@@ -135,7 +135,7 @@ sacredwaves analyze <input|-> [--fft-size 2048|4096] [--max-seconds <sec>] [--fa
 sacredwaves inspect-ir <path.swir> [--json] [-q]
 sacredwaves sculpt <input|-> ... (-o <out.wav|-> | --out-dir <dir>) [-r] [OPTIONS]
 sacredwaves chimera <host> [<host2> ...] <donor> (-o <out.wav|-> | --out-dir <dir>) [-r] [OPTIONS]
-sacredwaves presets [<slug_or_name>] [--recipes] [--all] [--full] [--json] [-q]
+sacredwaves presets [<slug_or_name>] [--recipes] [--all] [--cards|--full] [--json] [-q]
 sacredwaves stems <input|-> ... --out-dir <dir> [-r] [OPTIONS]
 sacredwaves demo [--out exports/demo_showcase] [--bit-depth 16|24|32|32f] [--json] [-q]
 sacredwaves torture-suite [--out exports/torture_suite] [--fixtures-dir <dir>] [--synthetic] [--max-seconds 12.0] [--json] [-q]
@@ -231,7 +231,7 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
   ```json
   { "deleted": 1, "remaining": 0 }
   ```
-- **`POST /api/analyze` Request (`200 OK` returns slot telemetry incl. `energy_estimator: "time_domain_pcm"`, unified PCM `profile` & `layer_histograms`, Parseval-IR `ir_profile`, `ir_band_energy_histogram`, `ir_layer_histograms`, `identity_null_db`, `tonal_plus_transient_capture_db`, `significant_partial_count`, `profile.sub_lr_correlation` / `ir_profile.sub_lr_correlation`, `band_lr_correlation`, `band_lr_energy_weights`, `fft_size`, `cli_path`):**
+- **`POST /api/analyze` Request (`200 OK` returns unified `schema_version: 1` CLI/HTTP slot telemetry incl. `schema_version`, `energy_estimator: "time_domain_pcm"`, `layer_energies`, `layer_percentages`, `parseval_layer_energies`, `parseval_layer_percentages`, `per_channel`, `anatomy`, unified PCM `profile` & `layer_histograms`, Parseval-IR `ir_profile`, `ir_band_energy_histogram`, `ir_layer_histograms`, `identity_null_db`, `tonal_plus_transient_capture_db`, `significant_partial_count`, `profile.sub_lr_correlation` / `ir_profile.sub_lr_correlation`, `band_lr_correlation`, `band_lr_energy_weights`, `fft_size`, `cli_path`):**
   ```json
   { "path": "demo:corner1", "slot": "host", "max_seconds": 12, "fft_size": 2048 }
   ```
@@ -295,7 +295,7 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
   }
   ```
   - Without `?telemetry=json`: returns `audio/wav` (`Pcm16` by default, `Float32` when `bit_depth: 32`) plus headers `X-Render-Ms`, `X-Output-Duration-Sec`, `X-Output-Peak-Dbfs`, `X-Output-Rms-Dbfs`, `X-Pre-Ceiling-Peak-Dbfs`, `X-Output-Crest-Db`, `X-Output-Channel-Peaks`, `X-Output-Channel-Rms`, `X-Clipped-Samples`, `X-Ceiling-Samples`, `X-Limited-Samples`, `X-Over-0dbfs-Samples`, `X-Input-Sub-Lr-Corr`, `X-Output-Sub-Lr-Corr`, `X-Post-Render-Null-Db`, `X-Active-Patch-Version`, `X-Sculpted-Histogram`, `X-Layer-Histograms`, `X-Sculpted-Ratios`, `X-Sculpted-Profile`, `X-Waveform-Envelope`, and (when applicable) `X-Sculpt-Warnings`.
-  - With `POST /api/preview?telemetry=json`: returns JSON with `render_ms`, `duration_sec`, `output_peak_dbfs`, `output_rms_dbfs`, `pre_ceiling_peak_dbfs`, `crest_factor_db`, `channel_peaks_dbfs`, `channel_rms_dbfs`, `clipped_samples`, `ceiling_samples`, `limited_samples`, `over_0dbfs_samples`, `post_render_null_db`, `sculpted_histogram`, `layer_histograms`, `sculpted_ratios`, `sculpted_profile` (including `sub_lr_correlation` and `input_sub_lr_correlation`), `waveform_envelope`, and optional `warnings`.
+  - With `POST /api/preview?telemetry=json`: returns unified `schema_version: 1` CLI/HTTP telemetry JSON with `schema_version`, `render_ms`, `duration_sec`, `output_peak_dbfs`, `output_rms_dbfs`, `pre_ceiling_peak_dbfs`, `crest_factor_db`, `channel_peaks_dbfs`, `channel_rms_dbfs`, `clipped_samples`, `ceiling_samples`, `limited_samples`, `over_0dbfs_samples`, `post_render_null_db`, `layer_percentages`, `sculpted_histogram`, `layer_histograms`, `sculpted_ratios`, `sculpted_profile` (including `tonal_energy_ratio`, `transient_energy_ratio`, `dust_energy_ratio`, `band_energy_histogram`, `sub_lr_correlation`, and `input_sub_lr_correlation`), `waveform_envelope`, and optional `warnings`.
 
 ## Rust Library Quickstart
 

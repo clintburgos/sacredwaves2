@@ -425,6 +425,7 @@ fn is_boolean_flag(flag: &str) -> bool {
             | "--no-bypass-dust-fx"
             | "--recipes"
             | "--all"
+            | "--cards"
             | "--full"
             | "--synthetic"
             | "--open"
@@ -1239,10 +1240,11 @@ USAGE:
 
 OPTIONS:
     --recipes     Show only built-in Chimera recipes
-    --all         Expand --full to include the full Chimera recipes table, or emit 'preset/recipe\tslug' lines under -q (default already shows both summaries)
+    --all         Expand --full or --cards to include Chimera recipes, or emit 'preset/recipe\tslug' lines under -q (default already shows both summaries)
+    --cards       Print <= 78-column cards (all presets/recipes, or a single preset/recipe)
     --full        Print full parameter table (all presets) or all fields incl. defaults (single preset)
     --json        Emit schema_version 1 JSON listing presets/recipes or inspecting one
-    -q, --quiet   Print bare slugs one per line (preset slugs by default, recipe slugs with --recipes, or 'preset/recipe\\tslug' with --all)
+    -q, --quiet   Print bare slugs one per line (preset slugs by default, recipe slugs with --recipes, or 'preset/recipe\\tslug' with --all; keeps --cards/--full tables without headers/notes)
     -h, --help    Print help for presets
 
 TIP:
@@ -6237,32 +6239,16 @@ fn build_presets_json() -> String {
     let mut out = String::from("{\n  \"schema_version\": 1,\n  \"presets\": [\n");
     for (idx, p) in all_presets.iter().enumerate() {
         let comma = if idx + 1 < all_presets.len() { "," } else { "" };
-        let aliases = aliases_for_slug(p.slug);
-        out.push_str(&format!(
-            "    {{\n      \"slug\": {},\n      \"name\": {},\n      \"aliases\": [{}],\n      \"description\": {},\n      \"extreme_physics\": {},\n      \"params\": {}\n    }}{}\n",
-            json_str(p.slug),
-            json_str(p.name),
-            format_json_str_array(aliases),
-            json_str(p.description),
-            p.params.extreme_physics,
-            presets::format_canonical_sculpt_params_json(&p.params),
-            comma
-        ));
+        out.push_str(&format_preset_json_object(p, "    ", false));
+        out.push_str(comma);
+        out.push('\n');
     }
     out.push_str("  ],\n  \"chimera_recipes\": [\n");
     for (idx, r) in all_recipes.iter().enumerate() {
         let comma = if idx + 1 < all_recipes.len() { "," } else { "" };
-        out.push_str(&format!(
-            "    {{\n      \"slug\": {},\n      \"name\": {},\n      \"description\": {},\n      \"recommended_host_demo\": {},\n      \"recommended_donor_demo\": {},\n      \"chimera\": {},\n      \"params\": {}\n    }}{}\n",
-            json_str(r.slug),
-            json_str(r.name),
-            json_str(r.description),
-            json_str(r.recommended_host_demo),
-            json_str(r.recommended_donor_demo),
-            presets::format_chimera_params_json(&r.chimera),
-            presets::format_canonical_sculpt_params_json(&r.params),
-            comma
-        ));
+        out.push_str(&format_recipe_json_object(r, "    ", false));
+        out.push_str(comma);
+        out.push('\n');
     }
     out.push_str("  ],\n  \"ranges\": {\n    \"normal\": ");
     out.push_str(&format_ranges_json_array(&normal_ranges, "    "));
@@ -6270,6 +6256,114 @@ fn build_presets_json() -> String {
     out.push_str(&format_ranges_json_array(&extreme_ranges, "    "));
     out.push_str("\n  }\n}");
     out
+}
+
+fn format_non_default_params_json(entries: &[NonDefaultEntry]) -> String {
+    let mut out = String::from("{");
+    for (idx, e) in entries.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        let val_json = if e.value == "true" || e.value == "false" || e.value.parse::<f64>().is_ok()
+        {
+            e.value.clone()
+        } else {
+            json_str(&e.value)
+        };
+        out.push_str(&format!("{}: {}", json_str(e.field), val_json));
+    }
+    out.push('}');
+    out
+}
+
+fn preset_equivalent_command(entries: &[NonDefaultEntry]) -> String {
+    if entries.is_empty() {
+        "sacredwaves sculpt <input.wav> -o <out.wav>".to_string()
+    } else {
+        let flags: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
+        format!(
+            "sacredwaves sculpt <input.wav> -o <out.wav> {}",
+            flags.join(" ")
+        )
+    }
+}
+
+fn recipe_equivalent_command(
+    recipe: &presets::ChimeraRecipeSpec,
+    entries: &[NonDefaultEntry],
+) -> String {
+    if entries.is_empty() {
+        format!(
+            "sacredwaves chimera {} {} -o <out.wav>",
+            recipe.recommended_host_demo, recipe.recommended_donor_demo
+        )
+    } else {
+        let flags: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
+        format!(
+            "sacredwaves chimera {} {} -o <out.wav> {}",
+            recipe.recommended_host_demo,
+            recipe.recommended_donor_demo,
+            flags.join(" ")
+        )
+    }
+}
+
+fn format_preset_json_object(
+    spec: &presets::PresetSpec,
+    indent: &str,
+    include_schema_version: bool,
+) -> String {
+    let aliases = aliases_for_slug(spec.slug);
+    let entries = collect_non_default_entries(&spec.params, None);
+    let flags: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
+    let equiv_cmd = preset_equivalent_command(&entries);
+    let nd_pairs = format_non_default_params_json(&entries);
+    let schema_line = if include_schema_version {
+        format!("{indent}  \"schema_version\": 1,\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "{indent}{{\n{schema_line}{indent}  \"kind\": \"preset\",\n{indent}  \"slug\": {},\n{indent}  \"name\": {},\n{indent}  \"aliases\": [{}],\n{indent}  \"description\": {},\n{indent}  \"extreme_physics\": {},\n{indent}  \"non_default_params\": {},\n{indent}  \"cli_flags\": [{}],\n{indent}  \"equivalent_command\": {},\n{indent}  \"params\": {}\n{indent}}}",
+        json_str(spec.slug),
+        json_str(spec.name),
+        format_json_str_array(aliases),
+        json_str(spec.description),
+        spec.params.extreme_physics,
+        nd_pairs,
+        format_json_str_array(&flags),
+        json_str(&equiv_cmd),
+        presets::format_canonical_sculpt_params_json(&spec.params)
+    )
+}
+
+fn format_recipe_json_object(
+    recipe: &presets::ChimeraRecipeSpec,
+    indent: &str,
+    include_schema_version: bool,
+) -> String {
+    let entries = collect_non_default_entries(&recipe.params, Some(&recipe.chimera));
+    let flags: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
+    let equiv_cmd = recipe_equivalent_command(recipe, &entries);
+    let nd_pairs = format_non_default_params_json(&entries);
+    let schema_line = if include_schema_version {
+        format!("{indent}  \"schema_version\": 1,\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "{indent}{{\n{schema_line}{indent}  \"kind\": \"chimera_recipe\",\n{indent}  \"slug\": {},\n{indent}  \"name\": {},\n{indent}  \"aliases\": [],\n{indent}  \"description\": {},\n{indent}  \"recommended_host_demo\": {},\n{indent}  \"recommended_donor_demo\": {},\n{indent}  \"non_default_params\": {},\n{indent}  \"cli_flags\": [{}],\n{indent}  \"equivalent_command\": {},\n{indent}  \"chimera\": {},\n{indent}  \"params\": {}\n{indent}}}",
+        json_str(recipe.slug),
+        json_str(recipe.name),
+        json_str(recipe.description),
+        json_str(recipe.recommended_host_demo),
+        json_str(recipe.recommended_donor_demo),
+        nd_pairs,
+        format_json_str_array(&flags),
+        json_str(&equiv_cmd),
+        presets::format_chimera_params_json(&recipe.chimera),
+        presets::format_canonical_sculpt_params_json(&recipe.params)
+    )
 }
 
 struct NonDefaultEntry {
@@ -6747,17 +6841,9 @@ fn build_recipes_json() -> String {
     let mut out = String::from("{\n  \"schema_version\": 1,\n  \"chimera_recipes\": [\n");
     for (idx, r) in all_recipes.iter().enumerate() {
         let comma = if idx + 1 < all_recipes.len() { "," } else { "" };
-        out.push_str(&format!(
-            "    {{\n      \"slug\": {},\n      \"name\": {},\n      \"description\": {},\n      \"recommended_host_demo\": {},\n      \"recommended_donor_demo\": {},\n      \"chimera\": {},\n      \"params\": {}\n    }}{}\n",
-            json_str(r.slug),
-            json_str(r.name),
-            json_str(r.description),
-            json_str(r.recommended_host_demo),
-            json_str(r.recommended_donor_demo),
-            presets::format_chimera_params_json(&r.chimera),
-            presets::format_canonical_sculpt_params_json(&r.params),
-            comma
-        ));
+        out.push_str(&format_recipe_json_object(r, "    ", false));
+        out.push_str(comma);
+        out.push('\n');
     }
     out.push_str("  ]\n}");
     out
@@ -6846,7 +6932,7 @@ fn format_sculpt_extra_details(p: &SculptParams, include_recipe_extras: bool) ->
 fn print_presets_full_table(quiet: bool) {
     if !quiet {
         out_println!(
-            "Columns (see plain-English Key below, or run 'sacredwaves presets <name>' for a readable single-preset card):"
+            "Columns (see plain-English Key below, or run 'sacredwaves presets --cards' for 80-column cards or 'sacredwaves presets <name>' for a single-preset card):"
         );
     }
     out_println!(
@@ -6928,7 +7014,7 @@ fn print_presets_full_table(quiet: bool) {
 fn print_recipes_full_table(quiet: bool) {
     if !quiet {
         out_println!(
-            "Columns (see plain-English Key below, or run 'sacredwaves presets <name>' for a readable single-preset card):"
+            "Columns (see plain-English Key below, or run 'sacredwaves presets --cards' for 80-column cards or 'sacredwaves presets <name>' for a single-preset card):"
         );
     }
     out_println!(
@@ -7000,10 +7086,183 @@ fn print_recipes_full_table(quiet: bool) {
     }
 }
 
+const PRESET_CARD_MAX_COLS: usize = 78;
+
+fn wrap_tokens_to_width(
+    tokens: &[&str],
+    sep: &str,
+    first_prefix: &str,
+    cont_prefix: &str,
+    max_width: usize,
+) -> Vec<String> {
+    if tokens.is_empty() {
+        return vec![first_prefix.trim_end().to_string()];
+    }
+    let sep_len = sep.chars().count();
+    let mut lines = Vec::new();
+    let mut current = String::from(first_prefix);
+    let mut cur_len = current.chars().count();
+    let mut on_line = 0usize;
+
+    for &tok in tokens {
+        let tok_len = tok.chars().count();
+        let needed = if on_line == 0 {
+            tok_len
+        } else {
+            sep_len + tok_len
+        };
+        if on_line > 0 && cur_len + needed > max_width {
+            lines.push(current);
+            current = String::from(cont_prefix);
+            cur_len = current.chars().count();
+            current.push_str(tok);
+            cur_len += tok_len;
+            on_line = 1;
+        } else {
+            if on_line > 0 {
+                current.push_str(sep);
+                cur_len += sep_len;
+            }
+            current.push_str(tok);
+            cur_len += tok_len;
+            on_line += 1;
+        }
+    }
+    lines.push(current);
+    lines
+}
+
+fn print_wrapped_text(first_prefix: &str, cont_prefix: &str, text: &str) {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for line in wrap_tokens_to_width(&words, " ", first_prefix, cont_prefix, PRESET_CARD_MAX_COLS) {
+        out_println!("{line}");
+    }
+}
+
+fn print_preset_card(spec: &presets::PresetSpec) {
+    let aliases = aliases_for_slug(spec.slug);
+    let entries = collect_non_default_entries(&spec.params, None);
+    out_println!("Slug:        {}", spec.slug);
+    let name_line = if spec.params.extreme_physics {
+        format!("{} [extreme]", spec.name)
+    } else {
+        spec.name.to_string()
+    };
+    print_wrapped_text("Name:        ", "             ", &name_line);
+    if !aliases.is_empty() {
+        let alias_tokens: Vec<String> = aliases
+            .iter()
+            .enumerate()
+            .map(|(idx, a)| {
+                if idx + 1 < aliases.len() {
+                    format!("{a},")
+                } else {
+                    (*a).to_string()
+                }
+            })
+            .collect();
+        let alias_refs: Vec<&str> = alias_tokens.iter().map(String::as_str).collect();
+        for line in wrap_tokens_to_width(
+            &alias_refs,
+            " ",
+            "Aliases:     ",
+            "             ",
+            PRESET_CARD_MAX_COLS,
+        ) {
+            out_println!("{line}");
+        }
+    }
+    print_wrapped_text("Description: ", "             ", spec.description);
+    if entries.is_empty() {
+        out_println!("CLI Flags:   (neutral defaults)");
+    } else {
+        let flag_refs: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
+        for line in wrap_tokens_to_width(
+            &flag_refs,
+            " ",
+            "CLI Flags:   ",
+            "             ",
+            PRESET_CARD_MAX_COLS,
+        ) {
+            out_println!("{line}");
+        }
+    }
+}
+
+fn print_recipe_card(recipe: &presets::ChimeraRecipeSpec) {
+    let entries = collect_non_default_entries(&recipe.params, Some(&recipe.chimera));
+    out_println!("Slug:        {}", recipe.slug);
+    print_wrapped_text("Name:        ", "             ", recipe.name);
+    let demo_pair = format!(
+        "{} x {}",
+        recipe.recommended_host_demo, recipe.recommended_donor_demo
+    );
+    print_wrapped_text("Demo Pair:   ", "             ", &demo_pair);
+    print_wrapped_text("Description: ", "             ", recipe.description);
+    if entries.is_empty() {
+        out_println!("CLI Flags:   (neutral defaults)");
+    } else {
+        let flag_refs: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
+        for line in wrap_tokens_to_width(
+            &flag_refs,
+            " ",
+            "CLI Flags:   ",
+            "             ",
+            PRESET_CARD_MAX_COLS,
+        ) {
+            out_println!("{line}");
+        }
+    }
+}
+
+fn print_recipes_cards_inner() {
+    let all_recipes = presets::builtin_chimera_recipes();
+    out_println!("BUILT-IN CHIMERA RECIPES ({}):", all_recipes.len());
+    for r in &all_recipes {
+        out_println!();
+        print_recipe_card(r);
+    }
+}
+
+fn print_presets_cards(quiet: bool, include_recipes: bool) {
+    let all_presets = presets::builtin_presets();
+    out_println!("BUILT-IN PRESETS ({}):", all_presets.len());
+    for p in &all_presets {
+        out_println!();
+        print_preset_card(p);
+    }
+    if include_recipes {
+        out_println!();
+        print_recipes_cards_inner();
+        if !quiet {
+            out_println!();
+            out_println!(
+                "Tip: run 'sacredwaves presets <slug> --json' for full JSON or\n'sacredwaves presets --full' for the wide parameter table."
+            );
+        }
+    } else if !quiet {
+        out_println!();
+        out_println!(
+            "Tip: run 'sacredwaves presets --recipes --cards' for Chimera recipes or\n'sacredwaves presets --all --cards' for both."
+        );
+    }
+}
+
+fn print_recipes_cards(quiet: bool) {
+    print_recipes_cards_inner();
+    if !quiet {
+        out_println!();
+        out_println!(
+            "Tip: run 'sacredwaves presets --cards' for sculpt presets or\n'sacredwaves presets --all --cards' for both."
+        );
+    }
+}
+
 fn cmd_presets(args: &[String]) -> Result<(), CliError> {
     const VALID_FLAGS: &[&str] = &[
         "-h",
         "--help",
+        "--cards",
         "--full",
         "--json",
         "--recipes",
@@ -7012,6 +7271,7 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
         "--quiet",
     ];
     let mut target_name: Option<String> = None;
+    let mut cards = false;
     let mut full = false;
     let mut json_output = false;
     let mut recipes_only = false;
@@ -7027,6 +7287,7 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
         if !end_of_options && arg.starts_with('-') && arg != "-" {
             match arg.as_str() {
                 "-h" | "--help" => return print_subcommand_help("presets"),
+                "--cards" => cards = true,
                 "--full" => full = true,
                 "--json" => json_output = true,
                 "--recipes" => recipes_only = true,
@@ -7041,7 +7302,7 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
                 return Err(CliError::usage(
                     format!("unexpected extra positional argument '{arg}' for 'presets'"),
                     Some(
-                        "usage: sacredwaves presets [<slug_or_name>] [--full] [--recipes|--all] [--json]"
+                        "usage: sacredwaves presets [<slug_or_name>] [--cards|--full] [--recipes|--all] [--json]"
                             .to_string(),
                     ),
                 ));
@@ -7060,49 +7321,27 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
         ));
     }
 
+    if cards && full {
+        return Err(CliError::usage(
+            "cannot combine --cards and --full",
+            Some(
+                "use --cards for 80-column cards, or --full for the wide parameter table"
+                    .to_string(),
+            ),
+        ));
+    }
+
     if let Some(ref query) = target_name {
         if !recipes_only {
             if let Some(spec) = presets::find_preset(query) {
-                let aliases = aliases_for_slug(spec.slug);
-                let entries = collect_non_default_entries(&spec.params, None);
-                let flags: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
-                let equiv_cmd = if flags.is_empty() {
-                    "sacredwaves sculpt <input.wav> -o <out.wav>".to_string()
-                } else {
-                    format!(
-                        "sacredwaves sculpt <input.wav> -o <out.wav> {}",
-                        flags.join(" ")
-                    )
-                };
                 if json_output {
-                    let mut nd_pairs = String::from("{");
-                    for (idx, e) in entries.iter().enumerate() {
-                        if idx > 0 {
-                            nd_pairs.push_str(", ");
-                        }
-                        let val_json = if e.value == "true"
-                            || e.value == "false"
-                            || e.value.parse::<f64>().is_ok()
-                        {
-                            e.value.clone()
-                        } else {
-                            json_str(&e.value)
-                        };
-                        nd_pairs.push_str(&format!("{}: {}", json_str(e.field), val_json));
-                    }
-                    nd_pairs.push('}');
-                    out_println!(
-                        "{{\n  \"schema_version\": 1,\n  \"kind\": \"preset\",\n  \"slug\": {},\n  \"name\": {},\n  \"aliases\": [{}],\n  \"description\": {},\n  \"non_default_params\": {},\n  \"cli_flags\": [{}],\n  \"equivalent_command\": {},\n  \"params\": {}\n}}",
-                        json_str(spec.slug),
-                        json_str(spec.name),
-                        format_json_str_array(aliases),
-                        json_str(spec.description),
-                        nd_pairs,
-                        format_json_str_array(&flags),
-                        json_str(&equiv_cmd),
-                        presets::format_canonical_sculpt_params_json(&spec.params)
-                    );
+                    out_println!("{}", format_preset_json_object(&spec, "", true));
+                } else if cards {
+                    print_preset_card(&spec);
                 } else {
+                    let aliases = aliases_for_slug(spec.slug);
+                    let entries = collect_non_default_entries(&spec.params, None);
+                    let equiv_cmd = preset_equivalent_command(&entries);
                     out_println!("Preset:      {} ({})", spec.name, spec.slug);
                     if !quiet && !aliases.is_empty() {
                         out_println!("Aliases:     {}", aliases.join(", "));
@@ -7138,52 +7377,13 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
             }
         }
         if let Some(recipe) = presets::find_chimera_recipe(query) {
-            let entries = collect_non_default_entries(&recipe.params, Some(&recipe.chimera));
-            let flags: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
-            let equiv_cmd = if flags.is_empty() {
-                format!(
-                    "sacredwaves chimera {} {} -o <out.wav>",
-                    recipe.recommended_host_demo, recipe.recommended_donor_demo
-                )
-            } else {
-                format!(
-                    "sacredwaves chimera {} {} -o <out.wav> {}",
-                    recipe.recommended_host_demo,
-                    recipe.recommended_donor_demo,
-                    flags.join(" ")
-                )
-            };
             if json_output {
-                let mut nd_pairs = String::from("{");
-                for (idx, e) in entries.iter().enumerate() {
-                    if idx > 0 {
-                        nd_pairs.push_str(", ");
-                    }
-                    let val_json = if e.value == "true"
-                        || e.value == "false"
-                        || e.value.parse::<f64>().is_ok()
-                    {
-                        e.value.clone()
-                    } else {
-                        json_str(&e.value)
-                    };
-                    nd_pairs.push_str(&format!("{}: {}", json_str(e.field), val_json));
-                }
-                nd_pairs.push('}');
-                out_println!(
-                    "{{\n  \"schema_version\": 1,\n  \"kind\": \"chimera_recipe\",\n  \"slug\": {},\n  \"name\": {},\n  \"description\": {},\n  \"recommended_host_demo\": {},\n  \"recommended_donor_demo\": {},\n  \"non_default_params\": {},\n  \"cli_flags\": [{}],\n  \"equivalent_command\": {},\n  \"chimera\": {},\n  \"params\": {}\n}}",
-                    json_str(recipe.slug),
-                    json_str(recipe.name),
-                    json_str(recipe.description),
-                    json_str(recipe.recommended_host_demo),
-                    json_str(recipe.recommended_donor_demo),
-                    nd_pairs,
-                    format_json_str_array(&flags),
-                    json_str(&equiv_cmd),
-                    presets::format_chimera_params_json(&recipe.chimera),
-                    presets::format_canonical_sculpt_params_json(&recipe.params)
-                );
+                out_println!("{}", format_recipe_json_object(&recipe, "", true));
+            } else if cards {
+                print_recipe_card(&recipe);
             } else {
+                let entries = collect_non_default_entries(&recipe.params, Some(&recipe.chimera));
+                let equiv_cmd = recipe_equivalent_command(&recipe, &entries);
                 out_println!("Chimera Recipe: {} ({})", recipe.name, recipe.slug);
                 if !quiet {
                     out_println!(
@@ -7241,6 +7441,12 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
             out_println!("{}", build_recipes_json());
         } else {
             out_println!("{}", build_presets_json());
+        }
+    } else if cards {
+        if recipes_only {
+            print_recipes_cards(quiet);
+        } else {
+            print_presets_cards(quiet, show_all);
         }
     } else if full {
         if recipes_only {

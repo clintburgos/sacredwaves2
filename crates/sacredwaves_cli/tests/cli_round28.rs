@@ -151,7 +151,7 @@ fn cli_round28_help_presets_canonical_json_docs_and_full_table_modes() {
         "sacredwaves presets default output missing summary sections:\n{o_def}"
     );
 
-    let header_note = "Columns (see plain-English Key below, or run 'sacredwaves presets <name>' for a readable single-preset card):";
+    let header_note = "Columns (see plain-English Key below, or run 'sacredwaves presets --cards' for 80-column cards or 'sacredwaves presets <name>' for a single-preset card):";
 
     // presets --full (!quiet vs -q)
     let (c_pf, o_pf, e_pf) = run_cli(&["presets", "--full"]);

@@ -79,6 +79,16 @@ struct LayerHistograms {
 }
 
 #[derive(Clone)]
+struct ChannelSlotMetrics {
+    channel: usize,
+    rms: f64,
+    peak: f64,
+    rms_dbfs: f64,
+    peak_dbfs: f64,
+    crest_factor_db: f64,
+}
+
+#[derive(Clone)]
 struct CachedSlot {
     id: String,
     path: String,
@@ -106,6 +116,11 @@ struct CachedSlot {
     band_lr_correlation: Vec<f64>,
     band_lr_energy_weights: Vec<f64>,
     layer_histograms: LayerHistograms,
+    layer_energies: [f64; 3],
+    layer_percentages: [f64; 3],
+    parseval_layer_energies: [f64; 3],
+    parseval_layer_percentages: [f64; 3],
+    per_channel: Vec<ChannelSlotMetrics>,
 }
 
 struct SlotCacheMeta<'a> {
@@ -1754,6 +1769,88 @@ fn compute_slice_rms(channels: &[Vec<f64>]) -> f64 {
     }
 }
 
+fn compute_layer_percentages(energies: [f64; 3]) -> [f64; 3] {
+    let sum = energies[0] + energies[1] + energies[2];
+    if !sum.is_finite() || sum <= 1e-18 {
+        [0.0, 0.0, 0.0]
+    } else {
+        [
+            100.0 * energies[0] / sum,
+            100.0 * energies[1] / sum,
+            100.0 * energies[2] / sum,
+        ]
+    }
+}
+
+fn compute_anatomy_layer_energies(anatomy: &SoundAnatomy) -> [f64; 3] {
+    let hop = anatomy.grid.hop_size.max(1) as f64;
+    let tonal_e: f64 = anatomy
+        .tonal
+        .tracks
+        .iter()
+        .flat_map(|tr| tr.points.iter())
+        .map(|pt| {
+            let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+            0.5 * hop * amp * amp
+        })
+        .sum();
+    let trans_e: f64 = anatomy
+        .transients
+        .events
+        .iter()
+        .flat_map(|ev| ev.local_waveform.iter())
+        .map(|&s| if s.is_finite() { s * s } else { 0.0 })
+        .sum();
+    let dust_e: f64 = anatomy
+        .dust
+        .raw_residual
+        .iter()
+        .flat_map(|ch| ch.iter())
+        .map(|&s| if s.is_finite() { s * s } else { 0.0 })
+        .sum();
+    [tonal_e, trans_e, dust_e]
+}
+
+fn compute_per_channel_slot_metrics(audio: &AudioBuffer) -> Vec<ChannelSlotMetrics> {
+    let mut per_channel = Vec::with_capacity(audio.channels.len());
+    for (idx, ch) in audio.channels.iter().enumerate() {
+        let mut ch_sq = 0.0_f64;
+        let mut ch_n = 0usize;
+        let mut ch_peak = 0.0_f64;
+        for &s in ch {
+            if s.is_finite() {
+                ch_sq += s * s;
+                let a = s.abs();
+                if a > ch_peak {
+                    ch_peak = a;
+                }
+                ch_n += 1;
+            }
+        }
+        let ch_rms = if ch_n > 0 {
+            (ch_sq / ch_n as f64).sqrt()
+        } else {
+            0.0
+        };
+        let ch_rms_db = amp_to_dbfs(ch_rms);
+        let ch_peak_db = amp_to_dbfs(ch_peak);
+        let ch_crest = if ch_rms > 1e-15 && ch_peak > 1e-15 {
+            ch_peak_db - ch_rms_db
+        } else {
+            0.0
+        };
+        per_channel.push(ChannelSlotMetrics {
+            channel: idx,
+            rms: ch_rms,
+            peak: ch_peak,
+            rms_dbfs: ch_rms_db,
+            peak_dbfs: ch_peak_db,
+            crest_factor_db: ch_crest,
+        });
+    }
+    per_channel
+}
+
 fn analyze_and_cache(
     state: &WorkbenchState,
     slot: &str,
@@ -1770,6 +1867,7 @@ fn analyze_and_cache(
             &ir_band_energy_histogram,
         );
     let (rms_dbfs, peak_dbfs) = compute_audio_dbfs(&audio);
+    let per_channel = compute_per_channel_slot_metrics(&audio);
 
     let syn = PhaseCoherentSynthesizer::new();
     let recon_full = syn
@@ -1793,6 +1891,10 @@ fn analyze_and_cache(
         LayerMask::default(),
         &tel_recon.layer_energies,
     );
+    let layer_energies = tel_recon.layer_energies;
+    let layer_percentages = compute_layer_percentages(layer_energies);
+    let parseval_layer_energies = compute_anatomy_layer_energies(&anatomy);
+    let parseval_layer_percentages = compute_layer_percentages(parseval_layer_energies);
     let [layer_tonal, layer_transients, layer_dust] = telemetry.layer_histograms;
     let layer_histograms = LayerHistograms {
         tonal: layer_tonal,
@@ -1852,6 +1954,11 @@ fn analyze_and_cache(
         band_lr_correlation,
         band_lr_energy_weights,
         layer_histograms,
+        layer_energies,
+        layer_percentages,
+        parseval_layer_energies,
+        parseval_layer_percentages,
+        per_channel,
     };
 
     let mut guard = state
@@ -2637,8 +2744,14 @@ fn handle_post_preview(
         } else {
             100.0
         };
+        let layer_percentages = [
+            ratios_vals[0] * 100.0,
+            ratios_vals[1] * 100.0,
+            ratios_vals[2] * 100.0,
+        ];
+        let hist_json = serialize_num_array(&hist_vals);
         let json_body = format!(
-            "{{\"render_ms\":{},\"duration_sec\":{},\"output_peak_dbfs\":{},\"output_rms_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"clipped_samples\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"post_render_null_db\":{},\"warnings\":{},\"sculpted_histogram\":{},\"layer_histograms\":{},\"sculpted_ratios\":[{},{},{},{}],\"sculpted_profile\":{{\"centroid_erb\":{},\"spread_erb\":{},\"mean_erb_centroid\":{},\"spectral_spread_erb\":{},\"mean_centroid_hz\":{},\"sub_cutoff_hz\":{},\"drift_volatility\":{},\"roughness_index\":{},\"sub_bass_ratio\":{},\"transient_density_hz\":{},\"sub_lr_correlation\":{},\"input_sub_lr_correlation\":{}}},\"waveform_envelope\":{}}}",
+            "{{\"schema_version\":1,\"render_ms\":{},\"duration_sec\":{},\"output_peak_dbfs\":{},\"output_rms_dbfs\":{},\"pre_ceiling_peak_dbfs\":{},\"crest_factor_db\":{},\"channel_peaks_dbfs\":{},\"channel_rms_dbfs\":{},\"clipped_samples\":{},\"ceiling_samples\":{},\"limited_samples\":{},\"over_0dbfs_samples\":{},\"post_render_null_db\":{},\"warnings\":{},\"layer_percentages\":{},\"sculpted_histogram\":{},\"layer_histograms\":{},\"sculpted_ratios\":[{},{},{},{}],\"sculpted_profile\":{{\"tonal_energy_ratio\":{},\"transient_energy_ratio\":{},\"dust_energy_ratio\":{},\"centroid_erb\":{},\"spread_erb\":{},\"mean_erb_centroid\":{},\"spectral_spread_erb\":{},\"mean_centroid_hz\":{},\"sub_cutoff_hz\":{},\"drift_volatility\":{},\"roughness_index\":{},\"sub_bass_ratio\":{},\"transient_density_hz\":{},\"sub_lr_correlation\":{},\"input_sub_lr_correlation\":{},\"band_energy_histogram\":{}}},\"waveform_envelope\":{}}}",
             json_num(elapsed_ms),
             json_num(out_dur),
             json_num(out_peak_dbfs),
@@ -2653,12 +2766,16 @@ fn handle_post_preview(
             rendered.synth.over_0dbfs_samples,
             post_null_json,
             warnings_json,
-            serialize_num_array(&hist_vals),
+            serialize_num_array(&layer_percentages),
+            hist_json,
             layer_hists_header,
             json_num(ratios_vals[0]),
             json_num(ratios_vals[1]),
             json_num(ratios_vals[2]),
             json_num(ratios_vals[3]),
+            json_num(ratios_vals[0]),
+            json_num(ratios_vals[1]),
+            json_num(ratios_vals[2]),
             json_num(profile_vals[0]),
             json_num(profile_vals[1]),
             json_num(profile_vals[0]),
@@ -2671,6 +2788,7 @@ fn handle_post_preview(
             json_num(profile_vals[4]),
             json_num(profile_vals[5]),
             json_num(rendered.input_sub_lr_corr),
+            hist_json,
             json_str(&wf_header),
         );
         send_response(
@@ -4552,8 +4670,34 @@ fn serialize_num_array(vals: &[f64]) -> String {
     out
 }
 
+fn serialize_per_channel_metrics(per_channel: &[ChannelSlotMetrics]) -> String {
+    let mut out = String::from("[");
+    for (idx, c) in per_channel.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"channel\":{},\"rms\":{},\"peak\":{},\"rms_dbfs\":{},\"peak_dbfs\":{},\"crest_factor_db\":{}}}",
+            c.channel,
+            json_num(c.rms),
+            json_num(c.peak),
+            json_num(c.rms_dbfs),
+            json_num(c.peak_dbfs),
+            json_num(c.crest_factor_db),
+        ));
+    }
+    out.push(']');
+    out
+}
+
 fn serialize_slot_response(slot: &CachedSlot, undo_depth: usize) -> String {
-    let mut out = String::from("{");
+    let band_center_hz = serialize_num_array(&slot.anatomy.grid.band_center_hz);
+    let band_center_erb = serialize_num_array(&slot.anatomy.grid.band_center_erb);
+    let band_bandwidth_hz = serialize_num_array(&slot.anatomy.grid.band_bandwidth_hz);
+    let tonal_tracks = slot.anatomy.tonal.tracks.len();
+    let transient_events = slot.anatomy.transients.events.len();
+
+    let mut out = String::from("{\"schema_version\":1,");
     out.push_str(&format!("\"id\":{},", json_str(&slot.id)));
     out.push_str(&format!("\"path\":{},", json_str(&slot.path)));
     match &slot.cli_path {
@@ -4591,10 +4735,7 @@ fn serialize_slot_response(slot: &CachedSlot, undo_depth: usize) -> String {
     }
     out.push_str(&format!("\"can_undo\":{},", undo_depth > 0));
     out.push_str(&format!("\"undo_depth\":{},", undo_depth));
-    out.push_str(&format!(
-        "\"tonal_tracks\":{},",
-        slot.anatomy.tonal.tracks.len()
-    ));
+    out.push_str(&format!("\"tonal_tracks\":{tonal_tracks},"));
     out.push_str(&format!(
         "\"partial_point_count\":{},",
         slot.partial_point_count
@@ -4603,24 +4744,46 @@ fn serialize_slot_response(slot: &CachedSlot, undo_depth: usize) -> String {
         "\"significant_partial_count\":{},",
         slot.profile.significant_partial_count
     ));
-    out.push_str(&format!(
-        "\"transient_events\":{},",
-        slot.anatomy.transients.events.len()
-    ));
+    out.push_str(&format!("\"transient_events\":{transient_events},"));
     out.push_str(&format!("\"dust_rms\":{},", json_num(slot.dust_rms)));
     out.push_str(&format!("\"fft_size\":{},", slot.anatomy.grid.fft_size));
     out.push_str(&format!("\"hop_size\":{},", slot.anatomy.grid.hop_size));
     out.push_str("\"band_center_hz\":");
-    out.push_str(&serialize_num_array(&slot.anatomy.grid.band_center_hz));
+    out.push_str(&band_center_hz);
     out.push_str(",\"band_center_erb\":");
-    out.push_str(&serialize_num_array(&slot.anatomy.grid.band_center_erb));
+    out.push_str(&band_center_erb);
     out.push_str(",\"band_bandwidth_hz\":");
-    out.push_str(&serialize_num_array(&slot.anatomy.grid.band_bandwidth_hz));
+    out.push_str(&band_bandwidth_hz);
     out.push_str(",\"band_lr_correlation\":");
     out.push_str(&serialize_num_array(&slot.band_lr_correlation));
     out.push_str(",\"band_lr_energy_weights\":");
     out.push_str(&serialize_num_array(&slot.band_lr_energy_weights));
     out.push_str(",\"energy_estimator\":\"time_domain_pcm\"");
+    out.push_str(",\"layer_energies\":");
+    out.push_str(&serialize_num_array(&slot.layer_energies));
+    out.push_str(",\"layer_percentages\":");
+    out.push_str(&serialize_num_array(&slot.layer_percentages));
+    out.push_str(",\"parseval_layer_energies\":");
+    out.push_str(&serialize_num_array(&slot.parseval_layer_energies));
+    out.push_str(",\"parseval_layer_percentages\":");
+    out.push_str(&serialize_num_array(&slot.parseval_layer_percentages));
+    out.push_str(",\"per_channel\":");
+    out.push_str(&serialize_per_channel_metrics(&slot.per_channel));
+    out.push_str(&format!(
+        ",\"anatomy\":{{\"fft_size\":{},\"hop_size\":{},\"num_bands\":{},\"num_frames\":{},\"tonal_track_count\":{},\"partial_point_count\":{},\"significant_partial_count\":{},\"transient_event_count\":{},\"dust_rms\":{},\"band_center_hz\":{},\"band_center_erb\":{},\"band_bandwidth_hz\":{}}}",
+        slot.anatomy.grid.fft_size,
+        slot.anatomy.grid.hop_size,
+        slot.anatomy.grid.num_bands,
+        slot.anatomy.dust.num_frames,
+        tonal_tracks,
+        slot.partial_point_count,
+        slot.profile.significant_partial_count,
+        transient_events,
+        json_num(slot.dust_rms),
+        band_center_hz,
+        band_center_erb,
+        band_bandwidth_hz,
+    ));
     out.push_str(",\"layer_histograms\":");
     out.push_str(&serialize_layer_histograms(&slot.layer_histograms));
     out.push_str(",\"ir_band_energy_histogram\":");
