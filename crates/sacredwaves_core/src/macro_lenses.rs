@@ -368,6 +368,111 @@ pub fn compute_sub_lr_correlation(anatomy: &SoundAnatomy, cutoff_hz: f64) -> f64
     }
 }
 
+/// Computes per-band L/R phasor correlation `[-1.0, 1.0]` and stereo energy weights across all ERB bands.
+pub fn compute_band_lr_correlation_and_weights(
+    anatomy: &SoundAnatomy,
+    ir_band_energy_histogram: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
+    let num_bands = anatomy.grid.num_bands;
+    if num_bands == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    if anatomy.num_channels < 2 {
+        let corr = vec![1.0; num_bands];
+        let weight = (0..num_bands)
+            .map(|b| {
+                let v = ir_band_energy_histogram.get(b).copied().unwrap_or(0.0);
+                if v.is_finite() && v > 0.0 {
+                    v
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        return (corr, weight);
+    }
+
+    let mut band_phasors: BTreeMap<(usize, usize), ([f64; 2], [f64; 2])> = BTreeMap::new();
+    for track in &anatomy.tonal.tracks {
+        if track.channel >= 2 {
+            continue;
+        }
+        for pt in &track.points {
+            let amp = (pt.amp_smooth + pt.amp_drift).max(0.0);
+            if amp <= 1e-12 {
+                continue;
+            }
+            let erb = (pt.erb_smooth + pt.erb_drift).max(0.0);
+            let b = nearest_band_index(&anatomy.grid.band_center_erb, erb);
+            let entry = band_phasors
+                .entry((pt.frame, b))
+                .or_insert(([0.0; 2], [0.0; 2]));
+            let (s, c) = pt.inst_phase.sin_cos();
+            entry.0[track.channel] += amp * c;
+            entry.1[track.channel] += amp * s;
+        }
+    }
+
+    let mut dot = vec![0.0_f64; num_bands];
+    let mut norm_l = vec![0.0_f64; num_bands];
+    let mut norm_r = vec![0.0_f64; num_bands];
+    for ((_, b), (re, im)) in &band_phasors {
+        if *b < num_bands {
+            dot[*b] += re[0] * re[1] + im[0] * im[1];
+            norm_l[*b] += re[0] * re[0] + im[0] * im[0];
+            norm_r[*b] += re[1] * re[1] + im[1] * im[1];
+        }
+    }
+
+    if anatomy.dust.band_envelopes.len() >= 2 {
+        let ch_l = &anatomy.dust.band_envelopes[0];
+        let ch_r = &anatomy.dust.band_envelopes[1];
+        for ((b_dot, (b_l, b_r)), (bl, br)) in dot
+            .iter_mut()
+            .zip(norm_l.iter_mut().zip(norm_r.iter_mut()))
+            .zip(ch_l.iter().zip(ch_r.iter()))
+        {
+            if *b_l <= 1e-18 && *b_r <= 1e-18 {
+                let mut d_dot = 0.0_f64;
+                let mut d_l = 0.0_f64;
+                let mut d_r = 0.0_f64;
+                for (&vl, &vr) in bl.iter().zip(br.iter()) {
+                    let al = vl.max(0.0);
+                    let ar = vr.max(0.0);
+                    d_dot += al * ar;
+                    d_l += al * al;
+                    d_r += ar * ar;
+                }
+                *b_dot = d_dot;
+                *b_l = d_l;
+                *b_r = d_r;
+            }
+        }
+    }
+
+    let mut corr = Vec::with_capacity(num_bands);
+    let mut weight = Vec::with_capacity(num_bands);
+    for ((&d, &l), &r) in dot.iter().zip(norm_l.iter()).zip(norm_r.iter()) {
+        let c = if l > 1e-18 && r > 1e-18 {
+            (d / (l * r).sqrt()).clamp(-1.0, 1.0)
+        } else if l > 1e-18 || r > 1e-18 {
+            0.0
+        } else {
+            1.0
+        };
+        let w = if l > 1e-18 && r > 1e-18 {
+            (l * r).sqrt()
+        } else if l > 1e-18 || r > 1e-18 {
+            0.5 * (l + r)
+        } else {
+            0.0
+        };
+        corr.push(c);
+        weight.push(w);
+    }
+    (corr, weight)
+}
+
 /// Computes an STFT-based ERB band energy histogram of `rendered` normalized to `rendered / dry` mean-square energy.
 pub fn compute_pcm_band_energy_histogram(
     dry: &AudioBuffer,

@@ -3,7 +3,7 @@
 use std::process::Command;
 
 #[test]
-fn readme_round17_step0_retains_path_export_and_adds_persistent_rc_snippet() {
+fn readme_round17_step0_retains_path_export_and_mentions_shell_profile() {
     let readme = include_str!("../../../README.md");
     let mac_marker = "# macOS / Linux:";
     let win_marker = "# Windows PowerShell";
@@ -20,11 +20,12 @@ fn readme_round17_step0_retains_path_export_and_adds_persistent_rc_snippet() {
         "README.md Step 0 macOS/Linux block must retain export PATH=\"$HOME/.local/bin:$PATH\""
     );
     assert!(
-        mac_block.contains(".zshrc")
-            && mac_block.contains(".bashrc")
-            && mac_block.contains("grep")
-            && mac_block.contains("$HOME/.local/bin"),
-        "README.md Step 0 macOS/Linux block must include idempotent persistent .zshrc/.bashrc PATH snippet:\n{mac_block}"
+        mac_block.contains("shell profile"),
+        "README.md Step 0 macOS/Linux block must mention shell profile:\n{mac_block}"
+    );
+    assert!(
+        !mac_block.contains("for rc in ~/.zshrc ~/.bashrc"),
+        "README.md Step 0 macOS/Linux block must not contain legacy for-rc loop:\n{mac_block}"
     );
 }
 

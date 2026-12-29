@@ -2434,6 +2434,8 @@ pub fn format_sculpt_params_json(p: &SculptParams) -> String {
     let m = &p.macros;
     let n = &p.nonlinear;
     let y = &p.psycho;
+    let eff_sub = p.effective_sub_lock();
+    let eff_clash = p.effective_dissonance_gravity();
     format!(
         "{{\"extreme_physics\":{},\"output_gain_db\":{},\"bypass_ceiling\":{},\"macros\":{{\"pitch_shift_erb\":{},\"pitch_shift_semitones\":{},\"dispersion_stretch\":{},\"time_stretch\":{},\"tone_body_tilt\":{},\"micro_drift_scale\":{},\"hit_punch\":{},\"tonal_mix\":{},\"dust_mix\":{},\"sub_lock\":{},\"blend_clash\":{}}},\"nonlinear\":{{\"squeeze_amount\":{},\"squeeze_ratio\":{},\"warmth_drive\":{},\"warmth_asymmetry\":{},\"fracture_steps\":{},\"transient_duck_tonal\":{},\"tonal_excite_dust\":{},\"tonal_nonlinear\":{},\"transient_nonlinear\":{},\"dust_nonlinear\":{},\"duck_dust\":{},\"duck_release_ms\":{},\"preserve_transient_crest\":{},\"body_squeeze\":{},\"hits_squeeze\":{},\"dust_squeeze\":{},\"body_warmth\":{},\"hits_warmth\":{},\"dust_warmth\":{}}},\"psycho\":{{\"dissonance_gravity\":{},\"roughness_boost\":{},\"sub_clean_cutoff_hz\":{},\"sub_clean_strength\":{},\"missing_fundamental\":{},\"sub_mono_fold\":{}}}}}",
         p.extreme_physics,
@@ -2448,8 +2450,8 @@ pub fn format_sculpt_params_json(p: &SculptParams) -> String {
         m.hit_punch,
         m.tonal_mix,
         m.dust_mix,
-        m.sub_lock,
-        m.blend_clash,
+        eff_sub,
+        eff_clash,
         n.squeeze_amount,
         n.squeeze_ratio,
         n.warmth_drive,
@@ -2469,10 +2471,10 @@ pub fn format_sculpt_params_json(p: &SculptParams) -> String {
         fmt_opt_f64(n.body_warmth),
         fmt_opt_f64(n.hits_warmth),
         fmt_opt_f64(n.dust_warmth),
-        y.dissonance_gravity,
+        eff_clash,
         y.roughness_boost,
         y.sub_clean_cutoff_hz,
-        y.sub_clean_strength,
+        eff_sub,
         y.missing_fundamental,
         y.sub_mono_fold,
     )

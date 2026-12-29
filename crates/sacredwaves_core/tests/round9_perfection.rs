@@ -488,8 +488,8 @@ fn web_ui_and_core_round10_contracts() {
 
     // 2. README Windows How to Listen (P15)
     assert!(
-        readme_md.contains("start lofi.wav"),
-        "expected Windows 'start lofi.wav' in README.md How to Listen"
+        readme_md.contains("start first_sculpt.wav"),
+        "expected Windows 'start first_sculpt.wav' in README.md How to Listen"
     );
 
     // 3. index.html Round 10 contracts (P01, P02, P04, P17, P22, P23)
@@ -639,7 +639,7 @@ fn web_ui_and_core_round10_contracts() {
         "`~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)}`",
         "const spreadTitleBase = `(${p.spectral_spread_erb.toFixed(2)} ERB)`;",
         "return `${stSign}${st.toFixed(decimals)} st`;",
-        "readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;",
+        "readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB ear-band shift) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;",
         r#"parts.push("--blend-clash""#,
         r#"parts.push("--grit""#,
         r#"parts.push("--body-fx""#,

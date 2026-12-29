@@ -897,7 +897,7 @@
         if (state.pitchUnit === "st") {
           const erbApprox = cleanZero(semitonesToErbDeltaAt1k(cleanZero(modelVal, 0.003)), 0.005);
           const erbSign = erbApprox > 0 ? "+" : "";
-          readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;
+          readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB ear-band shift) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;
         } else {
           readout.title = "Click to type exact value · Double-click / Alt+Click slider or press R to reset";
         }
@@ -2511,9 +2511,13 @@
     const donorDesc = state.donor && state.mode === "chimera"
       ? `, Donor ${state.donor.path}`
       : "";
+    const navHint =
+      state.canvasView === "waveform"
+        ? "Use Left and Right arrow keys to inspect waveform time slices."
+        : "Use Left and Right arrow keys to inspect frequency bands.";
     els.canvas.setAttribute(
       "aria-label",
-      `${viewName}. ${hostDesc}${donorDesc}. Use Left and Right arrow keys to inspect bands.`
+      `${viewName}. ${hostDesc}${donorDesc}. ${navHint}`
     );
   }
 
@@ -5079,6 +5083,24 @@
     }
   }
 
+  function formatStemGainTelemetry(stem) {
+    if (!stem || typeof stem !== "object") return "";
+    const parts = [];
+    if (typeof stem.peak_dbfs === "number") {
+      parts.push(`Peak ${stem.peak_dbfs.toFixed(1)} dBFS`);
+    }
+    if (typeof stem.rms_dbfs === "number") {
+      parts.push(`RMS ${stem.rms_dbfs.toFixed(1)} dBFS`);
+    }
+    if (typeof stem.limited_samples === "number" && stem.limited_samples > 0) {
+      parts.push(`${stem.limited_samples} limited`);
+    }
+    if (typeof stem.clipped_samples === "number" && stem.clipped_samples > 0) {
+      parts.push(`${stem.clipped_samples} clipped`);
+    }
+    return parts.join(", ");
+  }
+
   async function exportThreeStems(bypassGuard = false, depthOverride = null) {
     if (!state.host) return;
     clearError();
@@ -5126,8 +5148,9 @@
         const link = document.createElement("a");
         link.href = stem.download_url;
         link.download = stem.filename;
-        const pk = typeof stem.peak_dbfs === "number" ? ` · ${stem.peak_dbfs.toFixed(1)} dBFS` : "";
-        link.textContent = `${stem.layer.toUpperCase()} (${(stem.bytes / 1024).toFixed(0)} KB${pk})`;
+        const telemetry = formatStemGainTelemetry(stem);
+        const telSuffix = telemetry ? ` · ${telemetry}` : "";
+        link.textContent = `${stem.layer.toUpperCase()} (${(stem.bytes / 1024).toFixed(0)} KB${telSuffix})`;
         els.exportStatus.appendChild(link);
       }
       if (stems[0]?.exported_path) {
@@ -5197,6 +5220,33 @@
         zipLink.textContent = json.filename;
         els.exportStatus.appendChild(zipLink);
       }
+      let stemsTelemetry = [];
+      const rawHeader = res.headers?.get?.("X-Stems-Telemetry-Json");
+      if (rawHeader) {
+        try {
+          const parsed = JSON.parse(rawHeader);
+          if (Array.isArray(parsed)) {
+            stemsTelemetry = parsed;
+          }
+        } catch {
+          // Ignore malformed header and fall back to JSON body.
+        }
+      }
+      if (stemsTelemetry.length === 0 && Array.isArray(json.stems)) {
+        stemsTelemetry = json.stems;
+      }
+      const stemParts = stemsTelemetry
+        .map((stem) => {
+          const tel = formatStemGainTelemetry(stem);
+          const layerName = typeof stem?.layer === "string" ? stem.layer.toUpperCase() : "STEM";
+          return tel ? `${layerName}: ${tel}` : null;
+        })
+        .filter(Boolean);
+      if (stemParts.length > 0) {
+        const telSpan = document.createElement("span");
+        telSpan.textContent = stemParts.join(" · ");
+        els.exportStatus.appendChild(telSpan);
+      }
       appendCopyDiskPathButton(els.exportStatus, json.exported_path || json.zip_path);
       setStatus("ok", `Exported ${json.filename}`);
     } catch (err) {
@@ -5209,7 +5259,7 @@
 
   const SHORT_PARAM_LABELS = {
     pitch_shift_erb: "Pitch",
-    dispersion_stretch: "Dispersion",
+    dispersion_stretch: "Bell/Glass",
     time_stretch: "Stretch",
     tone_body_tilt: "Tilt",
     micro_drift_scale: "Drift",
@@ -5224,7 +5274,7 @@
     squeeze_amount: "Squeeze",
     squeeze_ratio: "Ratio",
     warmth_drive: "Warmth",
-    warmth_asymmetry: "Bias",
+    warmth_asymmetry: "Warmth Bias",
     fracture_steps: "Glitch",
     transient_duck_tonal: "Duck Body",
     duck_dust: "Duck Dust",
@@ -5751,7 +5801,7 @@
 
     const subStr = resolveSyncedPair(0, 0, m.sub_lock, y.sub_clean_strength);
     if (subStr > 1e-4) {
-      parts.push("--sub-clean", String(Number(subStr.toFixed(6))));
+      parts.push("--sub-lock", String(Number(subStr.toFixed(6))));
     }
     if (subStr > 1e-4 || y.sub_mono_fold || Math.abs(y.sub_clean_cutoff_hz - 100) > 1e-4) {
       parts.push("--sub-clean-cutoff", String(Number(y.sub_clean_cutoff_hz.toFixed(3))));
@@ -6752,7 +6802,13 @@
         updateLayerButtonStates();
         updateStageBreadcrumb();
       } else {
-        applyAllBypassUi({ macros: false, nonlinear: false, psycho: false, chimera: false, output: false });
+        applyAllBypassUi({
+          macros: false,
+          nonlinear: false,
+          psycho: false,
+          chimera: state.mode === "chimera" ? state.bypassed.chimera : false,
+          output: false,
+        });
         state.activePresetSlug = preset.slug;
         state.activeRecipeSlug = null;
         state.stashedChimeraRecipeSlug = null;
@@ -7021,6 +7077,7 @@
             selectEl.value = f.path;
             const unloadedHost = slot === "host" && !state.host;
             if (unloadedHost) {
+              state.userPausedDuringLoad = false;
               const token = ++state.instantDemoToken;
               startInstantDemoStream(f.slug || f.path.replace(/^demo:/, ""), token);
               await analyzeFixture(slot, f.path, null, { autoPlay: true, demoToken: token });

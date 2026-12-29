@@ -38,15 +38,78 @@ else
   esac
 fi
 
+PERSISTED_PROFILE=""
+PERSISTED_ADDED=0
+
+persist_local_bin_path() {
+  PERSISTED_PROFILE=""
+  PERSISTED_ADDED=0
+  if [ -z "${HOME:-}" ]; then
+    return 0
+  fi
+
+  profile_target=""
+  case "${SHELL:-}" in
+    */zsh|zsh)
+      if [ -f "$HOME/.zshrc" ]; then
+        profile_target="$HOME/.zshrc"
+      elif [ -f "$HOME/.zprofile" ]; then
+        profile_target="$HOME/.zprofile"
+      else
+        profile_target="$HOME/.zshrc"
+      fi
+      ;;
+    */bash|bash)
+      if [ -f "$HOME/.bashrc" ]; then
+        profile_target="$HOME/.bashrc"
+      elif [ -f "$HOME/.bash_profile" ]; then
+        profile_target="$HOME/.bash_profile"
+      elif [ -f "$HOME/.profile" ]; then
+        profile_target="$HOME/.profile"
+      fi
+      ;;
+    *)
+      if [ -f "$HOME/.zshrc" ]; then
+        profile_target="$HOME/.zshrc"
+      elif [ -f "$HOME/.profile" ]; then
+        profile_target="$HOME/.profile"
+      elif [ -f "$HOME/.bashrc" ]; then
+        profile_target="$HOME/.bashrc"
+      fi
+      ;;
+  esac
+
+  if [ -n "$profile_target" ]; then
+    if [ ! -f "$profile_target" ] || ! grep -qsF '$HOME/.local/bin' "$profile_target"; then
+      printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$profile_target"
+      PERSISTED_ADDED=1
+    fi
+    PERSISTED_PROFILE="$profile_target"
+  fi
+}
+
 print_next_steps() {
   installed_dir="$1"
+  PERSISTED_PROFILE=""
+  PERSISTED_ADDED=0
   case ":${PATH:-}:" in
     *":$installed_dir:"*) ;;
     *)
-      echo "note: add $installed_dir to PATH if 'sacredwaves' is not found:"
-      echo "  export PATH=\"$installed_dir:\$PATH\""
-      echo "To persist across terminal sessions:"
-      echo "  echo 'export PATH=\"$installed_dir:\$PATH\"' >> ~/.zshrc  # or ~/.bashrc"
+      if [ -n "${HOME:-}" ] && [ "$installed_dir" = "$HOME/.local/bin" ]; then
+        persist_local_bin_path
+      fi
+      if [ -n "$PERSISTED_PROFILE" ]; then
+        if [ "$PERSISTED_ADDED" -eq 1 ]; then
+          echo "note: added $installed_dir to $PERSISTED_PROFILE (run 'export PATH=\"$installed_dir:\$PATH\"' for this current terminal)"
+        else
+          echo "note: $PERSISTED_PROFILE already includes $installed_dir (run 'export PATH=\"$installed_dir:\$PATH\"' for this current terminal)"
+        fi
+      else
+        echo "note: add $installed_dir to PATH if 'sacredwaves' is not found:"
+        echo "  export PATH=\"$installed_dir:\$PATH\""
+        echo "To persist across terminal sessions:"
+        echo "  echo 'export PATH=\"$installed_dir:\$PATH\"' >> ~/.zshrc  # or ~/.bashrc"
+      fi
       ;;
   esac
   echo "Installed sacredwaves. Try:"

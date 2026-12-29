@@ -403,12 +403,14 @@ fn normalize_args(raw: &[String]) -> Vec<String> {
             continue;
         }
         if arg.starts_with("--") {
-            if let Some((flag, val)) = arg.split_once('=') {
-                out.push(flag.to_string());
-                out.push(val.to_string());
-                continue;
+            if !arg.starts_with("--help=") {
+                if let Some((flag, val)) = arg.split_once('=') {
+                    out.push(flag.to_string());
+                    out.push(val.to_string());
+                    continue;
+                }
             }
-        } else if arg.starts_with('-') && arg.len() >= 3 {
+        } else if arg.starts_with('-') && arg.len() >= 3 && !arg.starts_with("-h=") {
             let bytes = arg.as_bytes();
             if bytes[1].is_ascii_alphabetic() && bytes[2] == b'=' {
                 out.push(arg[..2].to_string());
@@ -646,8 +648,17 @@ fn run(args: &[String]) -> Result<(), CliError> {
             Ok(())
         }
         "-h" | "--help" => {
-            print_top_help();
-            Ok(())
+            if args.len() == 1 {
+                print_top_help();
+                Ok(())
+            } else if args.len() == 2 {
+                print_subcommand_help(&args[1])
+            } else {
+                Err(CliError::usage(
+                    format!("expected at most one topic after '{}'", args[0]),
+                    Some("usage: sacredwaves --help [<subcommand>]".to_string()),
+                ))
+            }
         }
         "help" => {
             if args.len() == 1 {
@@ -775,10 +786,10 @@ fn cli_flag_for_param(name: &str) -> &'static str {
         "body_warmth" => "--body-warmth",
         "hits_warmth" => "--hits-warmth",
         "dust_warmth" => "--dust-warmth",
-        "dissonance_gravity" => "--dissonance",
-        "roughness_boost" => "--roughness",
+        "dissonance_gravity" | "blend_clash" => "--blend-clash",
+        "roughness_boost" => "--grit",
         "sub_clean_cutoff_hz" => "--sub-clean-cutoff",
-        "sub_clean_strength" => "--sub-clean",
+        "sub_clean_strength" | "sub_lock" => "--sub-lock",
         "missing_fundamental" => "--missing-fund",
         "output_gain_db" => "--output-gain-db",
         _ => "(none)",
@@ -827,6 +838,12 @@ fn format_ranges_table() -> String {
     let extreme = presets::parameter_ranges(true);
     let mut out = String::from("PARAMETER RANGES (CLI flag | JSON key | nominal -> --extreme):\n");
     for (n, e) in normal.iter().zip(extreme.iter()) {
+        let cli_col = match n.name {
+            "dissonance_gravity" => "--blend-clash, --dissonance",
+            "roughness_boost" => "--grit, --roughness",
+            "sub_clean_strength" => "--sub-lock, --sub-clean",
+            _ => cli_flag_for_param(n.name),
+        };
         let json_tag = match n.name {
             "dissonance_gravity" => {
                 "(JSON: psycho.dissonance_gravity ↔ macros.blend_clash)".to_string()
@@ -837,14 +854,8 @@ fn format_ranges_table() -> String {
             _ => format!("(JSON: {})", json_path_for_param(n.name)),
         };
         out.push_str(&format!(
-            "    {:<27} {:<56} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
-            cli_flag_for_param(n.name),
-            json_tag,
-            n.min,
-            n.max,
-            e.min,
-            e.max,
-            n.step
+            "    {:<28} {:<56} [{:.2} .. {:.2}]  (extreme: [{:.2} .. {:.2}], step {:.2})\n",
+            cli_col, json_tag, n.min, n.max, e.min, e.max, n.step
         ));
     }
     out
@@ -1058,6 +1069,7 @@ HOW CHIMERA BLENDING WORKS:
     (shapes active Host tones). --drift / --donor-drift transfers the Donor's vibrato and flutter onto Host notes (whereas
     --micro-drift scales overall drift depth). --transients and --dust crossfade via (1 - t) * Host + t * Donor:
     0.0 keeps 100% Host, 0.5 blends 50/50, and 1.0 replaces Host Hits/Dust completely with Donor (not additive layering).
+    Host also determines the output sample rate and channel count (mono/stereo); Donor is automatically resampled and mono/stereo-matched before grafting.
 
 STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
     --pitch-semitones <st>, --pitch-erb <erb>, --dispersion <ratio>, --time-stretch <ratio>,
@@ -3407,6 +3419,8 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
         0.0
     };
     let profile = DefaultMacroExtractor::new().extract_summary(&anatomy);
+    let ir_layer_histograms =
+        sacredwaves_core::macro_lenses::compute_ir_layer_histograms(&anatomy, LayerMask::default());
     let layer_energies = compute_anatomy_layer_energies(&anatomy);
     let layer_percentages = compute_layer_percentages(layer_energies);
     let partial_count = anatomy.tonal.tracks.len();
@@ -3416,7 +3430,7 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
 
     if json_output {
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"ir_path\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"energy_estimator\": \"parseval_ir_fast\",\n  \"significant_partial_count\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {}\n  }},\n  \"profile\": {},\n  \"ir\": {}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"ir_path\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"energy_estimator\": \"parseval_ir_fast\",\n  \"significant_partial_count\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"profile\": {},\n  \"ir\": {}\n}}",
             json_str(TOOL_VERSION),
             json_str(&path.to_string_lossy()),
             anatomy.sample_rate,
@@ -3434,6 +3448,12 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
             fmt_json_f64(dust_rms),
             anatomy.dust.num_frames,
             anatomy.grid.num_bands,
+            format_json_f64_array(&anatomy.grid.band_center_hz),
+            format_json_f64_array(&anatomy.grid.band_center_erb),
+            format_json_f64_array(&anatomy.grid.band_bandwidth_hz),
+            format_json_f64_array(&ir_layer_histograms[0]),
+            format_json_f64_array(&ir_layer_histograms[1]),
+            format_json_f64_array(&ir_layer_histograms[2]),
             format_macro_profile_json(&profile, "  "),
             format_ir_summary_json(&anatomy, "  "),
         );
@@ -3594,6 +3614,11 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
     let ir_profile = extractor.extract_summary(&anatomy);
     let ir_layer_histograms =
         sacredwaves_core::macro_lenses::compute_ir_layer_histograms(&anatomy, LayerMask::default());
+    let (band_lr_correlation, band_lr_energy_weights) =
+        sacredwaves_core::macro_lenses::compute_band_lr_correlation_and_weights(
+            &anatomy,
+            &ir_profile.band_energy_histogram,
+        );
 
     let parseval_layer_energies = compute_anatomy_layer_energies(&anatomy);
     let parseval_layer_percentages = compute_layer_percentages(parseval_layer_energies);
@@ -3693,7 +3718,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             String::new()
         };
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"energy_estimator\": {},\n  \"significant_partial_count\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"parseval_layer_energies\": [{}],\n  \"parseval_layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_band_energy_histogram\": [{}],\n  \"ir_layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_profile\": {},\n  \"profile\": {}{}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"energy_estimator\": {},\n  \"significant_partial_count\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"parseval_layer_energies\": [{}],\n  \"parseval_layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"band_lr_correlation\": [{}],\n  \"band_lr_energy_weights\": [{}],\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_band_energy_histogram\": [{}],\n  \"ir_layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_profile\": {},\n  \"profile\": {}{}\n}}",
             json_str(TOOL_VERSION),
             json_str(&input_label),
             ir_json,
@@ -3731,6 +3756,8 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             format_json_f64_array(&anatomy.grid.band_center_hz),
             format_json_f64_array(&anatomy.grid.band_center_erb),
             format_json_f64_array(&anatomy.grid.band_bandwidth_hz),
+            format_json_f64_array(&band_lr_correlation),
+            format_json_f64_array(&band_lr_energy_weights),
             format_json_f64_array(&layer_histograms[0]),
             format_json_f64_array(&layer_histograms[1]),
             format_json_f64_array(&layer_histograms[2]),
@@ -5890,14 +5917,14 @@ fn collect_non_default_entries(
     push_f64(
         &mut entries,
         "psycho.dissonance_gravity",
-        "--dissonance",
+        "--blend-clash",
         y.dissonance_gravity,
         dy.dissonance_gravity,
     );
     push_f64(
         &mut entries,
         "psycho.roughness_boost",
-        "--roughness",
+        "--grit",
         y.roughness_boost,
         dy.roughness_boost,
     );
@@ -5911,7 +5938,7 @@ fn collect_non_default_entries(
     push_f64(
         &mut entries,
         "psycho.sub_clean_strength",
-        "--sub-clean",
+        "--sub-lock",
         y.sub_clean_strength,
         dy.sub_clean_strength,
     );
@@ -8417,6 +8444,8 @@ mod tests {
             "--pitch-erb=-3.5",
             "--bit-depth=32",
             "--extreme",
+            "--help=sculpt",
+            "-h=sculpt",
             "--",
             "--weird=positional.wav",
             "-x=y",
@@ -8433,6 +8462,8 @@ mod tests {
                 "--bit-depth",
                 "32",
                 "--extreme",
+                "--help=sculpt",
+                "-h=sculpt",
                 "--",
                 "--weird=positional.wav",
                 "-x=y",
@@ -8452,6 +8483,8 @@ mod tests {
         assert!(run(&s_vec(&["-h"])).is_ok());
         assert!(run(&s_vec(&["help"])).is_ok());
         assert!(run(&s_vec(&["help", "--help"])).is_ok());
+        assert!(run(&s_vec(&["--help", "help"])).is_ok());
+        assert!(run(&s_vec(&["-h", "version"])).is_ok());
         for sub in [
             "analyze",
             "sculpt",
@@ -8465,6 +8498,29 @@ mod tests {
         ] {
             assert!(run(&s_vec(&[sub, "--help"])).is_ok());
             assert!(run(&s_vec(&["help", sub])).is_ok());
+            assert!(run(&s_vec(&["--help", sub])).is_ok());
+            assert!(run(&s_vec(&["-h", sub])).is_ok());
+        }
+
+        // Top-level --help / -h edge cases exit with usage code 2
+        for bad_help in [
+            vec!["--help", "--help"],
+            vec!["-h", "-h"],
+            vec!["--help", "bogus"],
+            vec!["--help", "sculpt", "extra"],
+            vec!["-h", "sculpt", "extra"],
+            vec!["--help=sculpt"],
+            vec!["--help="],
+            vec!["-h=sculpt"],
+            vec!["-h="],
+        ] {
+            let norm = normalize_args(&s_vec(&bad_help));
+            let err = run(&norm).unwrap_err();
+            assert_eq!(
+                err.kind,
+                ExitKind::Usage,
+                "expected exit 2 for {bad_help:?}"
+            );
         }
     }
 
@@ -9641,8 +9697,11 @@ mod tests {
             "--dust-fx / --dust-nl"
         );
         assert_eq!(cli_flag_for_param("warmth_asymmetry"), "--warmth-bias");
-        assert_eq!(cli_flag_for_param("dissonance_gravity"), "--dissonance");
-        assert_eq!(cli_flag_for_param("sub_clean_strength"), "--sub-clean");
+        assert_eq!(cli_flag_for_param("dissonance_gravity"), "--blend-clash");
+        assert_eq!(cli_flag_for_param("blend_clash"), "--blend-clash");
+        assert_eq!(cli_flag_for_param("roughness_boost"), "--grit");
+        assert_eq!(cli_flag_for_param("sub_clean_strength"), "--sub-lock");
+        assert_eq!(cli_flag_for_param("sub_lock"), "--sub-lock");
 
         let ranges = format_ranges_table();
         assert!(ranges.contains("PARAMETER RANGES (CLI flag | JSON key | nominal -> --extreme):"));
@@ -9652,6 +9711,12 @@ mod tests {
         assert!(ranges.contains("(JSON: nonlinear.transient_nonlinear)"));
         assert!(ranges.contains("--dust-fx / --dust-nl"));
         assert!(ranges.contains("(JSON: nonlinear.dust_nonlinear)"));
+        assert!(ranges.contains(
+            "--blend-clash, --dissonance  (JSON: psycho.dissonance_gravity ↔ macros.blend_clash)"
+        ));
+        assert!(ranges.contains("--grit, --roughness"));
+        assert!(ranges.contains("--sub-lock, --sub-clean"));
+        assert!(ranges.contains("(JSON: psycho.sub_clean_strength ↔ macros.sub_lock)"));
 
         let mut p = SculptParams::default();
         p.nonlinear.tonal_nonlinear = 0.6;
@@ -9660,6 +9725,7 @@ mod tests {
         p.nonlinear.preserve_transient_crest = true;
         p.nonlinear.warmth_asymmetry = -0.3;
         p.psycho.dissonance_gravity = 0.25;
+        p.psycho.roughness_boost = 0.5;
         p.psycho.sub_clean_strength = 0.9;
         let entries = collect_non_default_entries(&p, None);
         let flags: Vec<&str> = entries.iter().map(|e| e.cli_flag.as_str()).collect();
@@ -9668,8 +9734,9 @@ mod tests {
         assert!(flags.contains(&"--dust-fx 0.2"));
         assert!(flags.contains(&"--bypass-hits-squeeze"));
         assert!(flags.contains(&"--warmth-bias -0.3"));
-        assert!(flags.contains(&"--dissonance 0.25"));
-        assert!(flags.contains(&"--sub-clean 0.9"));
+        assert!(flags.contains(&"--blend-clash 0.25"));
+        assert!(flags.contains(&"--grit 0.5"));
+        assert!(flags.contains(&"--sub-lock 0.9"));
 
         // 3. Preset aliases and summary singular/plural alias rendering
         assert_eq!(

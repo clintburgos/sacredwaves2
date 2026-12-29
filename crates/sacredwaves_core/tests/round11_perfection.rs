@@ -438,8 +438,8 @@ fn web_ui_and_readme_round11_contracts() {
         "`--prefix <str>`",
         "`--suffix <str>`",
         "`--continue-on-error`",
-        "`--sub-clean` (`--sub-lock`)",
-        "`--dissonance` (`--blend-clash`)",
+        "`--sub-lock` (`--sub-clean`)",
+        "`--blend-clash` (`--dissonance`)",
     ] {
         assert!(
             readme.contains(needle),

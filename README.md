@@ -13,9 +13,7 @@ Fastest path (downloads a prebuilt release binary for Linux x86_64, macOS Intel/
 ```sh
 # macOS / Linux:
 curl -fsSL https://raw.githubusercontent.com/clintburgos/sacredwaves2/main/scripts/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"   # if Rust/Cargo isn't installed, the binary installs to ~/.local/bin
-# Persist ~/.local/bin to zsh/bash across shell restarts:
-for rc in ~/.zshrc ~/.bashrc; do grep -qsF '$HOME/.local/bin' "$rc" || printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"; done
+export PATH="$HOME/.local/bin:$PATH"   # install.sh saves this to your shell profile for new terminals; run once for this open tab
 ```
 
 ```powershell
@@ -47,9 +45,8 @@ cargo install --path crates/sacredwaves_cli
 No external audio files or Lean install are required. Four deterministic stereo demo fixtures (`demo:corner1`..`demo:corner4`) are built into the binary:
 
 ```sh
-# 1. Sculpt a built-in drum & sub loop (or your own audio file) into a warm lo-fi cassette render
-sacredwaves sculpt demo:corner1 --preset lofi_cassette -o lofi.wav
-sacredwaves sculpt my_sample.wav --preset lofi_cassette -o my_sample_lofi.wav
+# 1. Sculpt a built-in drum & sub loop into a warm lo-fi cassette render
+sacredwaves sculpt demo:corner1 -o first_sculpt.wav --preset 09_dusty_lofi_cassette
 
 # 2. Launch the zero-framework local Web Workbench and open it in your browser
 sacredwaves serve --open
@@ -58,7 +55,13 @@ sacredwaves serve --open
 sacredwaves demo
 ```
 
-**How to Listen:** Audition `lofi.wav` or `exports/demo_showcase/*.wav` directly (`afplay lofi.wav` on macOS, `aplay lofi.wav` / `xdg-open lofi.wav` on Linux, `start lofi.wav` on Windows), drag into any DAW (Ableton/Logic/Reaper), or press `Space` inside `sacredwaves serve --open`.
+**Bring your own audio file:**
+
+```sh
+sacredwaves sculpt path/to/your_sound.wav --preset 09_dusty_lofi_cassette -o your_sound_lofi.wav
+```
+
+**How to Listen:** Audition `first_sculpt.wav` or `exports/demo_showcase/*.wav` directly (`afplay first_sculpt.wav` on macOS, `aplay first_sculpt.wav` / `xdg-open first_sculpt.wav` on Linux, `start first_sculpt.wav` on Windows), drag into any DAW (Ableton/Logic/Reaper), or press `Space` inside `sacredwaves serve --open`.
 
 Optional: export `SACREDWAVES_FIXTURES_DIR=/path/to/samples` to surface your own `.wav`/`.m4a`/`.mp4`/`.flac`/`.aif`/`.aiff`/`.mp3`/`.caf`/`.ogg`/`.opus`/`.aac` files alongside `demo:corner1..4` in the Workbench and `torture-suite`.
 
@@ -70,8 +73,8 @@ Optional: export `SACREDWAVES_FIXTURES_DIR=/path/to/samples` to surface your own
 | **Chimera Graft** | Steal Donor's tone shape, vibrato, hits, or texture onto Host | Stage 1: `chimera --body`, `--drift`, `--transients`, `--dust` |
 | **Pitch & Dispersion** | Transpose in semitones or ERB; stretch overtones into glass/bells | Stage 2: `--pitch-semitones`, `--pitch-erb`, `--dispersion` |
 | **Time Stretch & Drift** | Slow/speed Body & Dust while keeping Hits sharp; scale vibrato | Stage 2: `--time-stretch`, `--micro-drift`, `--tone-tilt` |
-| **Sub-Bass Lock & Mono** | Freeze pitch/phase/mono below cutoff (`100 Hz`) for tight PA bass | Stage 3: `--sub-clean` (`--sub-lock`), `--sub-clean-cutoff`, `--sub-mono` |
-| **Blend / Clash & Missing Fund.** | Smooth beating chords or add gritty rub; fake sub on phone speakers | Stage 3: `--dissonance` (`--blend-clash`), `--roughness`, `--missing-fund` |
+| **Sub-Bass Lock & Mono** | Freeze pitch/phase/mono below cutoff (`100 Hz`) for tight PA bass | Stage 3: `--sub-lock` (`--sub-clean`), `--sub-clean-cutoff`, `--sub-mono` |
+| **Blend / Clash & Missing Fund.** | Smooth beating chords or add gritty rub; fake sub on phone speakers | Stage 3: `--blend-clash` (`--dissonance`), `--grit` (`--roughness`), `--missing-fund` |
 | **Squeeze, Warmth & Fracture** | Per-band glue, tape/tube saturation, lo-fi stepped grit, hit ducking | Stage 4: `--squeeze`, `--squeeze-ratio` (default `2.5`), `--warmth`, `--warmth-bias` (`--asymmetry`), `--fracture`, `--duck` |
 | **Output Trim & Ceiling** | Clean gain before `0.9999` soft-ceiling or 32-bit float headroom | Stage 5: `--output-gain-db`, `--bypass-ceiling --bit-depth 32f` |
 
@@ -153,7 +156,7 @@ sacredwaves serve [--port 7878] [--exports exports] [--open] [-q]
 | **Layer Solo / Mute** | `--solo body\|hits\|dust` (repeatable), `--mute body\|hits\|dust` (repeatable), `--layers <body\|hits\|dust\|all>` (comma-separated), `--only-body`, `--only-hits`, `--only-dust` |
 | **Stage 1 Chimera (`chimera`)** | `--recipe <slug>`, `--align loop\|stretch\|trim`, `--body <0..1>`, `--drift <0..1>`, `--transients <0..1>`, `--dust <0..1>` |
 | **Stage 2 Macro Lenses** | `--pitch-erb <erb>`, `--pitch-semitones <st>`, `--dispersion <ratio>`, `--time-stretch <ratio>`, `--tone-tilt <-1..1>`, `--micro-drift <ratio>` *(and `--drift` on `sculpt`)*, `--punch <ratio>`, `--tonal-mix <ratio>`, `--dust-mix <ratio>` |
-| **Stage 3 Psychoacoustics** | `--sub-clean <0..1>` *(alias `--sub-lock`)*, `--sub-clean-cutoff <hz>`, `--sub-mono`, `--dissonance <-1..1>` *(alias `--blend-clash`)*, `--roughness <0..2>` *(alias `--grit`)*, `--missing-fund <0..1>` |
+| **Stage 3 Psychoacoustics** | `--sub-lock <0..1>` *(alias `--sub-clean`)*, `--sub-clean-cutoff <hz>`, `--sub-mono`, `--blend-clash <-1..1>` *(alias `--dissonance`)*, `--grit <0..2>` *(alias `--roughness`)*, `--missing-fund <0..1>` |
 | **Stage 4 Nonlinear Chamber** | `--squeeze <0..1>`, `--squeeze-ratio <ratio>` *(default `2.5`; `1.0` disables squeeze)*, `--warmth <drive>`, `--warmth-bias <-1..1>` *(alias `--asymmetry`)*, `--fracture <0..1>`, `--duck <0..1>`, `--duck-dust <0..1>`, `--duck-release-ms <ms>`, `--shimmer <0..1>`, `--body-fx <0..1>` *(alias `--tonal-nl`)*, `--hits-fx <0..1>` *(alias `--transient-nl`)*, `--dust-fx <0..1>` *(alias `--dust-nl`)*, `--bypass-{body,hits,dust}-fx` *(`--bypass-hits-fx` aliases `--preserve-transients`; clears per-layer warmth/squeeze overrides)*, `--no-bypass-{body,hits,dust}-fx`, `--bypass-hits-squeeze` *(alias `--preserve-transient-crest`)*, `--no-bypass-hits-squeeze` *(aliases `--no-preserve-transient-crest`, `--no-preserve-transients`)*, `--{body,hits,dust}-squeeze <0..1>`, `--{body,hits,dust}-warmth <drive>` |
 | **Stage 5 Output Trim** | `--output-gain-db <db>`, `--bypass-ceiling` *(disables the 0.9999 soft-ceiling limiter; pair with `--bit-depth 32f` for float headroom)* |
 

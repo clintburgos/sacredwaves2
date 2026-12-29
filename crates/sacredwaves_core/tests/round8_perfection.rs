@@ -246,8 +246,10 @@ fn web_ui_and_readme_round8_contracts() {
 
     // 5. README PowerShell persistent Path, user quickstart, and X-Clipped-Samples / clipped_samples (P15, P21)
     assert!(readme.contains(r#"[Environment]::SetEnvironmentVariable("Path""#));
-    assert!(readme
-        .contains("sacredwaves sculpt my_sample.wav --preset lofi_cassette -o my_sample_lofi.wav"));
+    assert!(readme.contains("Bring your own audio file:"));
+    assert!(readme.contains(
+        "sacredwaves sculpt path/to/your_sound.wav --preset 09_dusty_lofi_cassette -o your_sound_lofi.wav"
+    ));
     assert!(readme.contains("X-Clipped-Samples"));
     assert!(readme.contains("clipped_samples"));
 }

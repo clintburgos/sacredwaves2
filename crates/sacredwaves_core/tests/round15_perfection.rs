@@ -86,8 +86,8 @@ fn readme_round15_stage4_flags_and_human_placeholders() {
         "--punch <ratio>",
         "--tonal-mix <ratio>",
         "--dust-mix <ratio>",
-        "--dissonance <-1..1>",
-        "--roughness <0..2>",
+        "--blend-clash <-1..1>",
+        "--grit <0..2>",
         "--missing-fund <0..1>",
         r"?slot=<id>&name=<file>&max_seconds=<sec>&fft_size=<2048\|4096>",
     ] {
