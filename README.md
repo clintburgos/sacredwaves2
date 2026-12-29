@@ -14,6 +14,8 @@ Fastest path (downloads a prebuilt release binary for Linux x86_64, macOS Intel/
 # macOS / Linux:
 curl -fsSL https://raw.githubusercontent.com/clintburgos/sacredwaves2/main/scripts/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"   # if Rust/Cargo isn't installed, the binary installs to ~/.local/bin
+# Persist ~/.local/bin to zsh/bash across shell restarts:
+for rc in ~/.zshrc ~/.bashrc; do grep -qsF '$HOME/.local/bin' "$rc" || printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"; done
 ```
 
 ```powershell

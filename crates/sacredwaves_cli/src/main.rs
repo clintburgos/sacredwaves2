@@ -465,7 +465,29 @@ fn closest_match<'a>(query: &str, candidates: &[&'a str], max_dist: usize) -> Op
             }
         }
     }
-    best.map(|(cand, _)| cand)
+    if best.is_some() {
+        return best.map(|(cand, _)| cand);
+    }
+    if let Some(after_dashes) = q.strip_prefix("--") {
+        if after_dashes.chars().count() >= 3 {
+            let mut prefix_best: Option<(&'a str, usize)> = None;
+            for &cand in candidates {
+                if !cand.starts_with("--") {
+                    continue;
+                }
+                let c_lower = cand.to_ascii_lowercase();
+                if c_lower.starts_with(&q) {
+                    let c_len = c_lower.chars().count();
+                    match prefix_best {
+                        Some((_, best_len)) if c_len >= best_len => {}
+                        _ => prefix_best = Some((cand, c_len)),
+                    }
+                }
+            }
+            return prefix_best.map(|(cand, _)| cand);
+        }
+    }
+    None
 }
 
 fn unknown_flag_error(flag: &str, subcmd: &str, valid_flags: &[&str]) -> CliError {
@@ -531,9 +553,14 @@ fn closest_substring_or_edit<'a>(
         .or_else(|| best_sub.map(|(c, _)| c))
 }
 
-fn unknown_preset_error(name: &str) -> CliError {
+fn unknown_preset_error_impl(name: &str, include_recipes: bool) -> CliError {
     let all = presets::builtin_presets();
-    let mut candidates: Vec<&str> = Vec::with_capacity(all.len() * 4);
+    let recipes = if include_recipes {
+        presets::builtin_chimera_recipes()
+    } else {
+        Vec::new()
+    };
+    let mut candidates: Vec<&str> = Vec::with_capacity(all.len() * 4 + recipes.len() * 3);
     for p in &all {
         candidates.extend_from_slice(aliases_for_slug(p.slug));
         candidates.push(p.slug);
@@ -542,11 +569,40 @@ fn unknown_preset_error(name: &str) -> CliError {
         }
         candidates.push(p.name);
     }
-    let hint = match closest_substring_or_edit(name, &candidates, 4) {
-        Some(sug) => format!("did you mean '{sug}'? run 'sacredwaves presets' to list all presets"),
-        None => "run 'sacredwaves presets' to list all built-in presets".to_string(),
+    for r in &recipes {
+        candidates.push(r.slug);
+        candidates.push(r.name);
+        if let Some(short) = r.name.split(" (").next() {
+            if short != r.name {
+                candidates.push(short);
+            }
+        }
+    }
+    let noun = if include_recipes {
+        "preset or recipe"
+    } else {
+        "preset"
     };
-    CliError::usage(format!("unknown preset '{name}'"), Some(hint))
+    let list_suffix = if include_recipes {
+        "presets and recipes"
+    } else {
+        "presets"
+    };
+    let hint = match closest_substring_or_edit(name, &candidates, 4) {
+        Some(sug) => {
+            format!("did you mean '{sug}'? run 'sacredwaves presets' to list all {list_suffix}")
+        }
+        None => format!("run 'sacredwaves presets' to list all built-in {list_suffix}"),
+    };
+    CliError::usage(format!("unknown {noun} '{name}'"), Some(hint))
+}
+
+fn unknown_preset_error(name: &str) -> CliError {
+    unknown_preset_error_impl(name, false)
+}
+
+fn unknown_preset_or_recipe_error(name: &str) -> CliError {
+    unknown_preset_error_impl(name, true)
 }
 
 fn unknown_recipe_error(name: &str) -> CliError {
@@ -3229,6 +3285,25 @@ fn spread_label_for_erb(spread_erb: f64) -> &'static str {
     }
 }
 
+fn approx_octaves_spread(centroid_erb: f64, spread_erb: f64) -> f64 {
+    if !centroid_erb.is_finite() || !spread_erb.is_finite() || spread_erb <= 0.0 {
+        return 0.0;
+    }
+    if centroid_erb > 0.5 {
+        let lo =
+            sacredwaves_core::ear_space::hz_from_erb((centroid_erb - 0.5 * spread_erb).max(0.0))
+                .max(20.0);
+        let hi = sacredwaves_core::ear_space::hz_from_erb(centroid_erb + 0.5 * spread_erb);
+        if hi.is_finite() && lo.is_finite() && hi > lo {
+            (hi / lo).log2().max(0.0)
+        } else {
+            0.0
+        }
+    } else {
+        (spread_erb / 3.5).max(0.0)
+    }
+}
+
 fn roughness_label_for_index(roughness_index: f64) -> &'static str {
     if roughness_index < 0.05 {
         "Smooth"
@@ -3364,6 +3439,8 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
         );
     } else {
         let spread_label = spread_label_for_erb(profile.spectral_spread_erb);
+        let spread_oct =
+            approx_octaves_spread(profile.mean_erb_centroid, profile.spectral_spread_erb);
         let drift_cents =
             drift_cents_at_centroid(profile.mean_erb_centroid, profile.drift_volatility);
         let roughness_label = roughness_label_for_index(profile.roughness_index);
@@ -3384,9 +3461,10 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
             profile.dust_energy_ratio * 100.0
         );
         out_println!(
-            "Brightness Center:    ~{:.0} Hz ({:.2} ERB [inner-ear critical band], {} spread {:.2} ERB)",
+            "Brightness Center:    ~{:.0} Hz ({:.2} ERB [inner-ear critical band], ~{:.1} oct · {} ({:.2} ERB))",
             profile.mean_centroid_hz,
             profile.mean_erb_centroid,
+            spread_oct,
             spread_label,
             profile.spectral_spread_erb
         );
@@ -3666,6 +3744,8 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
         );
     } else {
         let spread_label = spread_label_for_erb(profile.spectral_spread_erb);
+        let spread_oct =
+            approx_octaves_spread(profile.mean_erb_centroid, profile.spectral_spread_erb);
         let drift_cents =
             drift_cents_at_centroid(profile.mean_erb_centroid, profile.drift_volatility);
         let roughness_label = roughness_label_for_index(profile.roughness_index);
@@ -3697,9 +3777,10 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             profile.dust_energy_ratio * 100.0
         );
         out_println!(
-            "Brightness Center:    ~{:.0} Hz ({:.2} ERB [inner-ear critical band], {} spread {:.2} ERB)",
+            "Brightness Center:    ~{:.0} Hz ({:.2} ERB [inner-ear critical band], ~{:.1} oct · {} ({:.2} ERB))",
             profile.mean_centroid_hz,
             profile.mean_erb_centroid,
+            spread_oct,
             spread_label,
             profile.spectral_spread_erb
         );
@@ -6108,7 +6189,7 @@ fn format_sculpt_extra_details(p: &SculptParams, include_recipe_extras: bool) ->
     extras
 }
 
-fn print_presets_full_table() {
+fn print_presets_full_table(quiet: bool) {
     out_println!(
         "{:<28} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>5} {:>5} {:>5} {:>5} {:>9} {:>7} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>4}",
         "SLUG",
@@ -6178,12 +6259,14 @@ fn print_presets_full_table() {
             out_println!("  -> {}: {}", p.slug, extras.join(", "));
         }
     }
-    out_println!(
-        "Key: SLUG = --preset · DISP = --dispersion (harmonic overtone stretch) · STRCH = --time-stretch (duration scale) · TILT = --tone-tilt (brightness tilt) · DRIFT = --micro-drift (vibrato/flutter scale) · BODY = --tonal-mix (Body level) · HITS = --punch (Hits level) · DUST = --dust-mix (Dust level) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · DUCKD = --duck-dust (duck Dust on Hits) · RELMS = --duck-release-ms (ducking release ms) · SHIM = --shimmer (excite Dust from Body) · KEEP_SNAP = --bypass-hits-squeeze (skip Hits squeeze) · HITS_FX = --hits-fx (Hits nonlinear mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · SUBM = --sub-mono (sub mono-fold) · GAIN = --output-gain-db (output trim dB) · EXT = --extreme (extreme bounds) · Extras: PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx · DUST_FX (dust_nl) = --dust-fx · bypass_ceiling = --bypass-ceiling · body_squeeze/hits_squeeze/dust_squeeze = --{{body,hits,dust}}-squeeze · body_warmth/hits_warmth/dust_warmth = --{{body,hits,dust}}-warmth"
-    );
+    if !quiet {
+        out_println!(
+            "Key: SLUG = --preset · DISP = --dispersion (harmonic overtone stretch) · STRCH = --time-stretch (duration scale) · TILT = --tone-tilt (brightness tilt) · DRIFT = --micro-drift (vibrato/flutter scale) · BODY = --tonal-mix (Body level) · HITS = --punch (Hits level) · DUST = --dust-mix (Dust level) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · DUCKD = --duck-dust (duck Dust on Hits) · RELMS = --duck-release-ms (ducking release ms) · SHIM = --shimmer (excite Dust from Body) · KEEP_SNAP = --bypass-hits-squeeze (skip Hits squeeze) · HITS_FX = --hits-fx (Hits nonlinear mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · SUBM = --sub-mono (sub mono-fold) · GAIN = --output-gain-db (output trim dB) · EXT = --extreme (extreme bounds) · Extras: PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx · DUST_FX (dust_nl) = --dust-fx · bypass_ceiling = --bypass-ceiling · body_squeeze/hits_squeeze/dust_squeeze = --{{body,hits,dust}}-squeeze · body_warmth/hits_warmth/dust_warmth = --{{body,hits,dust}}-warmth"
+        );
+    }
 }
 
-fn print_recipes_full_table() {
+fn print_recipes_full_table(quiet: bool) {
     out_println!(
         "{:<24} {:<8} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>5} {:>5} {:>7} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6}",
         "RECIPE",
@@ -6246,9 +6329,11 @@ fn print_recipes_full_table() {
             out_println!("  -> {}: {}", r.slug, extras.join(", "));
         }
     }
-    out_println!(
-        "Key: RECIPE = --recipe · ALIGN = --align (loop/stretch/trim) · BODY = Stage 1 --body (donor tone shape) · DRIFT = Stage 1 --drift (donor vibrato/flutter) · HITS = Stage 1 --transients (donor Hits crossfade) · DUST = Stage 1 --dust (donor Dust crossfade) · DISP = --dispersion (harmonic overtone stretch) · TILT = --tone-tilt (brightness tilt) · MDRFT = --micro-drift (vibrato/flutter scale) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · SHIM = --shimmer (excite Dust from Body) · HITS_FX = --hits-fx (Hits nonlinear mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · GAIN = --output-gain-db (output trim dB) · Extras: EXT (extreme_physics) = --extreme · STRCH (time_stretch) = --time-stretch · hit_punch = --punch · tonal_mix = --tonal-mix · dust_mix = --dust-mix · duck_dust = --duck-dust · duck_release_ms = --duck-release-ms · KEEP_SNAP (preserve_transient_crest) = --bypass-hits-squeeze · SUBM (sub_mono_fold) = --sub-mono · PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx · DUST_FX (dust_nl) = --dust-fx"
-    );
+    if !quiet {
+        out_println!(
+            "Key: RECIPE = --recipe · ALIGN = --align (loop/stretch/trim) · BODY = Stage 1 --body (donor tone shape) · DRIFT = Stage 1 --drift (donor vibrato/flutter) · HITS = Stage 1 --transients (donor Hits crossfade) · DUST = Stage 1 --dust (donor Dust crossfade) · DISP = --dispersion (harmonic overtone stretch) · TILT = --tone-tilt (brightness tilt) · MDRFT = --micro-drift (vibrato/flutter scale) · SQZ = --squeeze (per-band compression) · RATIO = --squeeze-ratio (compression ratio) · WARM = --warmth (tape/tube saturation) · W_BIAS = --warmth-bias (dusty lo-fi <-> pure tape <-> tube bite) · FRAC = --fracture (digital stepping) · DUCKB = --duck (duck Body on Hits) · SHIM = --shimmer (excite Dust from Body) · HITS_FX = --hits-fx (Hits nonlinear mix) · BLEND = --blend-clash / --dissonance (chord smooth <-> clash) · GRIT = --grit / --roughness (beating grit) · MFND = --missing-fund (bass upper harmonics) · SUBLK = --sub-lock / --sub-clean (sub-bass lock) · SUBHZ = --sub-clean-cutoff (sub cutoff Hz) · GAIN = --output-gain-db (output trim dB) · Extras: EXT (extreme_physics) = --extreme · STRCH (time_stretch) = --time-stretch · hit_punch = --punch · tonal_mix = --tonal-mix · dust_mix = --dust-mix · duck_dust = --duck-dust · duck_release_ms = --duck-release-ms · KEEP_SNAP (preserve_transient_crest) = --bypass-hits-squeeze · SUBM (sub_mono_fold) = --sub-mono · PITCH (pitch_erb/pitch_st) = --pitch-erb / --pitch-semitones · BODY_FX (tonal_nl) = --body-fx · DUST_FX (dust_nl) = --dust-fx"
+        );
+    }
 }
 
 fn cmd_presets(args: &[String]) -> Result<(), CliError> {
@@ -6483,7 +6568,7 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
         } else if recipes_only {
             return Err(unknown_recipe_error(query));
         } else {
-            return Err(unknown_preset_error(query));
+            return Err(unknown_preset_or_recipe_error(query));
         }
     }
 
@@ -6495,12 +6580,12 @@ fn cmd_presets(args: &[String]) -> Result<(), CliError> {
         }
     } else if full {
         if recipes_only {
-            print_recipes_full_table();
+            print_recipes_full_table(quiet);
         } else {
-            print_presets_full_table();
+            print_presets_full_table(quiet);
             if show_all {
                 out_println!();
-                print_recipes_full_table();
+                print_recipes_full_table(quiet);
             } else if !quiet {
                 out_println!();
                 out_print!("{}", format_recipes_summary());
@@ -6795,7 +6880,28 @@ fn cmd_stems(args: &[String]) -> Result<(), CliError> {
     let mut json_mask: Option<LayerMask> = None;
     if let Some(ref json_spec) = params_json_spec {
         let raw = read_patch_json_raw(json_spec)?;
-        let (merged_params, _, parsed_mask) = merge_patch_json_str(&params, None, &raw, json_spec)?;
+        if let Ok(Some(mode)) = presets::parse_patch_mode(&raw) {
+            if mode.trim().eq_ignore_ascii_case("chimera") {
+                return Err(CliError::usage(
+                    "JSON patch specifies \"mode\": \"chimera\"",
+                    Some(
+                        "use 'sacredwaves chimera <host> <donor> --export-stems --params-json <patch.json>' for mode='chimera' patches"
+                            .to_string(),
+                    ),
+                ));
+            }
+        }
+        let (merged_params, merged_chimera, parsed_mask) =
+            merge_patch_json_str(&params, None, &raw, json_spec)?;
+        if merged_chimera.is_some() {
+            return Err(CliError::usage(
+                "JSON patch specifies Chimera graft/recipe settings",
+                Some(
+                    "use 'sacredwaves chimera <host> <donor> --export-stems --params-json <patch.json>' for Chimera patches"
+                        .to_string(),
+                ),
+            ));
+        }
         params = merged_params;
         json_mask = parsed_mask;
     }

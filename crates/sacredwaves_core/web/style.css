@@ -1507,6 +1507,7 @@ textarea::placeholder {
   font-size: 11px;
   color: var(--emerald-text);
   min-height: 16px;
+  white-space: pre-wrap;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1744,7 +1745,7 @@ textarea::placeholder {
   gap: 4px;
 }
 
-.s-val-input {
+input.s-val-input[type="number"], input.s-val-input[type="text"], input.s-val-input, .s-val-input {
   width: 82px;
   padding: 2px 5px;
   font-family: var(--mono);

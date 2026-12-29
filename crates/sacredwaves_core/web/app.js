@@ -66,7 +66,7 @@
     body_warmth: () => "x Drive",
     hits_warmth: () => "x Drive",
     dust_warmth: () => "x Drive",
-    warmth_asymmetry: (val = 0) => (val < -0.004 ? "Dusty Lo-Fi" : val > 0.004 ? "Tube Bite" : "Pure Tape"),
+    warmth_asymmetry: (val = 0) => (val <= -0.0005 ? "Dusty Lo-Fi" : val >= 0.0005 ? "Tube Bite" : "Pure Tape"),
     duck_release_ms: () => "ms",
     sub_clean_cutoff_hz: () => "Hz",
     clash_unified: (val = 0) => (val < -0.0004 ? "Smooth" : val > 0.0004 ? "Clash" : "Smooth/Clash"),
@@ -159,6 +159,7 @@
 
   const state = {
     mode: "single",
+    demoLoading: false,
     extremePhysics: false,
     pitchUnit: "st",
     pitchSecondaryVal: 0,
@@ -762,7 +763,7 @@
         return t > 0 ? `+${fmtFixed(t, resolvedDef)} Bright` : `${fmtFixed(t, resolvedDef)} Dark`;
       }
       case "warmth_asymmetry": {
-        const a = cleanZero(rawN, 0.004);
+        const a = cleanZero(rawN, 0.0005);
         if (a === 0) return "0.00 Pure Tape";
         return a > 0 ? `+${fmtFixed(a, resolvedDef)} Tube Bite` : `${fmtFixed(a, resolvedDef)} Dusty Lo-Fi`;
       }
@@ -879,7 +880,7 @@
     if (param === "pitch_shift_erb") tol = state.pitchUnit === "erb" ? 0.0004 : 0.004;
     else if (param === "squeeze_ratio" || param === "output_gain_db") tol = 0.004;
     else if (param === "sub_clean_cutoff_hz" || param === "duck_release_ms") tol = 0.04;
-    else if (PCT_PARAMS.has(param)) tol = 0.0005;
+    else if (param === "warmth_asymmetry" || PCT_PARAMS.has(param)) tol = 0.0005;
     else tol = 0.0004;
 
     const modified = isOptionalRow(row)
@@ -924,6 +925,15 @@
     }
   }
 
+  function hasPriorRenderTelemetry() {
+    return Boolean(
+      state.outputTelemetry ||
+        state.sculptedHistogram.length > 0 ||
+        state.sculptedLayerHistograms ||
+        state.waveformEnvelope.length > 0
+    );
+  }
+
   function markGainStripStale() {
     state.gainStripStale = true;
     if (els.mPostNull && state.outputTelemetry) {
@@ -931,6 +941,7 @@
       els.mPostNull.classList.add("is-stale");
     }
     updateGainStagingStrip(false);
+    if (state.host) drawHistogram();
   }
 
   function updateStageBreadcrumb() {
@@ -1514,6 +1525,7 @@
 
   function applySliderRanges(extreme) {
     const specMap = extreme ? state.ranges?.extreme : state.ranges?.normal;
+    const clampedLabels = [];
 
     for (const row of sliderRows()) {
       const param = row.dataset.param;
@@ -1525,22 +1537,32 @@
       const input = row.querySelector('input[type="range"]');
       if (!input) continue;
 
+      const optionalInactive = isOptionalRow(row) && !isOptionalActive(row);
       const curModelVal = getSliderModelValue(row);
       row.dataset.modelMin = String(spec[0]);
       row.dataset.modelMax = String(spec[1]);
       row.dataset.modelStep = String(spec[2]);
       input.dataset.baseStep = String(spec[2]);
       const clamped = Math.min(spec[1], Math.max(spec[0], curModelVal));
+      if (!extreme && !optionalInactive && Math.abs(clamped - curModelVal) > 1e-6) {
+        const lbl = row.querySelector("label")?.textContent?.replace(/\s+/g, " ").trim() || param;
+        clampedLabels.push(lbl);
+      }
       setSliderModelValue(row, clamped, false);
       updateSliderDisplay(row);
     }
+    return clampedLabels;
   }
 
-  function setExtremePhysics(enabled) {
+  function setExtremePhysics(enabled, { notifyClamp = true } = {}) {
     state.extremePhysics = Boolean(enabled);
     els.extremeCheck.checked = state.extremePhysics;
     els.extremeLabel.classList.toggle("is-extreme", state.extremePhysics);
-    applySliderRanges(state.extremePhysics);
+    const clampedLabels = applySliderRanges(state.extremePhysics);
+    if (notifyClamp && !state.extremePhysics && clampedLabels.length > 0) {
+      setStatus("ok", `Extreme Physics off — clamped to standard limits: ${clampedLabels.join(", ")}`);
+    }
+    return clampedLabels;
   }
 
   function setMode(mode, opts = {}) {
@@ -1653,7 +1675,7 @@
     const nextExtreme = stickyExtreme
       ? state.extremePhysics || Boolean(params.extreme_physics)
       : Boolean(params.extreme_physics);
-    setExtremePhysics(nextExtreme);
+    setExtremePhysics(nextExtreme, { notifyClamp: false });
 
     const macros = params.macros || {};
     const nonlinear = params.nonlinear || {};
@@ -3443,7 +3465,7 @@
 
     // Keep Render Preview & Play active when unloaded so clicking auto-loads demo:corner1_percussive!
     const waitingDonorOnly = hasHost && state.mode === "chimera" && !state.donor;
-    els.renderPreviewBtn.disabled = waitingDonorOnly;
+    els.renderPreviewBtn.disabled = waitingDonorOnly || Boolean(state.demoLoading);
     els.playPauseBtn.disabled = waitingDonorOnly;
     if (els.stickyPlayBtn) els.stickyPlayBtn.disabled = waitingDonorOnly;
 
@@ -3533,6 +3555,39 @@
     updateHistoryButtons();
   }
 
+  function invalidateChimeraDonorWetState() {
+    let stoppedStaleWet = false;
+    const hadPriorPreview = Boolean(
+      state.wetAudioBuffer || state.previewBlobUrl || hasPriorRenderTelemetry()
+    );
+    if (state.mode === "chimera" && (!els.autoPreview.checked || hadPriorPreview)) {
+      if (
+        !els.autoPreview.checked &&
+        state.abMode !== "dry" &&
+        (state.isPlaying || !els.previewAudio.paused)
+      ) {
+        stopPlayback(true);
+        stoppedStaleWet = true;
+        setStatus(
+          "ok",
+          "Donor updated — playback stopped (Auto-Render off; click Play or Render Preview for Wet audio)"
+        );
+      }
+      if (state.previewBlobUrl && state.previewBlobUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(state.previewBlobUrl);
+      }
+      state.previewBlobUrl = null;
+      state.wetAudioBuffer = null;
+      if (state.abMode !== "dry") {
+        syncFallbackAudioElement(null);
+      }
+      if (hadPriorPreview) {
+        markGainStripStale();
+      }
+    }
+    return stoppedStaleWet;
+  }
+
   function updateSlotUi(slot, data) {
     if (!data) {
       state[slot] = null;
@@ -3546,6 +3601,7 @@
       meta.textContent = slot === "host"
         ? 'No host analyzed yet. Click "Load & Play Built-in Demo", choose a demo corner, or drop a file.'
         : "Optional in Single mode; required for Chimera Layer Blend.";
+      let stoppedStaleWet = false;
       if (slot === "host") {
         stopPlayback();
         if (state.previewBlobUrl && state.previewBlobUrl.startsWith("blob:")) {
@@ -3573,6 +3629,7 @@
       } else {
         state.donorAudioBuffer = null;
         if (els.donorTelemetrySummary) els.donorTelemetrySummary.hidden = true;
+        stoppedStaleWet = invalidateChimeraDonorWetState();
       }
       updateActionButtonsState();
       updateStageBreadcrumb();
@@ -3580,7 +3637,7 @@
       updateAuditioningDryIndicator(false);
       updatePlayheadUi();
       drawHistogram();
-      return { stoppedStaleWet: false };
+      return { stoppedStaleWet };
     }
 
     state[slot] = data;
@@ -3658,6 +3715,7 @@
       });
       renderTelemetry(data);
     } else {
+      stoppedStaleWet = invalidateChimeraDonorWetState();
       state.donorAudioBuffer = null;
       const donorUrl = `/api/original?slot=donor&bit_depth=32&t=${Date.now()}`;
       fetch(donorUrl)
@@ -3902,12 +3960,13 @@
         s === "host" ? "donor" : s === "donor" ? "host" : s
       );
 
-      const uiRes = updateSlotUi("host", json.host || null);
-      updateSlotUi("donor", json.donor || null);
+      const hostUiRes = updateSlotUi("host", json.host || null);
+      const donorUiRes = updateSlotUi("donor", json.donor || null);
       if (state.mode === "single" && state.donor) {
         setMode("chimera");
       }
-      const staleNotice = uiRes?.stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
+      const stoppedStaleWet = Boolean(hostUiRes?.stoppedStaleWet || donorUiRes?.stoppedStaleWet);
+      const staleNotice = stoppedStaleWet ? " — playback stopped (Auto-Render off)" : "";
       setStatus("ok", `Swapped Host ↔ Donor${staleNotice}`);
       if (els.autoPreview.checked && state.host && (state.mode === "single" || state.donor)) {
         await renderPreview();
@@ -4644,8 +4703,11 @@
           clearInterval(state.renderElapsedTimer);
           els.renderPreviewBtn.classList.remove("is-busy-btn");
           els.renderMs.textContent = "Render: Cancelled";
-          if (state.outputTelemetry) state.gainStripStale = true;
-          updateGainStagingStrip(false);
+          if (hasPriorRenderTelemetry()) {
+            markGainStripStale();
+          } else {
+            updateGainStagingStrip(false);
+          }
           setStatus("ok", "Preview cancelled");
           if (wantsSyncPatch) schedulePatchSync({ forcePatchPost: true });
         }
@@ -4845,15 +4907,21 @@
       if (err.name === "AbortError") {
         outcome = "cancelled";
         els.renderMs.textContent = "Render: Cancelled";
-        if (state.outputTelemetry) state.gainStripStale = true;
-        updateGainStagingStrip(false);
+        if (hasPriorRenderTelemetry()) {
+          markGainStripStale();
+        } else {
+          updateGainStagingStrip(false);
+        }
         if (wantsSyncPatch) schedulePatchSync({ forcePatchPost: true });
         return;
       }
       outcome = "error";
       els.renderMs.textContent = "Render: Error";
-      if (state.outputTelemetry) state.gainStripStale = true;
-      updateGainStagingStrip(false);
+      if (hasPriorRenderTelemetry()) {
+        markGainStripStale();
+      } else {
+        updateGainStagingStrip(false);
+      }
       if (wantsSyncPatch) schedulePatchSync({ forcePatchPost: true });
       showError(`Preview failed: ${err.message}`, err.retry || (() => renderPreview(opts)));
     } finally {
@@ -5752,21 +5820,33 @@
       : "24";
     parts.push("--bit-depth", chosenDepth);
 
-    const cmd = parts.join(" ");
-    return hostNeedsExport || donorNeedsExport
-      ? `# Export bounced/uploaded Slot WAV first:\n${cmd}`
-      : cmd;
+    return parts.join(" ");
   }
 
   async function copyCliCommand() {
     const cmd = buildCliCommand();
+    const hostNeedsExport = Boolean(state.host && !state.host.cli_path);
+    const donorNeedsExport = Boolean(state.mode === "chimera" && state.donor && !state.donor.cli_path);
+    const needsExportSlots = [];
+    if (hostNeedsExport) needsExportSlots.push("Host");
+    if (donorNeedsExport) needsExportSlots.push("Donor");
+    const reminder =
+      needsExportSlots.length > 0
+        ? ` — save/export ${needsExportSlots.join(" & ")} Slot WAV to disk first before running`
+        : "";
     try {
       await navigator.clipboard.writeText(cmd);
-      setStatus("ok", "Copied CLI command");
-      els.exportStatus.textContent = `Copied: ${cmd}`;
+      setStatus("ok", `Copied CLI command${reminder}`);
+      els.exportStatus.textContent =
+        needsExportSlots.length > 0
+          ? `Copied: ${cmd}\nNote: Save/export ${needsExportSlots.join(" & ")} Slot WAV to disk first before running.`
+          : `Copied: ${cmd}`;
     } catch {
-      els.exportStatus.textContent = cmd;
-      setStatus("ok", "CLI command shown below");
+      els.exportStatus.textContent =
+        needsExportSlots.length > 0
+          ? `${cmd}\nNote: Save/export ${needsExportSlots.join(" & ")} Slot WAV to disk first before running.`
+          : cmd;
+      setStatus("ok", `CLI command shown below${reminder}`);
     }
   }
 
@@ -6549,6 +6629,7 @@
     unlockAudioContextSync();
     state.userPausedDuringLoad = false;
     const token = ++state.instantDemoToken;
+    state.demoLoading = true;
     if (els.loadDemoCta) {
       els.loadDemoCta.disabled = true;
       els.loadDemoCta.textContent = "Loading Demo...";
@@ -6564,6 +6645,7 @@
       await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true, demoToken: token });
       saveLocalState();
     } finally {
+      state.demoLoading = false;
       if (els.loadDemoCta) {
         els.loadDemoCta.disabled = false;
         els.loadDemoCta.textContent = "Load & Play Built-in Demo";
@@ -7268,7 +7350,11 @@
           clearInterval(state.renderElapsedTimer);
           els.renderPreviewBtn.classList.remove("is-busy-btn");
           els.renderMs.textContent = "Render: Cancelled";
-          updateGainStagingStrip(false);
+          if (hasPriorRenderTelemetry()) {
+            markGainStripStale();
+          } else {
+            updateGainStagingStrip(false);
+          }
         }
         if (document.activeElement === els.cancelPreviewBtn) {
           const focusTarget =

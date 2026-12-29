@@ -201,7 +201,7 @@ fn web_ui_and_readme_round12_contracts() {
 
     // Plain-English Warmth Bias readouts
     for needle in [
-        r#"warmth_asymmetry: (val = 0) => (val < -0.004 ? "Dusty Lo-Fi" : val > 0.004 ? "Tube Bite" : "Pure Tape")"#,
+        r#"warmth_asymmetry: (val = 0) => (val <= -0.0005 ? "Dusty Lo-Fi" : val >= 0.0005 ? "Tube Bite" : "Pure Tape")"#,
         r#"return "0.00 Pure Tape";"#,
         r#"? `+${fmtFixed(a, resolvedDef)} Tube Bite` : `${fmtFixed(a, resolvedDef)} Dusty Lo-Fi`"#,
     ] {
