@@ -3916,7 +3916,7 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
 
     if json_output {
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"ir_path\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"energy_estimator\": \"parseval_ir_fast\",\n  \"significant_partial_count\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"profile\": {},\n  \"ir\": {}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"ir_path\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"energy_estimator\": \"parseval_ir_fast\",\n  \"significant_partial_count\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"num_bands\": {},\n    \"num_frames\": {},\n    \"partial_count\": {},\n    \"tonal_track_count\": {},\n    \"partial_point_count\": {},\n    \"significant_partial_count\": {},\n    \"transient_count\": {},\n    \"transient_event_count\": {},\n    \"dust_rms\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"profile\": {},\n  \"ir\": {}\n}}",
             json_str(TOOL_VERSION),
             json_str(&path.to_string_lossy()),
             anatomy.sample_rate,
@@ -3928,12 +3928,15 @@ fn cmd_inspect_ir(args: &[String]) -> Result<(), CliError> {
             format_json_f64_array(&layer_percentages),
             anatomy.grid.fft_size,
             anatomy.grid.hop_size,
+            anatomy.grid.num_bands,
+            anatomy.dust.num_frames,
+            partial_count,
             partial_count,
             partial_point_count,
+            profile.significant_partial_count,
+            transient_count,
             transient_count,
             fmt_json_f64(dust_rms),
-            anatomy.dust.num_frames,
-            anatomy.grid.num_bands,
             format_json_f64_array(&anatomy.grid.band_center_hz),
             format_json_f64_array(&anatomy.grid.band_center_erb),
             format_json_f64_array(&anatomy.grid.band_bandwidth_hz),
@@ -4204,7 +4207,7 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             String::new()
         };
         out_println!(
-            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"energy_estimator\": {},\n  \"significant_partial_count\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"parseval_layer_energies\": [{}],\n  \"parseval_layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"partial_count\": {},\n    \"partial_point_count\": {},\n    \"transient_count\": {},\n    \"dust_rms\": {},\n    \"num_frames\": {},\n    \"num_bands\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"band_lr_correlation\": [{}],\n  \"band_lr_energy_weights\": [{}],\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_band_energy_histogram\": [{}],\n  \"ir_layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_profile\": {},\n  \"profile\": {}{}\n}}",
+            "{{\n  \"schema_version\": 1,\n  \"tool_version\": {},\n  \"input_path\": {},\n  \"export_ir\": {},\n  \"sample_rate\": {},\n  \"channels\": {},\n  \"total_samples\": {},\n  \"duration_sec\": {},\n  \"was_trimmed\": {},\n  \"original_duration_sec\": {},\n  \"decompose_ms\": {},\n  \"analyze_ms\": {},\n  \"rms\": {},\n  \"peak\": {},\n  \"rms_dbfs\": {},\n  \"peak_dbfs\": {},\n  \"crest_factor_db\": {},\n  \"ceiling_samples\": {},\n  \"identity_null_db\": {},\n  \"tonal_plus_transient_capture_db\": {},\n  \"energy_estimator\": {},\n  \"significant_partial_count\": {},\n  \"layer_energies\": [{}],\n  \"layer_percentages\": [{}],\n  \"parseval_layer_energies\": [{}],\n  \"parseval_layer_percentages\": [{}],\n  \"per_channel\": {},\n  \"anatomy\": {{\n    \"fft_size\": {},\n    \"hop_size\": {},\n    \"num_bands\": {},\n    \"num_frames\": {},\n    \"partial_count\": {},\n    \"tonal_track_count\": {},\n    \"partial_point_count\": {},\n    \"significant_partial_count\": {},\n    \"transient_count\": {},\n    \"transient_event_count\": {},\n    \"dust_rms\": {},\n    \"band_center_hz\": [{}],\n    \"band_center_erb\": [{}],\n    \"band_bandwidth_hz\": [{}]\n  }},\n  \"band_lr_correlation\": [{}],\n  \"band_lr_energy_weights\": [{}],\n  \"layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_band_energy_histogram\": [{}],\n  \"ir_layer_histograms\": {{\n    \"tonal\": [{}],\n    \"transients\": [{}],\n    \"dust\": [{}]\n  }},\n  \"ir_profile\": {},\n  \"profile\": {}{}\n}}",
             json_str(TOOL_VERSION),
             json_str(&input_label),
             ir_json,
@@ -4233,12 +4236,15 @@ fn cmd_analyze(args: &[String]) -> Result<(), CliError> {
             format_per_channel_json(&metrics.per_channel, "  "),
             anatomy.grid.fft_size,
             anatomy.grid.hop_size,
+            anatomy.grid.num_bands,
+            anatomy.dust.num_frames,
+            partial_count,
             partial_count,
             partial_point_count,
+            profile.significant_partial_count,
+            transient_count,
             transient_count,
             fmt_json_f64(dust_rms),
-            anatomy.dust.num_frames,
-            anatomy.grid.num_bands,
             format_json_f64_array(&anatomy.grid.band_center_hz),
             format_json_f64_array(&anatomy.grid.band_center_erb),
             format_json_f64_array(&anatomy.grid.band_bandwidth_hz),

@@ -208,6 +208,7 @@
     patchSyncTimer: null,
     postRenderNullDb: null,
     lastExportBitDepth: null,
+    serverSculptWarnings: [],
     sculptedHistogram: [],
     hostLayerHistograms: null,
     sculptedLayerHistograms: null,
@@ -455,6 +456,7 @@
     hitsSqueezeWarn: document.getElementById("hits-squeeze-warn"),
     uncheckKeepDrumSnapBtn: document.getElementById("uncheck-keep-drum-snap-btn"),
     squeezeRatioWarn: document.getElementById("squeeze-ratio-warn"),
+    sculptOverrideWarn: document.getElementById("sculpt-override-warn"),
     chimeraPanel: document.getElementById("chimera-panel"),
     chimeraControlsBody: document.getElementById("chimera-controls-body"),
     chimeraStatePill: document.getElementById("chimera-state-pill"),
@@ -942,6 +944,73 @@
     if (els.squeezeRatioWarn) {
       els.squeezeRatioWarn.hidden = !((squeezeAmt > 0 || anySqOverride) && squeezeRatio <= 1.0);
     }
+
+    const notices = [];
+    if (!state.bypassed.nonlinear) {
+      const tonalNl = getVal("s-tonal_nonlinear");
+      const transNl = getVal("s-transient_nonlinear");
+      const dustNl = getVal("s-dust_nonlinear");
+      const bodyWarmth = getOptVal("s-body_warmth");
+      const bodySqueeze = getOptVal("s-body_squeeze");
+      const hitsWarmth = getOptVal("s-hits_warmth");
+      const hitsSqueeze = getOptVal("s-hits_squeeze");
+      const dustWarmth = getOptVal("s-dust_warmth");
+      const dustSqueeze = getOptVal("s-dust_squeeze");
+
+      if (tonalNl === 0 && bodyWarmth > 0) {
+        notices.push(
+          "Body Warmth Override > 0 overrides Body FX Mix = 0%; clear Body Warmth Override for dry Body"
+        );
+      }
+      if (tonalNl === 0 && bodySqueeze > 0 && squeezeRatio > 1.0) {
+        notices.push(
+          "Body Squeeze Override > 0 overrides Body FX Mix = 0%; clear Body Squeeze Override for dry Body"
+        );
+      }
+      if (transNl === 0 && hitsWarmth > 0) {
+        notices.push(
+          "Hits Warmth Override > 0 overrides Hits FX Mix = 0%; clear Hits Warmth Override for dry Hits"
+        );
+      }
+      if (!keepDrumSnap && transNl === 0 && hitsSqueeze > 0 && squeezeRatio > 1.0) {
+        notices.push(
+          "Hits Squeeze Override > 0 overrides Hits FX Mix = 0%; clear Hits Squeeze Override or check Keep Drum Snap for dry Hits"
+        );
+      }
+      if (dustNl === 0 && dustWarmth > 0) {
+        notices.push(
+          "Dust Warmth Override > 0 overrides Dust FX Mix = 0%; clear Dust Warmth Override for dry Dust"
+        );
+      }
+      if (dustNl === 0 && dustSqueeze > 0 && squeezeRatio > 1.0) {
+        notices.push(
+          "Dust Squeeze Override > 0 overrides Dust FX Mix = 0%; clear Dust Squeeze Override for dry Dust"
+        );
+      }
+    }
+
+    const overrideTopics = [
+      "Body Warmth Override",
+      "Body Squeeze Override",
+      "Hits Warmth Override",
+      "Hits Squeeze Override",
+      "Dust Warmth Override",
+      "Dust Squeeze Override",
+    ];
+    for (const w of state.serverSculptWarnings || []) {
+      if (!w) continue;
+      if (!els.squeezeRatioWarn?.hidden && w.includes("Squeeze Ratio is 1.0:1")) continue;
+      if (!els.hitsSqueezeWarn?.hidden && w.includes("is bypassed while Keep Drum Snap")) continue;
+      const topic = overrideTopics.find((t) => w.includes(t));
+      if (topic && notices.some((n) => n.includes(topic))) continue;
+      if (!notices.includes(w)) {
+        notices.push(w);
+      }
+    }
+    if (els.sculptOverrideWarn) {
+      els.sculptOverrideWarn.hidden = notices.length === 0;
+      els.sculptOverrideWarn.textContent = notices.join(" · ");
+    }
   }
 
   function updateSliderDisplay(row) {
@@ -1135,6 +1204,7 @@
     ) {
       state.autoRaisedSoloMix[row.dataset.param] = false;
     }
+    state.serverSculptWarnings = [];
     updateSliderDisplay(row);
     updatePerLayerNlBadge();
     updateGatedSliderStates();
@@ -1692,7 +1762,9 @@
     state.extremePhysics = Boolean(enabled);
     els.extremeCheck.checked = state.extremePhysics;
     els.extremeLabel.classList.toggle("is-extreme", state.extremePhysics);
+    state.serverSculptWarnings = [];
     const clampedLabels = applySliderRanges(state.extremePhysics);
+    updateGatedSliderStates();
     if (notifyClamp && !state.extremePhysics && clampedLabels.length > 0) {
       setStatus("ok", `Extreme Physics off — clamped to standard limits: ${clampedLabels.join(", ")}`);
     }
@@ -1774,6 +1846,8 @@
       }
     }
 
+    state.serverSculptWarnings = [];
+    updateGatedSliderStates();
     updateActionButtonsState();
     updateStageBreadcrumb();
     refreshPresetModifiedBadges();
@@ -1784,6 +1858,7 @@
 
   function applyChamberBypassUi(chamber, bypassed, opts = {}) {
     state.bypassed[chamber] = Boolean(bypassed);
+    state.serverSculptWarnings = [];
     const btn = document.querySelector(`.chamber-bypass[data-chamber="${chamber}"]`);
     if (btn) {
       btn.setAttribute("aria-pressed", String(state.bypassed[chamber]));
@@ -1825,6 +1900,7 @@
 
   function applySculptParams(params, opts = {}) {
     if (!params) return;
+    state.serverSculptWarnings = [];
     state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
     const { stickyExtreme = false } = opts;
     const nextExtreme = stickyExtreme
@@ -2293,6 +2369,7 @@
 
   function restoreFullSnapshotObj(obj) {
     if (!obj) return;
+    state.serverSculptWarnings = [];
     state.autoRaisedSoloMix = { tonal_mix: false, hit_punch: false, dust_mix: false };
     if (obj.mode === "chimera" || obj.mode === "single") {
       setMode(obj.mode, { skipRecipeClear: true });
@@ -3619,6 +3696,57 @@
     drawHistogram();
   }
 
+  function isFocusableVisibleElement(el) {
+    return Boolean(
+      el &&
+        !el.hidden &&
+        !el.disabled &&
+        !el.closest?.("[hidden]") &&
+        !(el.closest?.(".slot-body") && el.closest?.(".is-collapsed"))
+    );
+  }
+
+  function focusFirstAvailable(candidates) {
+    for (const el of candidates) {
+      if (isFocusableVisibleElement(el)) {
+        el.focus();
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function undoBounceFallbackChain(btn) {
+    if (btn === els.hostUndoBounceBtn) {
+      return [
+        els.bounceHostBtn,
+        els.downloadHostSlotBtn,
+        els.hostFixture,
+        els.hostLoadBtn,
+        els.renderPreviewBtn,
+        els.stickyPlayBtn,
+      ];
+    }
+    if (btn === els.donorUndoBounceBtn) {
+      return [
+        els.bounceDonorBtn,
+        els.downloadDonorSlotBtn,
+        els.donorFixture,
+        els.donorLoadBtn,
+        els.bounceHostBtn,
+        els.hostFixture,
+        els.stickyPlayBtn,
+      ];
+    }
+    return [
+      els.hostUndoBounceBtn,
+      els.donorUndoBounceBtn,
+      els.bounceHostBtn,
+      els.renderPreviewBtn,
+      els.stickyPlayBtn,
+    ];
+  }
+
   function updateActionButtonsState() {
     const hasHost = Boolean(state.host);
     const readyToRender = hasHost && (state.mode === "single" || Boolean(state.donor));
@@ -3708,6 +3836,7 @@
     if (!topUndoSlot) {
       topUndoSlot = hostDepth > 0 ? "host" : donorDepth > 0 ? "donor" : null;
     }
+    const activeUndoEl = document.activeElement;
     els.undoBounceBtn.disabled = slotBusy || !topUndoSlot;
     els.undoBounceBtn.textContent = topUndoSlot === "host"
       ? `Undo Host (${hostDepth}/3)`
@@ -3756,6 +3885,16 @@
       els.donorUndoBounceBtn.hidden = donorDepth === 0;
       els.donorUndoBounceBtn.disabled = slotBusy || donorDepth === 0;
       els.donorUndoBounceBtn.textContent = `Undo B (${donorDepth}/3)`;
+    }
+
+    if (
+      !slotBusy &&
+      (activeUndoEl === els.hostUndoBounceBtn ||
+        activeUndoEl === els.donorUndoBounceBtn ||
+        activeUndoEl === els.undoBounceBtn) &&
+      !isFocusableVisibleElement(activeUndoEl)
+    ) {
+      focusFirstAvailable(undoBounceFallbackChain(activeUndoEl));
     }
 
     if (els.hostReanalyzeFullBtn) {
@@ -3836,6 +3975,8 @@
         state.outputTelemetry = null;
         state.postRenderNullDb = null;
         state.gainStripStale = false;
+        state.serverSculptWarnings = [];
+        updateGatedSliderStates();
         if (els.mPostNull) {
           els.mPostNull.textContent = "--";
           els.mPostNull.classList.remove("is-stale");
@@ -3959,6 +4100,8 @@
       }
     }
     updateGainStagingStrip();
+    state.serverSculptWarnings = [];
+    updateGatedSliderStates();
     updateActionButtonsState();
     updateStageBreadcrumb();
     updateChimeraStatePill();
@@ -5143,6 +5286,12 @@
         applyPlaybackGainMatch();
       }
 
+      const warnHdr = res.headers.get("X-Sculpt-Warnings");
+      state.serverSculptWarnings = warnHdr
+        ? warnHdr.split(" | ").map((s) => s.trim()).filter(Boolean)
+        : [];
+      updateGatedSliderStates();
+
       els.renderMs.textContent = `Render: ${ms} ms`;
       renderTelemetry(state.host);
       updateGainStagingStrip(false);
@@ -5156,7 +5305,12 @@
         els.renderPreviewBtn.classList.remove("is-busy-btn");
         if (els.cancelPreviewBtn) els.cancelPreviewBtn.hidden = true;
       }
-      setStatus("ok", "Preview ready");
+      setStatus(
+        "ok",
+        state.serverSculptWarnings.length > 0
+          ? `Preview ready — Note: ${state.serverSculptWarnings[0]}`
+          : "Preview ready"
+      );
     } catch (err) {
       if (reqId !== state.activePreviewReqId) return;
       state.previewAbort = null;
@@ -5792,6 +5946,11 @@
       }
     }
     if (!slot) return;
+    const focusedBefore = document.activeElement;
+    const wasUndoBtn =
+      focusedBefore === els.hostUndoBounceBtn ||
+      focusedBefore === els.donorUndoBounceBtn ||
+      focusedBefore === els.undoBounceBtn;
     clearError();
     state.slotMutationBusy = true;
     updateActionButtonsState();
@@ -5857,10 +6016,29 @@
       state.slotMutationBusy = false;
       undoBtns.forEach((b) => b.classList.remove("is-busy-btn"));
       updateActionButtonsState();
+      const inErrorBanner = Boolean(
+        els.errorBanner &&
+          !els.errorBanner.hidden &&
+          els.errorBanner.contains(document.activeElement)
+      );
+      if (
+        wasUndoBtn &&
+        !inErrorBanner &&
+        (document.activeElement === document.body ||
+          document.activeElement === null ||
+          document.activeElement === focusedBefore)
+      ) {
+        if (isFocusableVisibleElement(focusedBefore)) {
+          focusedBefore.focus();
+        } else {
+          focusFirstAvailable(undoBounceFallbackChain(focusedBefore));
+        }
+      }
     }
   }
 
   function resetChamber(chamber) {
+    state.serverSculptWarnings = [];
     const before = JSON.stringify(collectRawState());
     const def = state.defaults || {};
     for (const row of sliderRows()) {
@@ -5915,6 +6093,7 @@
   }
 
   function resetAllParameters(recordUndo = true, opts = {}) {
+    state.serverSculptWarnings = [];
     const { keepExtreme = true, keepMask = false } = opts;
     const before = JSON.stringify(collectRawState());
     const prevExtreme = state.extremePhysics;
@@ -6042,6 +6221,7 @@
     }
 
     state.lastMutateSeed = seed;
+    state.serverSculptWarnings = [];
     if (els.lastSeedBadge) {
       els.lastSeedBadge.textContent = `${seedLabel} (click to pin)`;
       els.lastSeedBadge.hidden = false;
@@ -7107,6 +7287,8 @@
             updateSliderDisplay(row);
           }
         }
+        state.serverSculptWarnings = [];
+        updateGatedSliderStates();
         updateSoloMuteUi();
         updateLayerButtonStates();
         updateStageBreadcrumb();
@@ -7233,6 +7415,8 @@
             updateSliderDisplay(row);
           }
         }
+        state.serverSculptWarnings = [];
+        updateGatedSliderStates();
         updateSoloMuteUi();
         updateLayerButtonStates();
         updateStageBreadcrumb();
@@ -7856,6 +8040,8 @@
             }
           }
         }
+        state.serverSculptWarnings = [];
+        updateGatedSliderStates();
         updateSoloMuteUi();
         updateLayerButtonStates();
         updateStageBreadcrumb();
@@ -8997,7 +9183,9 @@
 
     els.bypassCeiling.addEventListener("change", () => {
       pushUndoSnapshot();
+      state.serverSculptWarnings = [];
       syncStemDepthWithCeiling();
+      updateGatedSliderStates();
       refreshPresetModifiedBadges();
       updateStageBreadcrumb();
       saveLocalState();
@@ -9014,6 +9202,7 @@
     if (els.subMonoFold) {
       els.subMonoFold.addEventListener("change", () => {
         pushUndoSnapshot();
+        state.serverSculptWarnings = [];
         updateGatedSliderStates();
         refreshPresetModifiedBadges();
         markGainStripStale();
@@ -9026,6 +9215,7 @@
     if (els.preserveTransientCrest) {
       els.preserveTransientCrest.addEventListener("change", () => {
         pushUndoSnapshot();
+        state.serverSculptWarnings = [];
         updateGatedSliderStates();
         refreshPresetModifiedBadges();
         updateStageBreadcrumb();
@@ -9043,6 +9233,7 @@
     if (els.uncheckKeepDrumSnapBtn && els.preserveTransientCrest) {
       els.uncheckKeepDrumSnapBtn.addEventListener("click", () => {
         pushUndoSnapshot();
+        state.serverSculptWarnings = [];
         els.preserveTransientCrest.checked = false;
         updateGatedSliderStates();
         refreshPresetModifiedBadges();
@@ -9062,6 +9253,8 @@
     }
     els.chimeraAlignment.addEventListener("change", () => {
       pushUndoSnapshot();
+      state.serverSculptWarnings = [];
+      updateGatedSliderStates();
       refreshPresetModifiedBadges();
       updateStageBreadcrumb();
       saveLocalState();

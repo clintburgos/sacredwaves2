@@ -4770,14 +4770,16 @@ fn serialize_slot_response(slot: &CachedSlot, undo_depth: usize) -> String {
     out.push_str(",\"per_channel\":");
     out.push_str(&serialize_per_channel_metrics(&slot.per_channel));
     out.push_str(&format!(
-        ",\"anatomy\":{{\"fft_size\":{},\"hop_size\":{},\"num_bands\":{},\"num_frames\":{},\"tonal_track_count\":{},\"partial_point_count\":{},\"significant_partial_count\":{},\"transient_event_count\":{},\"dust_rms\":{},\"band_center_hz\":{},\"band_center_erb\":{},\"band_bandwidth_hz\":{}}}",
+        ",\"anatomy\":{{\"fft_size\":{},\"hop_size\":{},\"num_bands\":{},\"num_frames\":{},\"partial_count\":{},\"tonal_track_count\":{},\"partial_point_count\":{},\"significant_partial_count\":{},\"transient_count\":{},\"transient_event_count\":{},\"dust_rms\":{},\"band_center_hz\":{},\"band_center_erb\":{},\"band_bandwidth_hz\":{}}}",
         slot.anatomy.grid.fft_size,
         slot.anatomy.grid.hop_size,
         slot.anatomy.grid.num_bands,
         slot.anatomy.dust.num_frames,
         tonal_tracks,
+        tonal_tracks,
         slot.partial_point_count,
         slot.profile.significant_partial_count,
+        transient_events,
         transient_events,
         json_num(slot.dust_rms),
         band_center_hz,

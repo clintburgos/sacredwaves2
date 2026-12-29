@@ -1046,17 +1046,19 @@ mod workbench_round31_http_tests {
             .expect("POST /api/analyze must include anatomy object");
         assert_eq!(
             anatomy.len(),
-            12,
-            "anatomy must expose exact 12 fields: {anatomy:?}"
+            14,
+            "anatomy must expose exact 14 fields: {anatomy:?}"
         );
         for key in [
             "fft_size",
             "hop_size",
             "num_bands",
             "num_frames",
+            "partial_count",
             "tonal_track_count",
             "partial_point_count",
             "significant_partial_count",
+            "transient_count",
             "transient_event_count",
             "dust_rms",
             "band_center_hz",
