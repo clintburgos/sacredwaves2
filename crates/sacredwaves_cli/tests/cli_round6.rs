@@ -897,8 +897,9 @@ fn cli_round8_fx_aliases_preset_order_mirror_notes_and_telemetry_labels() {
     assert!(ana_help.status.success());
     let ah_str = String::from_utf8_lossy(&ana_help.stdout);
     assert!(
-        ah_str.contains("Skip the 2 identity-null checks and 3 per-layer PCM synthesis passes")
-            && ah_str.contains("parseval_ir_fast"),
+        ah_str.contains(
+            "Faster analysis: skips the lossless rebuild self-check and stem WAV synthesis"
+        ) && ah_str.contains("parseval_ir_fast"),
         "expected expanded --fast description in analyze --help, got:\n{ah_str}"
     );
 

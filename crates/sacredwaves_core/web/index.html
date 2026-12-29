@@ -16,7 +16,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1>SACREDWAVES <span class="tag">INNER-EAR WORKBENCH</span></h1>
-          <p class="subtitle">Deterministic 3-Layer Splitter (Body · Hits · Dust) · Zero AI · Phase-Coherent ERB Synthesis (ERB = human inner-ear pitch spacing, ~1 critical band)</p>
+          <p class="subtitle">Deterministic 3-Layer Splitter (Body · Hits · Dust) · Zero AI · Natural-Phase (zero-AI, smudge-free) ERB Synthesis (ERB = human inner-ear pitch spacing, ~1 critical band)</p>
         </div>
       </div>
 
@@ -85,27 +85,27 @@
 
     <!-- Signal Flow Region (Matches Exact DSP Execution Order: Stage 1 -> 2 -> 3 -> 4 -> 5) -->
     <nav class="signal-breadcrumb" aria-label="Signal Flow Stage Navigation">
-      <button type="button" class="bc-step" data-stage-target="chimera-panel" data-stage-key="chimera" title="Stage 1: Source Blend (DESIGN_SPEC.md Phase 4: Chimera)">
+      <button type="button" class="bc-step" data-stage-target="chimera-panel" data-stage-key="chimera" title="Stage 1: Blend tone shape, vibrato, drum hits, or dust from Donor onto Host">
         <span class="bc-label">Stage 1: Source Blend</span>
         <span class="bc-state" id="bc-state-chimera">Standby</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-macros" data-stage-key="macros" title="Stage 2: Pitch, Time &amp; 3-Layer Mix (DESIGN_SPEC.md Phase 1: Macro Lenses)">
+      <button type="button" class="bc-step" data-stage-target="chamber-macros" data-stage-key="macros" title="Stage 2: Adjust pitch, time stretch, brightness tilt, and Body/Hits/Dust mix">
         <span class="bc-label">Stage 2: Pitch, Time &amp; 3-Layer Mix</span>
         <span class="bc-state" id="bc-state-macros">Active</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho" title="Stage 3: Bass &amp; Chord Polish (DESIGN_SPEC.md Phase 3: Psychoacoustics)">
+      <button type="button" class="bc-step" data-stage-target="chamber-psycho" data-stage-key="psycho" title="Stage 3: Lock sub-bass clean and shape chord smoothness vs. grit">
         <span class="bc-label">Stage 3: Bass &amp; Chord Polish</span>
         <span class="bc-state" id="bc-state-psycho">Active</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-nonlinear" data-stage-key="nonlinear" title="Stage 4: Squeeze, Warmth &amp; Lo-Fi Grit (DESIGN_SPEC.md Phase 2: Nonlinear Chamber)">
+      <button type="button" class="bc-step" data-stage-target="chamber-nonlinear" data-stage-key="nonlinear" title="Stage 4: Add per-band compression, tape/tube warmth, glitch steps, and ducking">
         <span class="bc-label">Stage 4: Squeeze, Warmth &amp; Lo-Fi Grit</span>
         <span class="bc-state" id="bc-state-nonlinear">Active</span>
       </button>
       <span class="bc-arrow" aria-hidden="true">→</span>
-      <button type="button" class="bc-step" data-stage-target="chamber-output" data-stage-key="output" title="Stage 5: Output Trim &amp; Ceiling (Master Output Stage)">
+      <button type="button" class="bc-step" data-stage-target="chamber-output" data-stage-key="output" title="Stage 5: Set master output volume and soft-ceiling headroom">
         <span class="bc-label">Stage 5: Output Trim</span>
         <span class="bc-state" id="bc-state-output">Active</span>
       </button>
@@ -315,7 +315,7 @@
                   <dt>Body+Hits Capture</dt>
                   <dd id="m-tt-capture">--</dd>
                 </div>
-                <div class="metric metric-wide" title="Exact Wet minus Dry residual null after sculpting when Time Stretch is 1.00x">
+                <div class="metric metric-wide" title="Exact sound difference between Wet and Dry (-300 dB = identical) when Time Stretch is 1.00x">
                   <dt>Live Wet−Dry Diff</dt>
                   <dd id="m-post-null">--</dd>
                 </div>
@@ -377,17 +377,17 @@
             <span class="toolbar-lbl">Layers:</span>
             <div class="layer-chip" data-layer-chip="tonal">
               <span class="layer-name">Body (Tones)</span>
-              <button type="button" class="sm-btn solo-btn" data-layer="tonal" aria-pressed="false" aria-label="Solo Body (Tones)" title="Solo Body (Key: 1)">S</button>
+              <button type="button" class="sm-btn solo-btn" data-layer="tonal" aria-pressed="false" aria-label="Solo Body (Tones)" title="Additive Solo Body (Key: 1 — combine multiple [S] buttons, or click Body Only for 1-click exclusive solo)">S</button>
               <button type="button" class="sm-btn mute-btn" data-layer="tonal" aria-pressed="false" aria-label="Mute Body (Tones)" title="Mute Body (Key: Shift+1)">M</button>
             </div>
             <div class="layer-chip" data-layer-chip="transients">
               <span class="layer-name">Hits (Transients)</span>
-              <button type="button" class="sm-btn solo-btn" data-layer="transients" aria-pressed="false" aria-label="Solo Hits (Transients)" title="Solo Hits (Key: 2)">S</button>
+              <button type="button" class="sm-btn solo-btn" data-layer="transients" aria-pressed="false" aria-label="Solo Hits (Transients)" title="Additive Solo Hits (Key: 2 — combine multiple [S] buttons, or click Hits Only for 1-click exclusive solo)">S</button>
               <button type="button" class="sm-btn mute-btn" data-layer="transients" aria-pressed="false" aria-label="Mute Hits (Transients)" title="Mute Hits (Key: Shift+2)">M</button>
             </div>
             <div class="layer-chip" data-layer-chip="dust">
               <span class="layer-name">Dust (Air)</span>
-              <button type="button" class="sm-btn solo-btn" data-layer="dust" aria-pressed="false" aria-label="Solo Dust (Air)" title="Solo Dust (Key: 3)">S</button>
+              <button type="button" class="sm-btn solo-btn" data-layer="dust" aria-pressed="false" aria-label="Solo Dust (Air)" title="Additive Solo Dust (Key: 3 — combine multiple [S] buttons, or click Dust Only for 1-click exclusive solo)">S</button>
               <button type="button" class="sm-btn mute-btn" data-layer="dust" aria-pressed="false" aria-label="Mute Dust (Air)" title="Mute Dust (Key: Shift+3)">M</button>
             </div>
             <button type="button" id="clear-sm-btn" class="btn btn-ghost btn-compact" title="Clear all layer Solo and Mute states">All Layers</button>
@@ -414,19 +414,25 @@
           <div class="export-group">
             <input type="text" id="export-filename" placeholder="export_name (optional)" aria-label="Export filename">
             <button type="button" id="export-16-btn" class="btn btn-secondary btn-compact" disabled title="Export and download 16-bit PCM WAV">Download 16-bit</button>
-            <button type="button" id="export-24-btn" class="btn btn-secondary btn-compact" disabled title="Export and download 24-bit PCM WAV">Download 24-bit</button>
+            <button type="button" id="export-24-btn" class="btn btn-primary btn-compact" disabled title="Export and download 24-bit PCM WAV">Download 24-bit</button>
             <button type="button" id="export-32-btn" class="btn btn-secondary btn-compact" disabled title="Export and download 32-bit IEEE Float WAV (preserves >0 dBFS headroom)">Download 32-bit Float</button>
           </div>
         </div>
 
         <!-- Presets & Recipes -->
-        <div class="preset-bar">
-          <span class="preset-lbl">Sculpt Presets:</span>
+        <div class="preset-bar" title="Sculpt Presets shape Stages 2–5 and preserve Stage 1 blend in Chimera mode">
+          <div class="preset-lbl-col">
+            <span class="preset-lbl">Sculpt Presets:</span>
+            <span class="preset-hint">Stages 2–5 (keeps Stage 1 blend)</span>
+          </div>
           <div id="preset-buttons" class="preset-buttons preset-groups"></div>
         </div>
         <div class="preset-summary" id="preset-summary" aria-live="polite" hidden></div>
-        <div class="preset-bar" id="recipe-bar">
-          <span class="preset-lbl">Chimera Recipes:</span>
+        <div class="preset-bar" id="recipe-bar" title="Chimera Recipes load full Stage 1–5 cross-graft patches">
+          <div class="preset-lbl-col">
+            <span class="preset-lbl">Chimera Recipes:</span>
+            <span class="preset-hint">Full Stage 1–5 cross-grafts</span>
+          </div>
           <div id="recipe-buttons" class="preset-buttons"></div>
         </div>
         <div class="preset-bar" id="user-presets-bar">
@@ -465,7 +471,7 @@
           <button type="button" id="export-patch-btn" class="btn btn-ghost btn-compact" title="Download current JSON patch file">Export JSON Patch</button>
           <button type="button" id="import-patch-btn" class="btn btn-ghost btn-compact" title="Load a .json patch file">Import JSON Patch</button>
           <input type="file" id="import-patch-file" accept=".json,application/json" hidden>
-          <button type="button" id="pull-patch-btn" class="btn btn-ghost btn-compact" title="Sync latest external patch from /api/patch">Pull /api/patch</button>
+          <button type="button" id="pull-patch-btn" class="btn btn-ghost btn-compact" title="Pull latest patch pushed by an external Python or Max/MSP script">Sync Script Patch</button>
           <button type="button" id="reset-identity-btn" class="btn btn-ghost btn-compact" title="Reset all controls to neutral defaults (Shift+R)">Reset All</button>
         </div>
 
@@ -523,7 +529,7 @@
                   <button type="button" class="s-val" id="v-drift_from_donor" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Vibrato / Pitch Drift from Donor: </span><span class="s-val-text">0%</span></button>
                 </div>
                 <input type="range" id="s-drift_from_donor" min="0" max="1" step="0.01" value="0" aria-describedby="help-drift_from_donor">
-                <p class="s-help" id="help-drift_from_donor">Transfers Donor vibrato and pitch/volume micro-fluctuations onto Host tones (CLI: --drift).</p>
+                <p class="s-help" id="help-drift_from_donor">Transfers Donor's natural pitch wobble and vibrato onto Host sustained tones (requires tonal content in both Host and Donor; CLI: --drift).</p>
               </div>
               <div class="slider-row" data-group="chimera" data-param="transients_from_donor" data-default="0">
                 <div class="s-head">
@@ -714,7 +720,7 @@
                 <button type="button" class="s-val" id="v-clash_unified" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Chord Smooth to Grit: </span><span class="s-val-text">0.00 Neutral</span></button>
               </div>
               <input type="range" id="s-clash_unified" min="-1" max="1" step="0.01" value="0" aria-describedby="help-clash_unified">
-              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Grit (+1) adds bell-like shimmer and bite. Works strongest when Bell Dispersion is near 1.00x (Dissonance Gravity / Blend-Clash · CLI: --dissonance / --blend-clash).</p>
+              <p class="s-help" id="help-clash_unified">Smooth (-1) pulls nearby chord tones into warm harmony; Grit (+1) adds bell-like shimmer and bite. Works strongest when Bell Dispersion is near 1.00x (Blend-Clash · CLI: --dissonance / --blend-clash).</p>
             </div>
             <div class="slider-row" data-group="psycho" data-param="roughness_boost" data-default="0">
               <div class="s-head">

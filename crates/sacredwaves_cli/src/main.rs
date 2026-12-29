@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use sacredwaves_core::audio_io;
 use sacredwaves_core::demo_fixtures;
 use sacredwaves_core::presets::{self, ParamRange};
+use sacredwaves_core::resynth::{SubCleanLock, SynthesisOptions};
 use sacredwaves_core::workbench_server;
 use sacredwaves_core::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams,
@@ -659,7 +660,7 @@ USAGE:
 OPTIONS:
     --fft-size 2048|4096  STFT window size (default: 2048)
     --max-seconds <f64>   Trim input clip before analysis (0 = full untrimmed clip)
-    --fast                Skip the 2 identity-null checks and 3 per-layer PCM synthesis passes (uses parseval_ir_fast for energy/histograms)
+    --fast                Faster analysis: skips the lossless rebuild self-check and stem WAV synthesis (uses fast spectral energy estimates; energy_estimator = 'parseval_ir_fast')
     --export-ir <file>    Save binary 3-morphology SoundAnatomy IR cache to file
     --include-ir          Include serialized IR summary inside --json output
     --json                Emit schema_version 1 JSON telemetry
@@ -2740,12 +2741,18 @@ fn export_selected_stems(
             continue;
         }
         let res = synthesizer
-            .synthesize_with_stats(
+            .synthesize_with_stats_with_options(
                 anatomy,
                 params.macros.time_stretch,
-                params.output_gain_db,
-                params.bypass_ceiling,
-                mask,
+                SynthesisOptions {
+                    output_gain_db: params.output_gain_db,
+                    bypass_ceiling: params.bypass_ceiling,
+                    mask,
+                    sub_clean: SubCleanLock {
+                        cutoff_hz: params.psycho.sub_clean_cutoff_hz,
+                        strength: params.effective_sub_lock(),
+                    },
+                },
                 None,
             )
             .ok_or_else(|| CliError::runtime("stem synthesis cancelled unexpectedly", None))?;
@@ -3938,12 +3945,18 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
 
             let sculpted = operator.apply(&anatomy, &params);
             let res = synthesizer
-                .synthesize_with_stats(
+                .synthesize_with_stats_with_options(
                     &sculpted,
                     params.macros.time_stretch,
-                    params.output_gain_db,
-                    params.bypass_ceiling,
-                    mask,
+                    SynthesisOptions {
+                        output_gain_db: params.output_gain_db,
+                        bypass_ceiling: params.bypass_ceiling,
+                        mask,
+                        sub_clean: SubCleanLock {
+                            cutoff_hz: params.psycho.sub_clean_cutoff_hz,
+                            strength: params.effective_sub_lock(),
+                        },
+                    },
                     None,
                 )
                 .ok_or_else(|| CliError::runtime("synthesis cancelled unexpectedly", None))?;
@@ -4161,14 +4174,14 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
     } else if !quiet {
         for r in &results {
             out_println!(
-                "Sculpted '{}' -> '{}' ({}, {:.3} s, RMS {:.2} dBFS, Peak {:.2} dBFS [pre-ceil {:.2} dBFS], Crest {:.2} dB, clipped={}, over0={}, limited={}, layers Body {:.1}%/Hits {:.1}%/Dust {:.1}%, {} ms)",
+                "Sculpted '{}' -> '{}' ({}, {:.3} s · Peak {:.2} dBFS (before limiter {:.2} dBFS) · RMS {:.2} dBFS · Punch (Crest) {:.2} dB · Clipped: {} · Over 0 dBFS: {} · Limited: {} · Body {:.1}%/Hits {:.1}%/Dust {:.1}% · {} ms)",
                 r.input_label,
                 r.output_label,
                 bit_depth_label(bit_depth),
                 r.metrics.duration_sec,
-                r.metrics.rms_dbfs,
                 r.metrics.peak_dbfs,
                 r.pre_ceiling_peak_dbfs,
+                r.metrics.rms_dbfs,
                 r.metrics.crest_factor_db,
                 r.metrics.clipped_samples,
                 r.over_0dbfs_samples,
@@ -4185,9 +4198,18 @@ fn cmd_sculpt(args: &[String]) -> Result<(), CliError> {
             }
         }
         if results.len() == 1 {
+            #[cfg(target_os = "macos")]
+            let player_hint = "afplay / your audio player";
+            #[cfg(target_os = "linux")]
+            let player_hint = "aplay / xdg-open / your audio player";
+            #[cfg(target_os = "windows")]
+            let player_hint = "start / your audio player";
+            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+            let player_hint = "your audio player";
             out_println!(
-                "Tip: audition '{}' with afplay / your audio player, or drag it into your DAW.",
-                results[0].output_label
+                "Tip: audition '{}' with {}, or drag it into your DAW.",
+                results[0].output_label,
+                player_hint
             );
         }
     }
@@ -4696,12 +4718,18 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
      -> Result<ChimeraJobResult, CliError> {
         let sculpted = operator.apply(&composed, &params);
         let res = synthesizer
-            .synthesize_with_stats(
+            .synthesize_with_stats_with_options(
                 &sculpted,
                 params.macros.time_stretch,
-                params.output_gain_db,
-                params.bypass_ceiling,
-                mask,
+                SynthesisOptions {
+                    output_gain_db: params.output_gain_db,
+                    bypass_ceiling: params.bypass_ceiling,
+                    mask,
+                    sub_clean: SubCleanLock {
+                        cutoff_hz: params.psycho.sub_clean_cutoff_hz,
+                        strength: params.effective_sub_lock(),
+                    },
+                },
                 None,
             )
             .ok_or_else(|| CliError::runtime("synthesis cancelled unexpectedly", None))?;
@@ -5036,15 +5064,15 @@ fn cmd_chimera(args: &[String]) -> Result<(), CliError> {
     } else if !quiet {
         for r in &results {
             out_println!(
-                "Chimera '{}' x '{}' -> '{}' ({}, {:.3} s, RMS {:.2} dBFS, Peak {:.2} dBFS [pre-ceil {:.2} dBFS], Crest {:.2} dB, clipped={}, over0={}, limited={}, layers Body {:.1}%/Hits {:.1}%/Dust {:.1}%, {} ms)",
+                "Chimera '{}' x '{}' -> '{}' ({}, {:.3} s · Peak {:.2} dBFS (before limiter {:.2} dBFS) · RMS {:.2} dBFS · Punch (Crest) {:.2} dB · Clipped: {} · Over 0 dBFS: {} · Limited: {} · Body {:.1}%/Hits {:.1}%/Dust {:.1}% · {} ms)",
                 r.host_label,
                 r.donor_label,
                 r.output_label,
                 bit_depth_label(bit_depth),
                 r.metrics.duration_sec,
-                r.metrics.rms_dbfs,
                 r.metrics.peak_dbfs,
                 r.pre_ceiling_peak_dbfs,
+                r.metrics.rms_dbfs,
                 r.metrics.crest_factor_db,
                 r.metrics.clipped_samples,
                 r.over_0dbfs_samples,
@@ -6828,12 +6856,18 @@ fn cmd_demo(args: &[String]) -> Result<(), CliError> {
                 let t0 = Instant::now();
                 let sculpted = op_ref.apply(anat, &spec.params);
                 let res = syn_ref
-                    .synthesize_with_stats(
+                    .synthesize_with_stats_with_options(
                         &sculpted,
                         spec.params.macros.time_stretch,
-                        spec.params.output_gain_db,
-                        spec.params.bypass_ceiling,
-                        LayerMask::default(),
+                        SynthesisOptions {
+                            output_gain_db: spec.params.output_gain_db,
+                            bypass_ceiling: spec.params.bypass_ceiling,
+                            mask: LayerMask::default(),
+                            sub_clean: SubCleanLock {
+                                cutoff_hz: spec.params.psycho.sub_clean_cutoff_hz,
+                                strength: spec.params.effective_sub_lock(),
+                            },
+                        },
                         None,
                     )
                     .ok_or_else(|| CliError::runtime("demo synthesis failed unexpectedly", None))?;
@@ -6875,12 +6909,18 @@ fn cmd_demo(args: &[String]) -> Result<(), CliError> {
                 })?;
             let sculpted = op_ref.apply(&composed, &recipe.params);
             let res = syn_ref
-                .synthesize_with_stats(
+                .synthesize_with_stats_with_options(
                     &sculpted,
                     recipe.params.macros.time_stretch,
-                    recipe.params.output_gain_db,
-                    recipe.params.bypass_ceiling,
-                    LayerMask::default(),
+                    SynthesisOptions {
+                        output_gain_db: recipe.params.output_gain_db,
+                        bypass_ceiling: recipe.params.bypass_ceiling,
+                        mask: LayerMask::default(),
+                        sub_clean: SubCleanLock {
+                            cutoff_hz: recipe.params.psycho.sub_clean_cutoff_hz,
+                            strength: recipe.params.effective_sub_lock(),
+                        },
+                    },
                     None,
                 )
                 .ok_or_else(|| {
@@ -7315,12 +7355,18 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
             let sculpted = operator.apply(&anatomy, &preset.params);
             let t_syn = Instant::now();
             let res = synthesizer
-                .synthesize_with_stats(
+                .synthesize_with_stats_with_options(
                     &sculpted,
                     preset.params.macros.time_stretch,
-                    preset.params.output_gain_db,
-                    preset.params.bypass_ceiling,
-                    LayerMask::default(),
+                    SynthesisOptions {
+                        output_gain_db: preset.params.output_gain_db,
+                        bypass_ceiling: preset.params.bypass_ceiling,
+                        mask: LayerMask::default(),
+                        sub_clean: SubCleanLock {
+                            cutoff_hz: preset.params.psycho.sub_clean_cutoff_hz,
+                            strength: preset.params.effective_sub_lock(),
+                        },
+                    },
                     None,
                 )
                 .ok_or_else(|| CliError::runtime("synthesis failed unexpectedly", None))?;
@@ -7486,7 +7532,20 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         let locked = operator.apply(&composed, &sub_lock_params);
         let t_syn = Instant::now();
         let res = synthesizer
-            .synthesize_with_stats(&locked, 1.0, 0.0, false, LayerMask::default(), None)
+            .synthesize_with_stats_with_options(
+                &locked,
+                sub_lock_params.macros.time_stretch,
+                SynthesisOptions {
+                    output_gain_db: sub_lock_params.output_gain_db,
+                    bypass_ceiling: sub_lock_params.bypass_ceiling,
+                    mask: LayerMask::default(),
+                    sub_clean: SubCleanLock {
+                        cutoff_hz: sub_lock_params.psycho.sub_clean_cutoff_hz,
+                        strength: sub_lock_params.effective_sub_lock(),
+                    },
+                },
+                None,
+            )
             .ok_or_else(|| CliError::runtime("synthesis failed unexpectedly", None))?;
         let synthesize_ms = t_syn.elapsed().as_millis();
         let render_ms = t0.elapsed().as_millis();
@@ -7541,12 +7600,18 @@ fn cmd_torture_suite(args: &[String]) -> Result<(), CliError> {
         let sculpted = operator.apply(host, &extreme_spec.params);
         let t_syn = Instant::now();
         let res = synthesizer
-            .synthesize_with_stats(
+            .synthesize_with_stats_with_options(
                 &sculpted,
                 extreme_spec.params.macros.time_stretch,
-                extreme_spec.params.output_gain_db,
-                extreme_spec.params.bypass_ceiling,
-                LayerMask::default(),
+                SynthesisOptions {
+                    output_gain_db: extreme_spec.params.output_gain_db,
+                    bypass_ceiling: extreme_spec.params.bypass_ceiling,
+                    mask: LayerMask::default(),
+                    sub_clean: SubCleanLock {
+                        cutoff_hz: extreme_spec.params.psycho.sub_clean_cutoff_hz,
+                        strength: extreme_spec.params.effective_sub_lock(),
+                    },
+                },
                 None,
             )
             .ok_or_else(|| CliError::runtime("synthesis failed unexpectedly", None))?;

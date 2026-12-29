@@ -50,7 +50,7 @@ sacredwaves serve --open
 sacredwaves demo
 ```
 
-**How to Listen:** Audition `lofi.wav` or `exports/demo_showcase/*.wav` directly (`afplay lofi.wav` on macOS, `aplay lofi.wav` / `xdg-open lofi.wav` on Linux), drag into any DAW (Ableton/Logic/Reaper), or press `Space` inside `sacredwaves serve --open`.
+**How to Listen:** Audition `lofi.wav` or `exports/demo_showcase/*.wav` directly (`afplay lofi.wav` on macOS, `aplay lofi.wav` / `xdg-open lofi.wav` on Linux, `start lofi.wav` on Windows), drag into any DAW (Ableton/Logic/Reaper), or press `Space` inside `sacredwaves serve --open`.
 
 Optional: export `SACREDWAVES_FIXTURES_DIR=/path/to/samples` to surface your own `.wav`/`.m4a`/`.mp4`/`.flac`/`.aif`/`.aiff`/`.mp3`/`.caf`/`.ogg`/`.opus`/`.aac` files alongside `demo:corner1..4` in the Workbench and `torture-suite`.
 

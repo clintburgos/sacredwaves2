@@ -1349,6 +1349,25 @@ textarea::placeholder {
   padding-top: 4px;
 }
 
+.preset-lbl-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 108px;
+  padding-top: 4px;
+}
+
+.preset-lbl-col .preset-lbl {
+  min-width: 0;
+  padding-top: 0;
+}
+
+.preset-hint {
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.2;
+}
+
 .preset-buttons {
   display: flex;
   flex-wrap: wrap;
@@ -1477,6 +1496,25 @@ textarea::placeholder {
 
 .chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) .s-val {
   color: #93c5fd;
+}
+
+.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-head label,
+.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-val {
+  color: var(--muted-dim);
+}
+
+.chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type="range"]::-webkit-slider-thumb,
+.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type="range"]::-webkit-slider-thumb {
+  background: #64748b;
+  border: 2px solid #090c12;
+  box-shadow: none;
+}
+
+.chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type="range"]::-moz-range-thumb,
+.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type="range"]::-moz-range-thumb {
+  background: #64748b;
+  border: 2px solid #090c12;
+  box-shadow: none;
 }
 
 .chamber-panel.is-bypassed > .sliders-list > .ceiling-check {
@@ -1739,8 +1777,22 @@ input[type="range"]:disabled::-webkit-slider-thumb {
   cursor: not-allowed;
 }
 
+.slider-row.is-modified input[type="range"]:disabled::-webkit-slider-thumb {
+  background: #64748b;
+  border: 2px solid #090c12;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
 input[type="range"]:disabled::-moz-range-thumb {
   background: #7b8ea8;
+  border: 2px solid #090c12;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.slider-row.is-modified input[type="range"]:disabled::-moz-range-thumb {
+  background: #64748b;
   border: 2px solid #090c12;
   box-shadow: none;
   cursor: not-allowed;
@@ -2027,7 +2079,7 @@ kbd {
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
-    font-size: 0.78rem;
+    font-size: 11px;
     line-height: 1.25;
   }
   .topbar-controls {

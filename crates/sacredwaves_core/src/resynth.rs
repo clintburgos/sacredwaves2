@@ -112,6 +112,37 @@ fn compensate_warmth_channels(
     }
 }
 
+/// Stage 3 Sub-Bass Lock configuration protecting `< cutoff_hz` tonal partials from Stage 4 warmth saturation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SubCleanLock {
+    /// Frequency cutoff in Hz below which Stage 4 warmth drive is attenuated (default `100.0`).
+    pub cutoff_hz: f64,
+    /// Normalized `[0.0, 1.0]` lock strength scaling warmth drive by `(1.0 - strength)` (default `0.0`).
+    pub strength: f64,
+}
+
+impl Default for SubCleanLock {
+    fn default() -> Self {
+        Self {
+            cutoff_hz: 100.0,
+            strength: 0.0,
+        }
+    }
+}
+
+/// Resynthesis output and protection options for `PhaseCoherentSynthesizer::synthesize_with_stats_with_options`.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct SynthesisOptions {
+    /// Master output gain trim in dB, clamped to `[-36.0, 24.0]` (default `0.0`).
+    pub output_gain_db: f64,
+    /// When `true`, skips the `0.9999` soft ceiling limiter (default `false`).
+    pub bypass_ceiling: bool,
+    /// Non-destructive layer enable mask for solo/mute auditioning and stem export.
+    pub mask: LayerMask,
+    /// Stage 3 Sub-Bass Lock configuration protecting `< cutoff_hz` tonal partials from Stage 4 warmth.
+    pub sub_clean: SubCleanLock,
+}
+
 /// Synthesizes the tonal partial-track layer via sample-by-sample onset-locked phase integration.
 /// Applies `apply_audio_warmth` to each individual partial waveform before summing across partials.
 pub fn synthesize_tonal_layer(
@@ -122,14 +153,41 @@ pub fn synthesize_tonal_layer(
     time_stretch: f64,
     warmth: LayerWarmthState,
 ) -> Vec<Vec<f64>> {
-    synthesize_tonal_layer_cancellable(
+    synthesize_tonal_layer_with_sub_clean(
         tonal,
         grid,
         total_samples,
         num_channels,
         time_stretch,
         warmth,
+        SubCleanLock::default(),
+    )
+}
+
+/// Synthesizes the tonal partial-track layer via sample-by-sample onset-locked phase integration
+/// while scaling Stage 4 warmth drive by `(1.0 - sub_clean.strength)` on partials below `sub_clean.cutoff_hz`.
+///
+/// Non-finite `sub_clean.cutoff_hz` values default to `100.0` Hz (clamped to `>= 0.0`), and
+/// `sub_clean.strength` is clamped to `[0.0, 1.0]` (non-finite defaults to `0.0`). When
+/// `sub_clean.strength >= 1.0`, partials strictly below `sub_clean.cutoff_hz` bypass warmth
+/// saturation, DC-blocking, and RMS makeup compensation completely.
+pub fn synthesize_tonal_layer_with_sub_clean(
+    tonal: &TonalLayer,
+    grid: &EarGrid,
+    total_samples: usize,
+    num_channels: usize,
+    time_stretch: f64,
+    warmth: LayerWarmthState,
+    sub_clean: SubCleanLock,
+) -> Vec<Vec<f64>> {
+    synthesize_tonal_layer_cancellable(
+        tonal,
+        grid,
+        total_samples,
+        num_channels,
+        time_stretch,
         None,
+        (warmth, sub_clean),
     )
     .unwrap_or_default()
 }
@@ -140,9 +198,10 @@ fn synthesize_tonal_layer_cancellable(
     total_samples: usize,
     num_channels: usize,
     time_stretch: f64,
-    warmth: LayerWarmthState,
     cancel: Option<(&AtomicU64, u64)>,
+    warmth_and_sub_clean: (LayerWarmthState, SubCleanLock),
 ) -> Option<Vec<Vec<f64>>> {
+    let (warmth, sub_clean_cfg) = warmth_and_sub_clean;
     let mut out = vec![vec![0.0; total_samples]; num_channels];
     if total_samples == 0 || num_channels == 0 {
         return Some(out);
@@ -157,12 +216,23 @@ fn synthesize_tonal_layer_cancellable(
     };
     let nyquist = 0.5 * sr;
     let aa_start = 0.45 * sr;
+    let sub_clean = if sub_clean_cfg.strength.is_finite() {
+        sub_clean_cfg.strength.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cutoff_hz = if sub_clean_cfg.cutoff_hz.is_finite() {
+        sub_clean_cfg.cutoff_hz.max(0.0)
+    } else {
+        100.0
+    };
     let has_warmth = warmth.drive.is_finite() && warmth.drive > 0.0;
     let mut pre_out = if has_warmth {
         vec![vec![0.0; total_samples]; num_channels]
     } else {
         Vec::new()
     };
+    let mut clean_out: Vec<Vec<f64>> = Vec::new();
 
     for track in &tonal.tracks {
         if is_cancelled(cancel) {
@@ -280,12 +350,26 @@ fn synthesize_tonal_layer_cancellable(
 
             let raw_sample = amp_total * aa_gain * fade * phase.cos();
             if has_warmth {
-                if raw_sample.is_finite() {
-                    pre_out[track.channel][n] += raw_sample;
-                }
-                let warped = apply_audio_warmth(warmth.drive, warmth.asymmetry, raw_sample);
-                if warped.is_finite() {
-                    *out_slot += warped;
+                let eff_drive = if sub_clean > 0.0 && freq_hz.is_finite() && freq_hz < cutoff_hz {
+                    warmth.drive * (1.0 - sub_clean)
+                } else {
+                    warmth.drive
+                };
+                if eff_drive <= 0.0 {
+                    if raw_sample.is_finite() {
+                        if clean_out.is_empty() {
+                            clean_out = vec![vec![0.0; total_samples]; num_channels];
+                        }
+                        clean_out[track.channel][n] += raw_sample;
+                    }
+                } else {
+                    if raw_sample.is_finite() {
+                        pre_out[track.channel][n] += raw_sample;
+                    }
+                    let warped = apply_audio_warmth(eff_drive, warmth.asymmetry, raw_sample);
+                    if warped.is_finite() {
+                        *out_slot += warped;
+                    }
                 }
             } else if raw_sample.is_finite() {
                 *out_slot += raw_sample;
@@ -296,6 +380,13 @@ fn synthesize_tonal_layer_cancellable(
 
     if has_warmth {
         compensate_warmth_channels(&pre_out, &mut out, warmth, grid.sample_rate);
+        if !clean_out.is_empty() {
+            for (out_ch, clean_ch) in out.iter_mut().zip(clean_out.iter()) {
+                for (out_slot, &clean_val) in out_ch.iter_mut().zip(clean_ch.iter()) {
+                    *out_slot += clean_val;
+                }
+            }
+        }
     }
 
     Some(out)
@@ -874,15 +965,17 @@ impl PhaseCoherentSynthesizer {
         params: &SculptParams,
         mask: LayerMask,
     ) -> SynthesizeResult {
-        self.synthesize_with_stats(
-            anatomy,
-            params.macros.time_stretch,
-            params.output_gain_db,
-            params.bypass_ceiling,
+        let options = SynthesisOptions {
+            output_gain_db: params.output_gain_db,
+            bypass_ceiling: params.bypass_ceiling,
             mask,
-            None,
-        )
-        .expect("uncancelled synthesis cannot return None")
+            sub_clean: SubCleanLock {
+                cutoff_hz: params.psycho.sub_clean_cutoff_hz,
+                strength: params.effective_sub_lock(),
+            },
+        };
+        self.synthesize_with_stats_with_options(anatomy, params.macros.time_stretch, options, None)
+            .expect("uncancelled synthesis cannot return None")
     }
 
     /// Synthesizes `anatomy` with optional layer masking, output gain trim, ceiling bypass, and cancellation token.
@@ -895,17 +988,37 @@ impl PhaseCoherentSynthesizer {
         mask: LayerMask,
         cancel: Option<(&AtomicU64, u64)>,
     ) -> Option<SynthesizeResult> {
+        let options = SynthesisOptions {
+            output_gain_db,
+            bypass_ceiling,
+            mask,
+            sub_clean: SubCleanLock::default(),
+        };
+        self.synthesize_with_stats_with_options(anatomy, time_stretch, options, cancel)
+    }
+
+    /// Synthesizes `anatomy` with `SynthesisOptions` (layer mask, output gain trim, ceiling bypass,
+    /// and Stage 3 Sub-Bass Lock warmth protection) and an optional cancellation token.
+    pub fn synthesize_with_stats_with_options(
+        &self,
+        anatomy: &SoundAnatomy,
+        time_stretch: f64,
+        options: SynthesisOptions,
+        cancel: Option<(&AtomicU64, u64)>,
+    ) -> Option<SynthesizeResult> {
         let stretch = if time_stretch.is_finite() {
             time_stretch.clamp(0.05, 12.0)
         } else {
             1.0
         };
-        let gain_db = if output_gain_db.is_finite() {
-            output_gain_db.clamp(-36.0, 24.0)
+        let gain_db = if options.output_gain_db.is_finite() {
+            options.output_gain_db.clamp(-36.0, 24.0)
         } else {
             0.0
         };
         let out_gain = 10.0_f64.powf(gain_db / 20.0);
+        let mask = options.mask;
+        let bypass_ceiling = options.bypass_ceiling;
 
         let out_samples = ((anatomy.total_samples as f64) * stretch).round().max(0.0) as usize;
         let num_channels = anatomy.num_channels.max(1);
@@ -935,8 +1048,8 @@ impl PhaseCoherentSynthesizer {
                 out_samples,
                 num_channels,
                 stretch,
-                anatomy.tonal_warmth,
                 cancel,
+                (anatomy.tonal_warmth, options.sub_clean),
             )?
         } else {
             vec![vec![0.0; out_samples]; num_channels]
@@ -1409,5 +1522,181 @@ mod tests {
             rms_delta_db.abs() < 1.0,
             "asymmetric warmth shifted RMS by {rms_delta_db:.2} dB"
         );
+    }
+
+    #[test]
+    fn sub_bass_lock_scales_warmth_drive_and_bypasses_compensation_at_full_lock() {
+        let sr = 48_000;
+        let grid = dummy_grid(sr);
+        let len = 8192;
+        let make_track = |id: u64, freq_hz: f64, amp: f64| PartialTrack {
+            id,
+            channel: 0,
+            onset_frame: 0,
+            onset_phase: 0.0,
+            points: (0..20)
+                .map(|f| PartialPoint {
+                    frame: f,
+                    erb_smooth: erb_from_hz(freq_hz),
+                    erb_drift: 0.0,
+                    amp_smooth: amp,
+                    amp_drift: 0.0,
+                    inst_phase: 0.0,
+                })
+                .collect(),
+        };
+
+        // 1. Sub-only (< 100 Hz) with 100% Sub-Bass Lock is bit-exact to zero warmth
+        //    (no warmth distortion, no 7 Hz DC-blocker, no RMS makeup gain).
+        let sub_only = TonalLayer {
+            tracks: vec![make_track(1, 55.0, 0.7)],
+        };
+        let warmth = LayerWarmthState {
+            drive: 3.0,
+            asymmetry: -0.7,
+        };
+        let un_warmed = synthesize_tonal_layer_with_sub_clean(
+            &sub_only,
+            &grid,
+            len,
+            1,
+            1.0,
+            LayerWarmthState::default(),
+            SubCleanLock::default(),
+        );
+        let locked_sub = synthesize_tonal_layer_with_sub_clean(
+            &sub_only,
+            &grid,
+            len,
+            1,
+            1.0,
+            warmth,
+            SubCleanLock {
+                cutoff_hz: 100.0,
+                strength: 1.0,
+            },
+        );
+        assert_eq!(
+            locked_sub, un_warmed,
+            "100% Sub-Bass Lock must leave < cutoff_hz sub-bass bit-identical to un-warmed output"
+        );
+
+        // 2. Partials at >= cutoff_hz (both 100.0 Hz boundary and 440.0 Hz) saturate identically
+        //    whether sub_clean.strength is 0.0 or 1.0.
+        for &upper_hz in &[100.0, 440.0] {
+            let upper_only = TonalLayer {
+                tracks: vec![make_track(2, upper_hz, 0.7)],
+            };
+            let upper_unlocked = synthesize_tonal_layer_with_sub_clean(
+                &upper_only,
+                &grid,
+                len,
+                1,
+                1.0,
+                warmth,
+                SubCleanLock::default(),
+            );
+            let upper_locked = synthesize_tonal_layer_with_sub_clean(
+                &upper_only,
+                &grid,
+                len,
+                1,
+                1.0,
+                warmth,
+                SubCleanLock {
+                    cutoff_hz: 100.0,
+                    strength: 1.0,
+                },
+            );
+            assert_eq!(
+                upper_locked, upper_unlocked,
+                ">= cutoff_hz partial ({upper_hz} Hz) must saturate identically at 100% Sub-Bass Lock"
+            );
+            let upper_clean = synthesize_tonal_layer_with_sub_clean(
+                &upper_only,
+                &grid,
+                len,
+                1,
+                1.0,
+                LayerWarmthState::default(),
+                SubCleanLock::default(),
+            );
+            let max_diff = upper_locked[0]
+                .iter()
+                .zip(&upper_clean[0])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_diff > 1e-3,
+                "expected >= cutoff_hz partial ({upper_hz} Hz) to saturate, max_diff={max_diff}"
+            );
+        }
+
+        // 3. sub_clean.strength = 0.5 scales < cutoff_hz drive by 0.5.
+        let half_locked = synthesize_tonal_layer_with_sub_clean(
+            &sub_only,
+            &grid,
+            len,
+            1,
+            1.0,
+            warmth,
+            SubCleanLock {
+                cutoff_hz: 100.0,
+                strength: 0.5,
+            },
+        );
+        let half_drive_warmth = LayerWarmthState {
+            drive: warmth.drive * 0.5,
+            asymmetry: warmth.asymmetry,
+        };
+        let half_drive_ref = synthesize_tonal_layer_with_sub_clean(
+            &sub_only,
+            &grid,
+            len,
+            1,
+            1.0,
+            half_drive_warmth,
+            SubCleanLock::default(),
+        );
+        assert_eq!(
+            half_locked, half_drive_ref,
+            "sub_clean.strength = 0.5 must scale < cutoff_hz drive by 0.5"
+        );
+
+        // 4. PhaseCoherentSynthesizer::synthesize_with_stats_with_options honors SubCleanLock.
+        let fb = CosineEarFilterbank::new(sr, 2048, 512, 48);
+        let sub_anatomy = SoundAnatomy {
+            sample_rate: sr,
+            num_channels: 1,
+            total_samples: len,
+            grid: fb.grid().clone(),
+            tonal: sub_only,
+            transients: TransientLayer { events: vec![] },
+            dust: DustLayer {
+                num_frames: 20,
+                orig_band_envelopes: vec![vec![vec![0.0; 20]; 48]],
+                band_envelopes: vec![vec![vec![0.0; 20]; 48]],
+                raw_residual: vec![vec![0.0; len]],
+            },
+            tonal_warmth: warmth,
+            transient_warmth: LayerWarmthState::default(),
+            dust_warmth: LayerWarmthState::default(),
+        };
+        let syn = PhaseCoherentSynthesizer::new();
+        let res_locked = syn
+            .synthesize_with_stats_with_options(
+                &sub_anatomy,
+                1.0,
+                SynthesisOptions {
+                    sub_clean: SubCleanLock {
+                        cutoff_hz: 100.0,
+                        strength: 1.0,
+                    },
+                    ..SynthesisOptions::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(res_locked.audio.channels, un_warmed);
     }
 }

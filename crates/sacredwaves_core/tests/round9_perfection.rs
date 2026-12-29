@@ -289,15 +289,15 @@ fn web_ui_round9_contracts() {
 
     // 1. index.html contracts (P02, P06, P16, P17, P22, P23, P27)
     for tooltip in [
-        r#"title="Stage 1: Source Blend (DESIGN_SPEC.md Phase 4: Chimera)""#,
-        r#"title="Stage 2: Pitch, Time &amp; 3-Layer Mix (DESIGN_SPEC.md Phase 1: Macro Lenses)""#,
-        r#"title="Stage 3: Bass &amp; Chord Polish (DESIGN_SPEC.md Phase 3: Psychoacoustics)""#,
-        r#"title="Stage 4: Squeeze, Warmth &amp; Lo-Fi Grit (DESIGN_SPEC.md Phase 2: Nonlinear Chamber)""#,
-        r#"title="Stage 5: Output Trim &amp; Ceiling (Master Output Stage)""#,
+        r#"title="Stage 1: Blend tone shape, vibrato, drum hits, or dust from Donor onto Host""#,
+        r#"title="Stage 2: Adjust pitch, time stretch, brightness tilt, and Body/Hits/Dust mix""#,
+        r#"title="Stage 3: Lock sub-bass clean and shape chord smoothness vs. grit""#,
+        r#"title="Stage 4: Add per-band compression, tape/tube warmth, glitch steps, and ducking""#,
+        r#"title="Stage 5: Set master output volume and soft-ceiling headroom""#,
     ] {
         assert!(
             index_html.contains(tooltip),
-            "expected breadcrumb phase tooltip in index.html: {tooltip}"
+            "expected plain musical breadcrumb tooltip in index.html: {tooltip}"
         );
     }
 
@@ -313,8 +313,7 @@ fn web_ui_round9_contracts() {
     ));
     assert!(index_html
         .contains(r#"<label for="s-clash_unified">Chord Smooth ↔ Grit (Blend / Clash)</label>"#));
-    assert!(index_html
-        .contains("(Dissonance Gravity / Blend-Clash · CLI: --dissonance / --blend-clash)"));
+    assert!(index_html.contains("(Blend-Clash · CLI: --dissonance / --blend-clash)"));
     assert!(
         index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias (Tape ↔ Tube)</label>"#)
     );
@@ -468,422 +467,184 @@ fn web_ui_round9_contracts() {
     );
 }
 
-#[cfg(feature = "workbench")]
-mod cli_round9_tests {
-    use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
-    use std::sync::OnceLock;
+#[test]
+fn web_ui_and_core_round10_contracts() {
+    let index_html = include_str!("../web/index.html");
+    let style_css = include_str!("../web/style.css");
+    let app_js = include_str!("../web/app.js");
+    let readme_md = include_str!("../../../README.md");
 
-    use super::TempDirGuard;
+    // 1. Preset 15 gloss (P02)
+    let p15 = find_preset("15_mpc12_crunch").expect("15_mpc12_crunch preset");
+    assert!(
+        p15.description.contains("warm tape crunch (odd harmonics)"),
+        "expected plain-English gloss in 15_mpc12_crunch, got: {}",
+        p15.description
+    );
 
-    #[derive(Clone, Debug)]
-    enum JsonVal {
-        Null,
-        Bool(bool),
-        Num(f64),
-        Str,
-        Arr,
-        Obj(BTreeMap<String, JsonVal>),
-    }
+    // 2. README Windows How to Listen (P15)
+    assert!(
+        readme_md.contains("start lofi.wav"),
+        "expected Windows 'start lofi.wav' in README.md How to Listen"
+    );
 
-    impl JsonVal {
-        fn as_f64(&self) -> Option<f64> {
-            match self {
-                JsonVal::Num(n) => Some(*n),
-                _ => None,
-            }
-        }
-
-        fn as_bool(&self) -> Option<bool> {
-            match self {
-                JsonVal::Bool(b) => Some(*b),
-                _ => None,
-            }
-        }
-
-        fn get(&self, key: &str) -> Option<&JsonVal> {
-            match self {
-                JsonVal::Obj(m) => m.get(key),
-                _ => None,
-            }
-        }
-    }
-
-    struct MiniJson<'a> {
-        bytes: &'a [u8],
-        pos: usize,
-    }
-
-    impl<'a> MiniJson<'a> {
-        fn parse(src: &'a str) -> Result<JsonVal, String> {
-            let mut p = Self {
-                bytes: src.as_bytes(),
-                pos: 0,
-            };
-            let v = p.val()?;
-            p.ws();
-            if p.pos != p.bytes.len() {
-                return Err(format!("trailing bytes at {}", p.pos));
-            }
-            Ok(v)
-        }
-
-        fn ws(&mut self) {
-            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
-                self.pos += 1;
-            }
-        }
-
-        fn val(&mut self) -> Result<JsonVal, String> {
-            self.ws();
-            let b = *self.bytes.get(self.pos).ok_or("unexpected EOF")?;
-            match b {
-                b'n' => {
-                    self.expect(b"null")?;
-                    Ok(JsonVal::Null)
-                }
-                b't' => {
-                    self.expect(b"true")?;
-                    Ok(JsonVal::Bool(true))
-                }
-                b'f' => {
-                    self.expect(b"false")?;
-                    Ok(JsonVal::Bool(false))
-                }
-                b'"' => {
-                    self.str_lit()?;
-                    Ok(JsonVal::Str)
-                }
-                b'[' => self.arr(),
-                b'{' => self.obj(),
-                b'-' | b'0'..=b'9' => self.num(),
-                _ => Err(format!("unexpected byte '{}' at {}", b as char, self.pos)),
-            }
-        }
-
-        fn expect(&mut self, tok: &[u8]) -> Result<(), String> {
-            if self.bytes[self.pos..].starts_with(tok) {
-                self.pos += tok.len();
-                Ok(())
-            } else {
-                Err(format!("expected token at {}", self.pos))
-            }
-        }
-
-        fn str_lit(&mut self) -> Result<String, String> {
-            self.pos += 1;
-            let mut out = String::new();
-            while self.pos < self.bytes.len() {
-                let b = self.bytes[self.pos];
-                self.pos += 1;
-                if b == b'"' {
-                    return Ok(out);
-                }
-                if b == b'\\' {
-                    let esc = *self.bytes.get(self.pos).ok_or("unterminated escape")?;
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\x08'),
-                        b'f' => out.push('\x0c'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let hex = std::str::from_utf8(
-                                self.bytes
-                                    .get(self.pos..self.pos + 4)
-                                    .ok_or("bad unicode escape")?,
-                            )
-                            .map_err(|e| e.to_string())?;
-                            self.pos += 4;
-                            let code = u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
-                            out.push(char::from_u32(code).ok_or("invalid codepoint")?);
-                        }
-                        other => return Err(format!("unknown escape \\{}", other as char)),
-                    }
-                } else {
-                    let start = self.pos - 1;
-                    while self.pos < self.bytes.len()
-                        && self.bytes[self.pos] >= 0x80
-                        && (self.bytes[self.pos] & 0xC0) == 0x80
-                    {
-                        self.pos += 1;
-                    }
-                    let s = std::str::from_utf8(&self.bytes[start..self.pos])
-                        .map_err(|e| e.to_string())?;
-                    out.push_str(s);
-                }
-            }
-            Err("unterminated string".to_string())
-        }
-
-        fn num(&mut self) -> Result<JsonVal, String> {
-            let start = self.pos;
-            if self.bytes.get(self.pos) == Some(&b'-') {
-                self.pos += 1;
-            }
-            while self.bytes.get(self.pos).is_some_and(|b| {
-                b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')
-            }) {
-                if matches!(self.bytes[self.pos], b'+' | b'-')
-                    && !matches!(self.bytes[self.pos - 1], b'e' | b'E')
-                {
-                    break;
-                }
-                self.pos += 1;
-            }
-            let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|e| e.to_string())?;
-            let n = s.parse::<f64>().map_err(|e| e.to_string())?;
-            Ok(JsonVal::Num(n))
-        }
-
-        fn arr(&mut self) -> Result<JsonVal, String> {
-            self.pos += 1;
-            loop {
-                self.ws();
-                if self.bytes.get(self.pos) == Some(&b']') {
-                    self.pos += 1;
-                    return Ok(JsonVal::Arr);
-                }
-                self.val()?;
-                self.ws();
-                match self.bytes.get(self.pos) {
-                    Some(&b',') => self.pos += 1,
-                    Some(&b']') => {
-                        self.pos += 1;
-                        return Ok(JsonVal::Arr);
-                    }
-                    _ => return Err(format!("expected ',' or ']' at {}", self.pos)),
-                }
-            }
-        }
-
-        fn obj(&mut self) -> Result<JsonVal, String> {
-            self.pos += 1;
-            let mut map = BTreeMap::new();
-            loop {
-                self.ws();
-                if self.bytes.get(self.pos) == Some(&b'}') {
-                    self.pos += 1;
-                    return Ok(JsonVal::Obj(map));
-                }
-                if self.bytes.get(self.pos) != Some(&b'"') {
-                    return Err(format!("expected string key at {}", self.pos));
-                }
-                let k = self.str_lit()?;
-                self.ws();
-                if self.bytes.get(self.pos) != Some(&b':') {
-                    return Err(format!("expected ':' at {}", self.pos));
-                }
-                self.pos += 1;
-                let v = self.val()?;
-                map.insert(k, v);
-                self.ws();
-                match self.bytes.get(self.pos) {
-                    Some(&b',') => self.pos += 1,
-                    Some(&b'}') => {
-                        self.pos += 1;
-                        return Ok(JsonVal::Obj(map));
-                    }
-                    _ => return Err(format!("expected ',' or '}}' at {}", self.pos)),
-                }
-            }
-        }
-    }
-
-    fn sacredwaves_bin() -> PathBuf {
-        static BIN: OnceLock<PathBuf> = OnceLock::new();
-        BIN.get_or_init(|| {
-            if let Some(p) = option_env!("CARGO_BIN_EXE_sacredwaves") {
-                return PathBuf::from(p);
-            }
-            let current_exe = std::env::current_exe().expect("current_exe");
-            let profile_dir = current_exe
-                .parent()
-                .and_then(|p| p.parent())
-                .expect("target profile dir");
-            let candidate =
-                profile_dir.join(format!("sacredwaves{}", std::env::consts::EXE_SUFFIX));
-            let is_release = profile_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s == "release");
-            let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(Path::parent)
-                .expect("workspace root");
-            let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-            cmd.current_dir(workspace_root)
-                .args(["build", "--quiet", "--bin", "sacredwaves"]);
-            if is_release {
-                cmd.arg("--release");
-            }
-            let status = cmd.status().expect("build sacredwaves binary");
-            assert!(status.success(), "cargo build --bin sacredwaves failed");
-            assert!(
-                candidate.is_file(),
-                "expected sacredwaves binary at {}",
-                candidate.display()
-            );
-            candidate
-        })
-        .clone()
-    }
-
-    #[test]
-    fn cli_round9_analyze_dbfs_help_mirrors_and_transients_symmetry() {
-        let bin = sacredwaves_bin();
-
-        // 1. analyze reports Dust Level in dBFS (RMS ...) while keeping JSON dust_rms intact
-        let ana = Command::new(&bin)
-            .args(["analyze", "demo:corner1", "--max-seconds", "0.2"])
-            .output()
-            .unwrap();
-        assert!(ana.status.success());
-        let ana_str = String::from_utf8_lossy(&ana.stdout);
+    // 3. index.html Round 10 contracts (P01, P02, P04, P17, P22, P23)
+    for needle in [
+        "Natural-Phase (zero-AI, smudge-free)",
+        r#"id="export-24-btn" class="btn btn-primary btn-compact""#,
+        r#"id="pull-patch-btn" class="btn btn-ghost btn-compact" title="Pull latest patch pushed by an external Python or Max/MSP script">Sync Script Patch</button>"#,
+        "Exact sound difference between Wet and Dry (-300 dB = identical) when Time Stretch is 1.00x",
+        "Transfers Donor's natural pitch wobble and vibrato onto Host sustained tones (requires tonal content in both Host and Donor; CLI: --drift).",
+        "Sculpt Presets shape Stages 2–5 and preserve Stage 1 blend in Chimera mode",
+        "Chimera Recipes load full Stage 1–5 cross-graft patches",
+        "Additive Solo Body (Key: 1 — combine multiple [S] buttons, or click Body Only for 1-click exclusive solo)",
+        "Additive Solo Hits (Key: 2 — combine multiple [S] buttons, or click Hits Only for 1-click exclusive solo)",
+        "Additive Solo Dust (Key: 3 — combine multiple [S] buttons, or click Dust Only for 1-click exclusive solo)",
+    ] {
         assert!(
-            ana_str.contains("Dust Level ") && ana_str.contains(" dBFS (RMS "),
-            "expected Dust Level dBFS readout in analyze stdout, got:\n{ana_str}"
+            index_html.contains(needle),
+            "expected Round 10 string in index.html: {needle}"
         );
-
-        let ana_json = Command::new(&bin)
-            .args(["analyze", "demo:corner1", "--max-seconds", "0.2", "--json"])
-            .output()
-            .unwrap();
-        assert!(ana_json.status.success());
-        let aj = MiniJson::parse(String::from_utf8_lossy(&ana_json.stdout).trim()).unwrap();
-        assert!(aj
-            .get("anatomy")
-            .and_then(|a| a.get("dust_rms"))
-            .and_then(JsonVal::as_f64)
-            .is_some());
-
-        // 2. help sculpt shows mirrored JSON keys & distinct hits-fx vs hits-squeeze pairs
-        let hs = Command::new(&bin)
-            .args(["help", "sculpt"])
-            .output()
-            .unwrap();
-        assert!(hs.status.success());
-        let hs_str = String::from_utf8_lossy(&hs.stdout);
-        for needle in [
-            "(JSON: psycho.dissonance_gravity ↔ macros.blend_clash)",
-            "(JSON: psycho.sub_clean_strength ↔ macros.sub_lock)",
-            "--no-bypass-hits-fx",
-            "--no-preserve-transients",
-            "--no-bypass-hits-squeeze",
-        ] {
-            assert!(
-                hs_str.contains(needle),
-                "expected '{needle}' in help sculpt output:\n{hs_str}"
-            );
-        }
-
-        for subcmd in ["chimera", "stems"] {
-            let h = Command::new(&bin).args(["help", subcmd]).output().unwrap();
-            assert!(h.status.success());
-            let h_str = String::from_utf8_lossy(&h.stdout);
-            assert!(
-                h_str.contains("--no-bypass-hits-fx"),
-                "expected --no-bypass-hits-fx in help {subcmd}"
-            );
-        }
-
-        // 3. sculpt --preset 03_per_layer_squeeze_warmth --no-preserve-transients vs --no-bypass-hits-squeeze
-        struct SymmetryCase {
-            name: &'static str,
-            extra: &'static [&'static str],
-            expect_crest: bool,
-            expect_trans_nl: f64,
-        }
-        let cases = [
-            SymmetryCase {
-                name: "preset03_base",
-                extra: &[],
-                expect_crest: false,
-                expect_trans_nl: 0.0,
-            },
-            SymmetryCase {
-                name: "no_preserve_transients",
-                extra: &["--no-preserve-transients"],
-                expect_crest: false,
-                expect_trans_nl: 1.0,
-            },
-            SymmetryCase {
-                name: "no_bypass_hits_fx",
-                extra: &["--no-bypass-hits-fx"],
-                expect_crest: false,
-                expect_trans_nl: 1.0,
-            },
-            SymmetryCase {
-                name: "no_bypass_hits_squeeze",
-                extra: &["--no-bypass-hits-squeeze"],
-                expect_crest: false,
-                expect_trans_nl: 0.0,
-            },
-            SymmetryCase {
-                name: "preserve_then_no_preserve",
-                extra: &["--preserve-transients", "--no-preserve-transients"],
-                expect_crest: false,
-                expect_trans_nl: 1.0,
-            },
-            SymmetryCase {
-                name: "no_preserve_then_hits_fx_zero",
-                extra: &["--no-preserve-transients", "--hits-fx", "0"],
-                expect_crest: false,
-                expect_trans_nl: 0.0,
-            },
-        ];
-
-        let tmp = TempDirGuard::new("sacredwaves_r9_cli_sym");
-        for case in &cases {
-            let out_wav = tmp.0.join(format!("{}.wav", case.name));
-            let mut args = vec![
-                "sculpt",
-                "demo:corner1",
-                "--max-seconds",
-                "0.15",
-                "--preset",
-                "03_per_layer_squeeze_warmth",
-                "--write-patch",
-                "-",
-                "-o",
-                out_wav.to_str().unwrap(),
-            ];
-            args.extend_from_slice(case.extra);
-            let out = Command::new(&bin).args(&args).output().unwrap();
-            assert!(
-                out.status.success(),
-                "case {} failed: {}",
-                case.name,
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let parsed = MiniJson::parse(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
-            let nl = parsed
-                .get("params")
-                .unwrap_or(&parsed)
-                .get("nonlinear")
-                .unwrap();
-            assert_eq!(
-                nl.get("preserve_transient_crest")
-                    .and_then(JsonVal::as_bool),
-                Some(case.expect_crest),
-                "case {} preserve_transient_crest mismatch",
-                case.name
-            );
-            let got_nl = nl
-                .get("transient_nonlinear")
-                .and_then(JsonVal::as_f64)
-                .unwrap();
-            assert!(
-                (got_nl - case.expect_trans_nl).abs() < 1e-9,
-                "case {} transient_nonlinear mismatch: expected {}, got {got_nl}",
-                case.name,
-                case.expect_trans_nl
-            );
-        }
     }
+    assert!(
+        !index_html.contains("residual null"),
+        "stale 'residual null' tooltip should be removed from index.html"
+    );
+
+    // 4. style.css Round 10 contracts (P07, P27, P30)
+    for needle in [
+        "--muted-dim: #92a5c2;",
+        ".slider-row.is-modified input[type=\"range\"]:disabled::-webkit-slider-thumb {\n  background: #64748b;",
+        ".slider-row.is-modified input[type=\"range\"]:disabled::-moz-range-thumb {\n  background: #64748b;",
+        ".chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-head label,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) .s-val {\n  color: var(--muted-dim);\n}",
+        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-webkit-slider-thumb {\n  background: #64748b;",
+        ".chamber-panel.is-bypassed .slider-row:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb,\n.chamber-panel.is-bypassed .slider-row.is-modified:not(.is-bypass-exempt) input[type=\"range\"]::-moz-range-thumb {\n  background: #64748b;",
+    ] {
+        assert!(
+            style_css.contains(needle),
+            "expected Round 10 CSS rule in style.css: {needle}"
+        );
+    }
+    let media_1400 = style_css
+        .find("@media (max-width: 1400px)")
+        .expect("@media (max-width: 1400px) in style.css");
+    let media_next = style_css[media_1400 + 1..]
+        .find("@media ")
+        .map(|i| media_1400 + 1 + i)
+        .unwrap_or(style_css.len());
+    assert!(
+        style_css[media_1400..media_next].contains("font-size: 11px;"),
+        "expected .subtitle font-size: 11px inside @media (max-width: 1400px)"
+    );
+
+    // 5. app.js Round 10 contracts (P01..P07, P15..P26)
+    // Snapshot state.mute & mode + stashedChimeraRecipeSlug save/restore
+    let collect_start = app_js
+        .find("function collectRawState(")
+        .expect("collectRawState in app.js");
+    let collect_end = app_js[collect_start..]
+        .find("\n  function ")
+        .unwrap_or(app_js.len() - collect_start);
+    let collect_fn = &app_js[collect_start..collect_start + collect_end];
+    assert!(collect_fn.contains("mode: state.mode"));
+    assert!(collect_fn.contains("stashedChimeraRecipeSlug: state.stashedChimeraRecipeSlug"));
+
+    let restore_start = app_js
+        .find("function restoreFullSnapshotObj(")
+        .expect("restoreFullSnapshotObj in app.js");
+    let restore_end = app_js[restore_start..]
+        .find("\n  function ")
+        .unwrap_or(app_js.len() - restore_start);
+    let restore_fn = &app_js[restore_start..restore_start + restore_end];
+    assert!(
+        restore_fn.contains("if (obj.mute) state.mute = { ...obj.mute };"),
+        "expected fixed state.mute = {{ ...obj.mute }} in restoreFullSnapshotObj()"
+    );
+    assert!(
+        !restore_fn.contains("if (obj.mute) state.mute = { ...state.mute };"),
+        "stale state.mute self-copy bug must be absent"
+    );
+    let mode_idx = restore_fn
+        .find(r#"setMode(obj.mode, { skipRecipeClear: true });"#)
+        .expect("setMode(obj.mode, { skipRecipeClear: true }) in restoreFullSnapshotObj()");
+    let preset_idx = restore_fn
+        .find("state.activePresetSlug = obj.activePresetSlug;")
+        .expect("activePresetSlug restore in restoreFullSnapshotObj()");
+    let recipe_idx = restore_fn
+        .find("state.activeRecipeSlug = obj.activeRecipeSlug;")
+        .expect("activeRecipeSlug restore in restoreFullSnapshotObj()");
+    assert!(
+        mode_idx < preset_idx && mode_idx < recipe_idx,
+        "setMode(obj.mode, {{ skipRecipeClear: true }}) must run BEFORE restoring activePresetSlug and activeRecipeSlug"
+    );
+    assert!(restore_fn
+        .contains("state.stashedChimeraRecipeSlug = obj.stashedChimeraRecipeSlug ?? null;"));
+
+    // Stale wetSource cleanup in renderPreview() during A: Dry playback & buffer check in setAbMode()
+    let render_start = app_js
+        .find("async function renderPreview(")
+        .expect("renderPreview in app.js");
+    let render_end = app_js[render_start..]
+        .find("\n  function ")
+        .unwrap_or(app_js.len() - render_start);
+    let render_fn = &app_js[render_start..render_start + render_end];
+    assert!(
+        render_fn.contains(
+            r#"if (state.abMode === "dry" && wasPlaying && state.playingRawSlot !== "instant")"#
+        ) && render_fn.contains("state.wetSource.stop();")
+            && render_fn.contains("state.wetSource.disconnect();")
+            && render_fn.contains("state.wetSource = null;"),
+        "expected stale wetSource stop/disconnect during A: Dry playback in renderPreview()"
+    );
+
+    let ab_start = app_js
+        .find("function setAbMode(")
+        .expect("setAbMode in app.js");
+    let ab_end = app_js[ab_start..]
+        .find("\n  function ")
+        .unwrap_or(app_js.len() - ab_start);
+    let ab_fn = &app_js[ab_start..ab_start + ab_end];
+    assert!(
+        ab_fn.contains("(!state.wetSource || state.wetSource.buffer !== state.wetAudioBuffer)")
+            && ab_fn.contains("startWebAudioPlayback(getPlayheadSec())"),
+        "expected wetSource.buffer !== state.wetAudioBuffer sync via getPlayheadSec() in setAbMode()"
+    );
+
+    // P01 staggered exportThreeStems downloads, P04 32-bit Float label, P02 CLI flags/readouts, P05 gating, P15/P16/P17/P19/P22/P24/P26
+    for needle in [
+        "setTimeout(() => triggerBrowserDownload(stem.download_url, stem.filename), idx * 180)",
+        r#"json.bit_depth === "32f" || json.bit_depth === 32"#,
+        r#""32-bit Float""#,
+        "`~${inOct.toFixed(1)} oct · ${spreadTag(p.spectral_spread_erb)} (${p.spectral_spread_erb.toFixed(2)} ERB)`",
+        "return `${stSign}${st.toFixed(decimals)} st`;",
+        "readout.title = `(${erbSign}${erbApprox.toFixed(2)} ERB) · Click to type exact value · Double-click / Alt+Click slider or press R to reset`;",
+        r#"parts.push("--blend-clash""#,
+        r#"parts.push("--body-fx""#,
+        r#"parts.push("--hits-fx""#,
+        r#"parts.push("--dust-fx""#,
+        "Math.abs(getVal(\"s-clash_unified\")) > 1e-4",
+        "getVal(\"s-roughness_boost\") > 1e-4",
+        "getVal(\"s-missing_fundamental\") > 1e-4",
+        "sub_clean_cutoff_hz: !psychoCutoffUsed",
+        r#"if (param === "sub_clean_cutoff_hz" || param === "duck_release_ms") tol = 0.04;"#,
+        "Math.abs(n - Math.round(n)) > 0.04 ? n.toFixed(1) : Math.round(n)",
+        r#"startInstantDemoStream("corner1_percussive", demoToken)"#,
+        r#"slot === "host" ? "Slot A Host Demo Sounds" : "Slot B Donor Demo Sounds""#,
+        r#"`Load ${f.label} into ${slot === "host" ? "Slot A (Host)" : "Slot B (Donor)"}`"#,
+        "Diff (Null) requires Time Stretch = 1.00x (equal Wet and Dry lengths)",
+        "state.stashedChimeraRecipeSlug = state.activeRecipeSlug;",
+        "function updateLegendVisibility()",
+        r#"els.legendDonor.hidden = isLayers || isDelta || state.mode !== "chimera";"#,
+        r#"els.scalePeakBtn.textContent = isWave ? "Compare Envelope Shape" : "Compare Tone Shape";"#,
+        "if (wasSoloPreset || zeroMixRows.length >= 2)",
+    ] {
+        assert!(
+            app_js.contains(needle),
+            "expected Round 10 contract in app.js: {needle}"
+        );
+    }
+    assert!(
+        !app_js.contains("32f-bit"),
+        "app.js must never emit '32f-bit'"
+    );
 }

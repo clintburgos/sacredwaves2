@@ -27,7 +27,7 @@ use crate::presets::{
     validate_and_merge_chimera_json, validate_and_merge_sculpt_params_json,
     validate_http_patch_root_keys, UnifiedAnatomyOperator,
 };
-use crate::resynth::PhaseCoherentSynthesizer;
+use crate::resynth::{PhaseCoherentSynthesizer, SubCleanLock, SynthesisOptions};
 use crate::types::{
     AlignmentMode, AnatomyOperator, AudioBuffer, ChimeraComposer, ChimeraParams, DustLayer,
     ExportBitDepth, ExtractedMacroProfile, LayerMask, MacroControls, MacroExtractor,
@@ -3085,12 +3085,18 @@ fn handle_post_export_stems(
 
     let mut out = String::from("{\"stems\":[");
     for (idx, (layer_name, mask)) in layers.iter().enumerate() {
-        let Some(res) = synth.synthesize_with_stats(
+        let Some(res) = synth.synthesize_with_stats_with_options(
             &prepared.sculpted,
             prepared.params.macros.time_stretch,
-            prepared.params.output_gain_db,
-            prepared.params.bypass_ceiling,
-            *mask,
+            SynthesisOptions {
+                output_gain_db: prepared.params.output_gain_db,
+                bypass_ceiling: prepared.params.bypass_ceiling,
+                mask: *mask,
+                sub_clean: SubCleanLock {
+                    cutoff_hz: prepared.params.psycho.sub_clean_cutoff_hz,
+                    strength: prepared.params.effective_sub_lock(),
+                },
+            },
             None,
         ) else {
             return send_json_error(
@@ -3432,12 +3438,18 @@ fn export_stems_zip_from_json(
 
     let mut stem_blobs: Vec<ZipStemBlob> = Vec::with_capacity(3);
     for (layer_name, mask) in layers {
-        let Some(res) = synth.synthesize_with_stats(
+        let Some(res) = synth.synthesize_with_stats_with_options(
             &prepared.sculpted,
             prepared.params.macros.time_stretch,
-            prepared.params.output_gain_db,
-            prepared.params.bypass_ceiling,
-            mask,
+            SynthesisOptions {
+                output_gain_db: prepared.params.output_gain_db,
+                bypass_ceiling: prepared.params.bypass_ceiling,
+                mask,
+                sub_clean: SubCleanLock {
+                    cutoff_hz: prepared.params.psycho.sub_clean_cutoff_hz,
+                    strength: prepared.params.effective_sub_lock(),
+                },
+            },
             None,
         ) else {
             return send_json_error(
@@ -3992,12 +4004,18 @@ fn render_from_request(
 ) -> Result<RenderOutput, (u16, &'static str, String)> {
     let prepared = compose_and_sculpt(state, json)?;
     let synth = PhaseCoherentSynthesizer::new()
-        .synthesize_with_stats(
+        .synthesize_with_stats_with_options(
             &prepared.sculpted,
             prepared.params.macros.time_stretch,
-            prepared.params.output_gain_db,
-            prepared.params.bypass_ceiling,
-            mask,
+            SynthesisOptions {
+                output_gain_db: prepared.params.output_gain_db,
+                bypass_ceiling: prepared.params.bypass_ceiling,
+                mask,
+                sub_clean: SubCleanLock {
+                    cutoff_hz: prepared.params.psycho.sub_clean_cutoff_hz,
+                    strength: prepared.params.effective_sub_lock(),
+                },
+            },
             cancel,
         )
         .ok_or((499, "Request Cancelled", "Preview superseded".to_string()))?;

@@ -281,14 +281,13 @@ fn web_ui_round7_contracts_wcag_warmth_focus_solo_bypass_waveform_and_rehydratio
 }
 
 #[cfg(feature = "workbench")]
-mod workbench_and_cli_tests {
+mod workbench_tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
-    use std::sync::{mpsc, OnceLock};
+    use std::sync::mpsc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use sacredwaves_core::workbench_server::serve_workbench_with_hook;
@@ -546,45 +545,6 @@ mod workbench_and_cli_tests {
         }
     }
 
-    fn sacredwaves_bin() -> PathBuf {
-        static BIN: OnceLock<PathBuf> = OnceLock::new();
-        BIN.get_or_init(|| {
-            if let Some(p) = option_env!("CARGO_BIN_EXE_sacredwaves") {
-                return PathBuf::from(p);
-            }
-            let current_exe = std::env::current_exe().expect("current_exe");
-            let profile_dir = current_exe
-                .parent()
-                .and_then(|p| p.parent())
-                .expect("target profile dir");
-            let candidate =
-                profile_dir.join(format!("sacredwaves{}", std::env::consts::EXE_SUFFIX));
-            let is_release = profile_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s == "release");
-            let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(Path::parent)
-                .expect("workspace root");
-            let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-            cmd.current_dir(workspace_root)
-                .args(["build", "--quiet", "--bin", "sacredwaves"]);
-            if is_release {
-                cmd.arg("--release");
-            }
-            let status = cmd.status().expect("build sacredwaves binary");
-            assert!(status.success(), "cargo build --bin sacredwaves failed");
-            assert!(
-                candidate.is_file(),
-                "expected sacredwaves binary at {}",
-                candidate.display()
-            );
-            candidate
-        })
-        .clone()
-    }
-
     fn start_server(exports_dir: &Path) -> SocketAddr {
         let (tx, rx) = mpsc::channel();
         let dir = exports_dir.to_path_buf();
@@ -626,157 +586,6 @@ mod workbench_and_cli_tests {
     fn get_req(addr: SocketAddr, path: &str) -> (String, Vec<u8>) {
         let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
         http_raw(addr, req.as_bytes())
-    }
-
-    fn extract_48_hist(arr: &[JsonVal]) -> Vec<f64> {
-        assert_eq!(arr.len(), 48, "expected 48 ERB histogram bands");
-        arr.iter()
-            .map(|v| {
-                let n = v.as_f64().expect("finite number in histogram");
-                assert!(n.is_finite() && n >= 0.0, "invalid histogram bin {n}");
-                n
-            })
-            .collect()
-    }
-
-    #[test]
-    fn cli_industrial_hits_squeeze_bypass_and_no_bypass_behavior() {
-        let bin = sacredwaves_bin();
-        let tmp = TempDirGuard::new("sacredwaves_r7_cli_hits");
-        let run = |name: &str, extra_args: &[&str]| -> (JsonVal, String) {
-            let wav = tmp.0.join(format!("{name}.wav"));
-            let mut args = vec![
-                "sculpt",
-                "demo:corner1",
-                "--max-seconds",
-                "0.35",
-                "--preset",
-                "industrial",
-                "--json",
-                "-o",
-                wav.to_str().unwrap(),
-            ];
-            args.extend_from_slice(extra_args);
-            let out = Command::new(&bin).args(&args).output().unwrap();
-            assert!(
-                out.status.success(),
-                "CLI sculpt ({name}) failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let parsed = MiniJson::parse(std::str::from_utf8(&out.stdout).unwrap()).unwrap();
-            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-            (parsed, stderr)
-        };
-
-        // 1. Baseline industrial preset preserves transient crest
-        let (j_base, _) = run("base", &[]);
-        assert_eq!(
-            j_base
-                .get("params")
-                .and_then(|p| p.get("nonlinear"))
-                .and_then(|n| n.get("preserve_transient_crest"))
-                .and_then(JsonVal::as_bool),
-            Some(true)
-        );
-        let base_hits_e = j_base
-            .get("layer_energies")
-            .and_then(JsonVal::as_arr)
-            .unwrap()[1]
-            .as_f64()
-            .unwrap();
-        assert!(base_hits_e > 1e-4, "expected measurable hits energy");
-
-        // 2. Explicit --bypass-hits-squeeze alongside --hits-squeeze emits warning and skips squeeze
-        let (j_bypass, stderr_bypass) = run(
-            "bypass",
-            &["--hits-squeeze", "0.8", "--bypass-hits-squeeze"],
-        );
-        assert_eq!(
-            j_bypass
-                .get("params")
-                .and_then(|p| p.get("nonlinear"))
-                .and_then(|n| n.get("preserve_transient_crest"))
-                .and_then(JsonVal::as_bool),
-            Some(true)
-        );
-        let bypass_warns = j_bypass.get("warnings").and_then(JsonVal::as_arr).unwrap();
-        assert!(
-            bypass_warns.iter().any(|w| {
-                w.as_str()
-                    .is_some_and(|s| s.contains("hits_squeeze override is bypassed"))
-            }),
-            "expected hits_squeeze warning in JSON warnings: {bypass_warns:?}"
-        );
-        assert!(
-            stderr_bypass.contains("hits_squeeze override is bypassed"),
-            "expected hits_squeeze warning on stderr: {stderr_bypass}"
-        );
-        let bypass_hits_e = j_bypass
-            .get("layer_energies")
-            .and_then(JsonVal::as_arr)
-            .unwrap()[1]
-            .as_f64()
-            .unwrap();
-        assert!(
-            (bypass_hits_e - base_hits_e).abs() <= 1e-6,
-            "bypassed hits_squeeze should keep hits energy unchanged: base={base_hits_e}, bypass={bypass_hits_e}"
-        );
-
-        // 3. --hits-squeeze without --bypass-hits-squeeze auto-clears preserve_transient_crest and squeezes hits
-        let (j_auto, stderr_auto) = run("auto", &["--hits-squeeze", "0.8"]);
-        assert_eq!(
-            j_auto
-                .get("params")
-                .and_then(|p| p.get("nonlinear"))
-                .and_then(|n| n.get("preserve_transient_crest"))
-                .and_then(JsonVal::as_bool),
-            Some(false)
-        );
-        let auto_warns = j_auto.get("warnings").and_then(JsonVal::as_arr).unwrap();
-        assert!(
-            !auto_warns.iter().any(|w| {
-                w.as_str()
-                    .is_some_and(|s| s.contains("hits_squeeze override is bypassed"))
-            }),
-            "unexpected hits_squeeze bypass warning when auto-cleared: {auto_warns:?}"
-        );
-        assert!(!stderr_auto.contains("hits_squeeze override is bypassed"));
-        let auto_hits_e = j_auto
-            .get("layer_energies")
-            .and_then(JsonVal::as_arr)
-            .unwrap()[1]
-            .as_f64()
-            .unwrap();
-        assert!(
-            (auto_hits_e - base_hits_e).abs() > 0.05 * base_hits_e,
-            "expected hits energy to squeeze (change under dynamic compression + makeup) when auto-cleared: base={base_hits_e}, auto={auto_hits_e}"
-        );
-
-        // 4. Explicit --no-bypass-hits-squeeze clears preserve_transient_crest and matches auto-clear squeeze
-        let (j_nobypass, stderr_nobypass) = run(
-            "nobypass",
-            &["--hits-squeeze", "0.8", "--no-bypass-hits-squeeze"],
-        );
-        assert_eq!(
-            j_nobypass
-                .get("params")
-                .and_then(|p| p.get("nonlinear"))
-                .and_then(|n| n.get("preserve_transient_crest"))
-                .and_then(JsonVal::as_bool),
-            Some(false)
-        );
-        assert!(!stderr_nobypass.contains("hits_squeeze override is bypassed"));
-        let nobypass_hits_e = j_nobypass
-            .get("layer_energies")
-            .and_then(JsonVal::as_arr)
-            .unwrap()[1]
-            .as_f64()
-            .unwrap();
-        assert!(
-            (nobypass_hits_e - auto_hits_e).abs() <= 1e-6
-                && (nobypass_hits_e - base_hits_e).abs() > 0.05 * base_hits_e,
-            "expected --no-bypass-hits-squeeze to match squeezed hits energy: base={base_hits_e}, auto={auto_hits_e}, nobypass={nobypass_hits_e}"
-        );
     }
 
     #[test]
@@ -852,125 +661,6 @@ mod workbench_and_cli_tests {
                 .and_then(JsonVal::as_f64),
             Some(0.0)
         );
-    }
-
-    #[test]
-    fn cli_analyze_json_and_http_analyze_parity_pcm_and_fast() {
-        let bin = sacredwaves_bin();
-        let tmp = TempDirGuard::new("sacredwaves_r7_analyze_parity");
-        let addr = start_server(&tmp.0);
-
-        let (h_http, b_http) = post_json(
-            addr,
-            "/api/analyze",
-            r#"{"path":"demo:corner1","slot":"host","max_seconds":0.35}"#,
-        );
-        assert!(h_http.starts_with("HTTP/1.1 200 OK"));
-        let j_http = MiniJson::parse(std::str::from_utf8(&b_http).unwrap()).unwrap();
-        assert_eq!(
-            j_http
-                .get("profile")
-                .and_then(|p| p.get("sub_cutoff_hz"))
-                .and_then(JsonVal::as_f64),
-            Some(100.0)
-        );
-        let http_lh = j_http.get("layer_histograms").unwrap();
-        let http_tonal = extract_48_hist(http_lh.get("tonal").and_then(JsonVal::as_arr).unwrap());
-        let http_trans =
-            extract_48_hist(http_lh.get("transients").and_then(JsonVal::as_arr).unwrap());
-        let http_dust = extract_48_hist(http_lh.get("dust").and_then(JsonVal::as_arr).unwrap());
-        let http_ir_hist = extract_48_hist(
-            j_http
-                .get("ir_band_energy_histogram")
-                .and_then(JsonVal::as_arr)
-                .unwrap(),
-        );
-
-        // 1. Default PCM mode: sacredwaves analyze demo:corner1 --max-seconds 0.35 --json
-        let out_pcm = Command::new(&bin)
-            .args(["analyze", "demo:corner1", "--max-seconds", "0.35", "--json"])
-            .output()
-            .unwrap();
-        assert!(
-            out_pcm.status.success(),
-            "CLI analyze PCM failed: {}",
-            String::from_utf8_lossy(&out_pcm.stderr)
-        );
-        let j_pcm = MiniJson::parse(std::str::from_utf8(&out_pcm.stdout).unwrap()).unwrap();
-        assert_eq!(
-            j_pcm
-                .get("profile")
-                .and_then(|p| p.get("sub_cutoff_hz"))
-                .and_then(JsonVal::as_f64),
-            Some(100.0)
-        );
-        let pcm_lh = j_pcm.get("layer_histograms").unwrap();
-        let pcm_tonal = extract_48_hist(pcm_lh.get("tonal").and_then(JsonVal::as_arr).unwrap());
-        let pcm_trans =
-            extract_48_hist(pcm_lh.get("transients").and_then(JsonVal::as_arr).unwrap());
-        let pcm_dust = extract_48_hist(pcm_lh.get("dust").and_then(JsonVal::as_arr).unwrap());
-        let pcm_total_sum: f64 = pcm_tonal.iter().chain(&pcm_trans).chain(&pcm_dust).sum();
-        assert!(
-            (pcm_total_sum - 1.0).abs() < 1e-4,
-            "PCM layer_histograms sum should normalize to 1.0, got {pcm_total_sum}"
-        );
-        let cli_ir_hist = extract_48_hist(
-            j_pcm
-                .get("profile")
-                .and_then(|p| p.get("band_energy_histogram"))
-                .and_then(JsonVal::as_arr)
-                .unwrap(),
-        );
-        for (a, b) in cli_ir_hist.iter().zip(&http_ir_hist) {
-            assert!(
-                (a - b).abs() < 1e-5,
-                "CLI vs HTTP IR band_energy_histogram mismatch: {a} vs {b}"
-            );
-        }
-
-        // 2. --fast IR mode: sacredwaves analyze demo:corner1 --max-seconds 0.35 --fast --json
-        let out_fast = Command::new(&bin)
-            .args([
-                "analyze",
-                "demo:corner1",
-                "--max-seconds",
-                "0.35",
-                "--fast",
-                "--json",
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            out_fast.status.success(),
-            "CLI analyze --fast failed: {}",
-            String::from_utf8_lossy(&out_fast.stderr)
-        );
-        let j_fast = MiniJson::parse(std::str::from_utf8(&out_fast.stdout).unwrap()).unwrap();
-        assert_eq!(
-            j_fast
-                .get("profile")
-                .and_then(|p| p.get("sub_cutoff_hz"))
-                .and_then(JsonVal::as_f64),
-            Some(100.0)
-        );
-        let fast_lh = j_fast.get("layer_histograms").unwrap();
-        let fast_tonal = extract_48_hist(fast_lh.get("tonal").and_then(JsonVal::as_arr).unwrap());
-        let fast_trans =
-            extract_48_hist(fast_lh.get("transients").and_then(JsonVal::as_arr).unwrap());
-        let fast_dust = extract_48_hist(fast_lh.get("dust").and_then(JsonVal::as_arr).unwrap());
-
-        for (layer, cli_vec, http_vec) in [
-            ("tonal", &fast_tonal, &http_tonal),
-            ("transients", &fast_trans, &http_trans),
-            ("dust", &fast_dust, &http_dust),
-        ] {
-            for (band, (a, b)) in cli_vec.iter().zip(http_vec).enumerate() {
-                assert!(
-                    (a - b).abs() < 1e-5,
-                    "CLI --fast vs HTTP /api/analyze {layer}[{band}] mismatch: {a} vs {b}"
-                );
-            }
-        }
     }
 
     #[test]

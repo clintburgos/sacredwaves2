@@ -943,7 +943,7 @@ pub fn builtin_presets() -> Vec<PresetSpec> {
         PresetSpec {
             slug: "15_mpc12_crunch",
             name: "MPC-12 Crunch",
-            description: "Classic 12-bit sampler punch with warm odd tape drive, stepped grit, and boosted vinyl air.",
+            description: "Classic 12-bit sampler punch with warm tape crunch (odd harmonics), stepped grit, and boosted vinyl air.",
             params: SculptParams {
                 macros: MacroControls {
                     tone_body_tilt: -0.20,
