@@ -1,6 +1,8 @@
 //! Black-box Round 13 acceptance and regression tests covering PCM telemetry factoring, sticky Extreme Physics badge, reflecting mutation, gating, undo flush, accessibility, contrast, and musician-first UI polish.
 
-use std::process::Command;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 use sacredwaves_core::demo_fixtures::load_demo_corner;
 use sacredwaves_core::macro_lenses::compute_pcm_macro_telemetry;
@@ -238,8 +240,10 @@ fn web_ui_and_readme_round13_contracts() {
     // 7. Behavioral JS verification via Node (if node is present)
     if let Ok(ver) = Command::new("node").arg("--version").output() {
         if ver.status.success() {
+            let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
             let js_check = Command::new("node")
                 .args(["--check", "web/app.js"])
+                .current_dir(manifest_dir)
                 .output()
                 .expect("run node --check");
             assert!(
@@ -268,7 +272,21 @@ if (extremeCheck(false, false, true) !== true) throw new Error('toggle off shoul
 // Extreme Physics OFF -> click extreme preset -> expected true, toggling off marks modified
 if (extremeCheck(false, true, false) !== true) throw new Error('extreme preset mismatch');
 "#;
-            let eval_out = Command::new("node").args(["-e", script]).output().unwrap();
+            let mut child = Command::new("node")
+                .arg("-")
+                .current_dir(manifest_dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn node");
+            {
+                let mut stdin = child.stdin.take().expect("node stdin");
+                stdin
+                    .write_all(script.as_bytes())
+                    .expect("write JS harness to node stdin");
+            }
+            let eval_out = child.wait_with_output().expect("wait for node");
             assert!(
                 eval_out.status.success(),
                 "JS behavioral check failed: {}",

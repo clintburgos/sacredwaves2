@@ -1,8 +1,9 @@
 //! Black-box Round 15 acceptance and regression tests covering directory errors, dual-parent Chimera lineage preservation, README Stage 4 flags, and Web UI behavioral contracts.
 
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sacredwaves_core::audio_io::load_audio;
@@ -152,8 +153,10 @@ fn web_ui_round15_contracts_and_behavioral_harness() {
     let node_ver = Command::new("node").arg("--version").output();
     if let Ok(ver) = node_ver {
         if ver.status.success() {
+            let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
             let js_check = Command::new("node")
                 .args(["--check", "web/app.js"])
+                .current_dir(manifest_dir)
                 .output()
                 .expect("run node --check");
             assert!(
@@ -769,10 +772,21 @@ const instrumented = rawAppJs.replace(
   assert.strictEqual(sw.buildDescriptiveBounceLabel(false), 'Unedited Rebuild (Body Solo)');
 })();
 "#;
-            let eval_out = Command::new("node")
-                .args(["-e", harness])
-                .output()
-                .expect("run node harness");
+            let mut child = Command::new("node")
+                .arg("-")
+                .current_dir(manifest_dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn node");
+            {
+                let mut stdin = child.stdin.take().expect("node stdin");
+                stdin
+                    .write_all(harness.as_bytes())
+                    .expect("write JS harness to node stdin");
+            }
+            let eval_out = child.wait_with_output().expect("wait for node");
             assert!(
                 eval_out.status.success(),
                 "Web UI Round 15 Node harness failed:\nstdout: {}\nstderr: {}",

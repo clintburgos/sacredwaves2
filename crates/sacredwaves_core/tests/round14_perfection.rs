@@ -1,6 +1,8 @@
 //! Black-box Round 14 acceptance and regression tests covering nonlinear bypass warnings, preview telemetry schema symmetry, canonical Stage 3 mirror docs, and Web UI behavioral contracts.
 
-use std::process::Command;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 use sacredwaves_core::nonlinear_chamber::collect_sculpt_warnings;
 use sacredwaves_core::SculptParams;
@@ -69,8 +71,10 @@ fn web_ui_round14_contracts_and_behavioral_harness() {
     let node_ver = Command::new("node").arg("--version").output();
     if let Ok(ver) = node_ver {
         if ver.status.success() {
+            let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
             let js_check = Command::new("node")
                 .args(["--check", "web/app.js"])
+                .current_dir(manifest_dir)
                 .output()
                 .expect("run node --check");
             assert!(
@@ -734,10 +738,21 @@ const instrumented = rawAppJs.replace(
   );
 })();
 "#;
-            let eval_out = Command::new("node")
-                .args(["-e", harness])
-                .output()
-                .expect("run node harness");
+            let mut child = Command::new("node")
+                .arg("-")
+                .current_dir(manifest_dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn node");
+            {
+                let mut stdin = child.stdin.take().expect("node stdin");
+                stdin
+                    .write_all(harness.as_bytes())
+                    .expect("write JS harness to node stdin");
+            }
+            let eval_out = child.wait_with_output().expect("wait for node");
             assert!(
                 eval_out.status.success(),
                 "Web UI behavioral Node harness failed:\nstdout: {}\nstderr: {}",

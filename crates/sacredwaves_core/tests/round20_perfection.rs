@@ -2,7 +2,9 @@
 
 #![warn(missing_docs)]
 
-use std::process::Command;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use sacredwaves_core::audio_io::{load_audio, trim_audio_seconds};
@@ -335,8 +337,10 @@ fn web_ui_round20_static_and_behavioral_harness() {
         return;
     }
 
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let js_check = Command::new("node")
         .args(["--check", "web/app.js"])
+        .current_dir(manifest_dir)
         .output()
         .expect("run node --check");
     assert!(
@@ -1128,10 +1132,21 @@ const instrumented = rawAppJs.replace(
 })();
 "#;
 
-    let eval_out = Command::new("node")
-        .args(["-e", harness])
-        .output()
-        .expect("run node harness");
+    let mut child = Command::new("node")
+        .arg("-")
+        .current_dir(manifest_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn node");
+    {
+        let mut stdin = child.stdin.take().expect("node stdin");
+        stdin
+            .write_all(harness.as_bytes())
+            .expect("write JS harness to node stdin");
+    }
+    let eval_out = child.wait_with_output().expect("wait for node");
     assert!(
         eval_out.status.success(),
         "Web UI Round 20 Node harness failed:\nstdout: {}\nstderr: {}",

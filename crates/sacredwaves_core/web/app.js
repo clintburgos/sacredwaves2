@@ -1304,10 +1304,11 @@
           : CURVED_PARAMS[param]
           ? String(CURVED_PARAMS[param].uiStep || 0.001)
           : row.dataset.modelStep || baseStep;
-        if (prev && prev !== JSON.stringify(collectRawState())) {
+        const changed = Boolean(prev && prev !== JSON.stringify(collectRawState()));
+        if (changed) {
           pushUndoSnapshot(prev);
+          syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
         }
-        syncSliderChange(row, { triggerRender: true, persist: true, editingInDry: true });
       };
       input.addEventListener("pointerup", finishShiftDrag);
       input.addEventListener("pointercancel", finishShiftDrag);
@@ -5702,7 +5703,16 @@
           : updateSlotUi(slot, json);
       if (bounceRec?.didReset && bounceRec.prevSnap) {
         try {
-          restoreFullSnapshotObj(JSON.parse(bounceRec.prevSnap));
+          const parsedSnap = JSON.parse(bounceRec.prevSnap);
+          if (
+            parsedSnap &&
+            parsedSnap.mode === "single" &&
+            state.mode === "chimera" &&
+            Boolean(state.donor)
+          ) {
+            parsedSnap.mode = "chimera";
+          }
+          restoreFullSnapshotObj(parsedSnap);
           schedulePatchSync();
         } catch {
           // Ignore malformed persisted pre-bounce snapshot.
@@ -5766,9 +5776,13 @@
     applyChamberBypassUi(chamber, false);
 
     const after = JSON.stringify(collectRawState());
-    if (before !== after) {
-      pushUndoSnapshot(before);
+    if (before === after) {
+      updateAllSliderDisplays();
+      refreshPresetModifiedBadges();
+      setStatus("ok", `${CHAMBER_NAMES[chamber] || chamber} already at neutral defaults`);
+      return;
     }
+    pushUndoSnapshot(before);
     updateAllSliderDisplays();
     refreshPresetModifiedBadges();
     markGainStripStale();
@@ -5806,6 +5820,12 @@
       updateLayerButtonStates();
     }
     const after = JSON.stringify(collectRawState());
+    if (recordUndo && before === after) {
+      updateAllSliderDisplays();
+      refreshPresetModifiedBadges();
+      setStatus("ok", "All controls already at neutral defaults");
+      return;
+    }
     if (recordUndo && before !== after) {
       pushUndoSnapshot(before);
     }
@@ -8848,7 +8868,6 @@
         ev.preventDefault();
         flushKbUndo();
         resetAllParameters(true);
-        setStatus("ok", "Reset all controls to neutral defaults");
       } else if (ev.key === "?") {
         ev.preventDefault();
         switchHelpModalTab("concepts");
