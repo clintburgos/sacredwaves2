@@ -967,7 +967,7 @@ const instrumented = rawAppJs.replace(
   assert.strictEqual(sw.state.previewBlobUrl, null, 'updateSlotUi("donor", null) must null state.previewBlobUrl');
   assert.strictEqual(sw.state.gainStripStale, true, 'updateSlotUi("donor", null) must mark state.gainStripStale = true');
   assert(
-    sw.els.canvas._ctxLog.texts.some((t) => t.text === 'STALE — click Render Preview'),
+    sw.els.canvas._ctxLog.texts.some((t) => t.text === 'STALE — load Donor (Slot B) to render'),
     'updateSlotUi("donor", null) must draw STALE badge on #erb-canvas'
   );
 })();

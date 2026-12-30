@@ -316,7 +316,7 @@ fn web_ui_round9_contracts() {
     assert!(index_html.contains(r#"(Dissonance Gravity · CLI: <span class="nowrap">--dissonance</span> / <span class="nowrap">--blend-clash</span> · JSON: psycho.dissonance_gravity)"#));
     assert!(index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias</label>"#));
     assert!(index_html.contains(
-        r#"Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite: Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way<span class="cli-hint">; CLI: <span class="nowrap">--warmth-bias</span></span>)."#
+        r#"Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite: Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way<span class="cli-hint">; CLI: <span class="nowrap">--warmth-bias</span> · JSON: nonlinear.warmth_asymmetry</span>)."#
     ));
     assert!(!index_html.contains("odd-harmonic") && !index_html.contains("even-order"));
     assert!(index_html.contains("note and overtone pitches"));
@@ -493,7 +493,7 @@ fn web_ui_and_core_round10_contracts() {
         r#"id="export-24-btn" class="btn btn-primary btn-compact""#,
         r#"id="pull-patch-btn" class="btn btn-ghost btn-compact" title="Pull latest patch pushed by an external Python or Max/MSP script">Sync Script Patch</button>"#,
         "Exact sound difference between Wet and Dry (-300 dB = identical) when Time Stretch is 1.00x",
-        r#"Transfers Donor's natural pitch wobble and vibrato onto Host sustained tones (requires tonal content in both Host and Donor<span class="cli-hint">; CLI: <span class="nowrap">--drift</span></span>)."#,
+        r#"Transfers Donor's natural pitch wobble and vibrato onto Host sustained tones (requires tonal content in both Host and Donor<span class="cli-hint">; CLI: <span class="nowrap">--drift</span> · JSON: chimera.drift_from_donor</span>)."#,
         "Sculpt Presets shape Stages 2–5 and preserve Stage 1 blend in Chimera mode",
         "Chimera Recipes load full Stage 1–5 cross-graft patches",
         "Additive Solo Body (Key: 1 — combine multiple [S] buttons, or click Body Only for 1-click exclusive solo)",

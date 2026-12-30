@@ -226,12 +226,12 @@ fn web_ui_and_readme_round8_contracts() {
 
     // 4. HTML checkboxes .check-help, headers, diagnostics, and tooltips (P02)
     assert!(index_html
-        .contains("Centers deep bass evenly in both speakers for tight club subs and headphones."));
+        .contains("Centers deep bass evenly in both speakers for tight club subs and headphones<span class=\"cli-hint\"> (CLI: <span class=\"nowrap\">--sub-mono</span> · JSON: psycho.sub_mono_fold)</span>."));
     assert!(index_html.contains(
-        "Skips squeezing the Hits layer so drum attacks keep their crisp natural punch."
+        "Skips squeezing the Hits layer so drum attacks keep their crisp natural punch<span class=\"cli-hint\"> (CLI: <span class=\"nowrap\">--bypass-hits-squeeze</span> · JSON: nonlinear.preserve_transient_crest)</span>."
     ));
     assert!(
-        index_html.contains("Turns off the safety peak limiter for raw floating-point headroom.")
+        index_html.contains("Turns off the safety peak limiter for raw floating-point headroom<span class=\"cli-hint\"> (CLI: <span class=\"nowrap\">--bypass-ceiling</span> · JSON: bypass_ceiling)</span>.")
     );
     assert!(index_html.contains("Lossless Rebuild Diff · Tracked Tones"));
     assert!(index_html.contains("Stage 2 · Pitch, Time &amp; 3-Layer Mix"));

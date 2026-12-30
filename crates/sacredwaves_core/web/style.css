@@ -262,7 +262,7 @@ body {
   background: rgba(245, 158, 11, 0.18);
   border: 1px solid var(--amber);
   color: var(--amber-text);
-  max-width: 240px;
+  max-width: min(420px, 38vw);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -524,6 +524,12 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+#chimera-panel.is-active .chamber-actions {
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+  max-width: 100%;
 }
 
 .muted {
@@ -1084,6 +1090,11 @@ textarea::placeholder {
   color: var(--muted);
 }
 
+.gs-hint {
+  color: var(--muted);
+  font-size: 10px;
+}
+
 .gs-val {
   color: var(--text);
   font-weight: 600;
@@ -1558,12 +1569,65 @@ textarea::placeholder {
   font-weight: 600;
 }
 
+#export-status:empty {
+  display: none;
+}
+
+.cli-tools-drawer {
+  display: inline-block;
+}
+
+.cli-tools-drawer summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  user-select: none;
+}
+
+.cli-tools-drawer summary::-webkit-details-marker {
+  display: none;
+}
+
+.cli-tools-drawer summary::after {
+  content: "▸";
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.cli-tools-drawer[open] summary::after {
+  content: "▾";
+}
+
+.cli-tools-drawer[open] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.cli-tools-drawer-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
 /* Strict Signal-Flow Order: Stage 1 -> Stage 2 -> Stage 3 -> Stage 4 -> Stage 5 */
 .chambers-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   align-items: start;
+}
+
+#chimera-panel,
+.chamber-panel {
+  scroll-margin-top: 76px;
 }
 
 .chambers-grid.is-unloaded .chamber-panel {
@@ -1571,8 +1635,10 @@ textarea::placeholder {
   background: var(--bg-elev-dim);
 }
 
-#chamber-nonlinear {
-  grid-column: 1 / span 2;
+#chimera-panel,
+#chamber-nonlinear,
+#chamber-output {
+  grid-column: 1 / -1;
 }
 
 .chamber-panel.is-bypassed {
@@ -2074,6 +2140,8 @@ kbd {
   padding: 16px;
   max-width: 640px;
   width: calc(100% - 24px);
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
 }
 
 .user-preset-dialog {
@@ -2263,6 +2331,22 @@ kbd {
   .chamber-panel {
     padding: 10px 11px;
   }
+  #chimera-panel.is-active .chamber-actions {
+    gap: 4px;
+  }
+  #chimera-panel.is-active .chamber-actions .btn-compact {
+    flex: 0 0 auto;
+    padding: 3px 6px;
+    font-size: 10.5px;
+  }
+  #chimera-panel.is-active .chamber-actions .phase-pill {
+    max-width: 145px;
+    white-space: normal;
+    line-height: 1.15;
+    text-align: center;
+    padding: 2px 6px;
+    font-size: 10px;
+  }
   .chambers-grid .s-head {
     gap: 4px;
   }
@@ -2321,6 +2405,26 @@ kbd {
   .grid-top:has(#panel-donor.is-collapsed) {
     grid-template-columns: minmax(0, 2.15fr) minmax(240px, 0.85fr);
   }
+  #chamber-output .sliders-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 18px;
+    align-items: start;
+  }
+  #chamber-output .sliders-list > .slider-row {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+  #chamber-output .sliders-list > .ceiling-check {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+  }
+  #chamber-output .sliders-list > .check-help {
+    grid-column: 2;
+    grid-row: 2;
+    margin: 0 0 0 22px;
+  }
 }
 
 @media (max-width: 900px) {
@@ -2366,6 +2470,10 @@ kbd {
 }
 
 @media (max-width: 540px) {
+  #chimera-panel.is-active .chamber-actions {
+    flex-wrap: wrap;
+    flex: 1 1 auto;
+  }
   .export-group {
     flex-wrap: wrap;
   }
@@ -2374,6 +2482,151 @@ kbd {
   }
   .shortcuts-list dd {
     text-align: left;
+  }
+}
+
+@media (max-height: 820px) {
+  .shell,
+  .app-shell {
+    padding: 4px 14px 16px;
+    gap: 4px;
+  }
+  .topbar {
+    padding: 5px 10px;
+    gap: 6px;
+  }
+  .brand h1 {
+    font-size: 13.5px;
+    line-height: 1.2;
+  }
+  .brand-mark {
+    height: 24px;
+  }
+  .subtitle {
+    font-size: 10.5px;
+    line-height: 1.2;
+    margin-top: 1px;
+  }
+  .topbar-controls .seg-btn,
+  .extreme-toggle {
+    padding: 4px 9px;
+    font-size: 11px;
+  }
+  .onboarding-banner {
+    padding: 5px 10px;
+    gap: 6px;
+  }
+  .onboarding-steps {
+    font-size: 11px;
+    gap: 4px;
+    line-height: 1.3;
+  }
+  .sticky-strip-row {
+    padding: 5px 10px;
+    gap: 6px;
+  }
+  .signal-breadcrumb {
+    padding: 4px 8px;
+    gap: 4px;
+  }
+  .bc-step {
+    padding: 2px 6px;
+    font-size: 10px;
+  }
+  #sculpt-controls {
+    gap: 4px;
+  }
+  .grid-top {
+    gap: 8px;
+  }
+  .slot-panel {
+    padding: 7px 10px;
+  }
+  .slot-panel .panel-head {
+    margin-bottom: 5px;
+    gap: 6px;
+  }
+  .loader-row select {
+    padding: 4px 7px;
+    font-size: 11.5px;
+  }
+  .loader-row .btn {
+    padding: 5px 10px;
+    font-size: 11.5px;
+  }
+  .slot-advanced {
+    margin-top: 4px;
+    padding: 3px 7px;
+  }
+  .upload-row {
+    margin-top: 4px;
+  }
+  .quick-corners {
+    margin-top: 4px;
+    gap: 4px;
+  }
+  .corner-chip {
+    padding: 2px 7px;
+    font-size: 10.5px;
+  }
+  .meta-row {
+    margin-top: 4px;
+    gap: 6px;
+  }
+  .meta-line {
+    font-size: 10.5px;
+    line-height: 1.25;
+  }
+  .file-drop,
+  .dropzone {
+    flex-wrap: nowrap;
+    padding: 4px 9px;
+    font-size: 10.5px;
+    gap: 6px;
+  }
+  .file-drop-prompt {
+    min-width: 0;
+  }
+  .file-drop-cta {
+    flex-shrink: 0;
+  }
+  .telemetry-panel {
+    padding: 7px 10px;
+  }
+  .telemetry-panel .panel-head {
+    margin-bottom: 4px;
+    gap: 4px;
+  }
+  .telemetry-legend {
+    gap: 8px;
+    font-size: 10.5px;
+  }
+  .canvas-wrap {
+    padding: 4px;
+  }
+  #erb-canvas {
+    height: 144px;
+  }
+}
+
+@media (max-height: 820px) and (max-width: 1180px) {
+  .topbar {
+    padding: 4px 10px;
+    gap: 4px;
+  }
+  .subtitle {
+    font-size: 10px;
+    line-height: 1.15;
+  }
+  .onboarding-banner {
+    padding: 4px 10px;
+    gap: 4px;
+  }
+  .slot-panel {
+    padding: 6px 10px;
+  }
+  #erb-canvas {
+    height: 136px;
   }
 }
 

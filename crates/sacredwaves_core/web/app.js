@@ -173,6 +173,7 @@
     presets: [],
     chimeraRecipes: [],
     userPresets: [],
+    lastDeletedUserPreset: null,
     defaults: null,
     chimeraDefaults: null,
     ranges: null,
@@ -441,6 +442,7 @@
     saveSnapABtn: document.getElementById("save-snap-a-btn"),
     snapBBtn: document.getElementById("snap-b-btn"),
     saveSnapBBtn: document.getElementById("save-snap-b-btn"),
+    cliToolsDrawer: document.getElementById("cli-tools-drawer"),
     copyCliBtn: document.getElementById("copy-cli-btn"),
     copyJsonPatchBtn: document.getElementById("copy-json-patch-btn"),
     exportPatchBtn: document.getElementById("export-patch-btn"),
@@ -2390,8 +2392,11 @@
   }
 
   function pushUndoSnapshot(explicitJson = null) {
+    const hadDeletedPreset = Boolean(state.lastDeletedUserPreset);
+    state.lastDeletedUserPreset = null;
     const snap = explicitJson || JSON.stringify(collectRawState());
     if (state.undoStack.length > 0 && state.undoStack[state.undoStack.length - 1] === snap) {
+      if (hadDeletedPreset) updateHistoryButtons();
       return;
     }
     state.undoStack.push(snap);
@@ -2401,7 +2406,7 @@
   }
 
   function updateHistoryButtons() {
-    const canUndo = state.undoStack.length > 0;
+    const canUndo = state.undoStack.length > 0 || Boolean(state.lastDeletedUserPreset);
     els.undoBtn.disabled = !canUndo;
     els.redoBtn.disabled = state.redoStack.length === 0;
     if (els.stickyUndoBtn) {
@@ -2446,9 +2451,37 @@
   }
 
   function undoParamEdit() {
-    if (state.undoStack.length === 0) return;
     const wasStickyUndoFocused = document.activeElement === els.stickyUndoBtn;
     const wasToolbarUndoFocused = document.activeElement === els.undoBtn;
+    if (state.lastDeletedUserPreset) {
+      const { entry, index } = state.lastDeletedUserPreset;
+      state.lastDeletedUserPreset = null;
+      const existingIdx = state.userPresets.findIndex(
+        (p) => p.name.toLowerCase() === entry.name.toLowerCase()
+      );
+      if (existingIdx >= 0) {
+        state.userPresets[existingIdx] = cloneDeep(entry);
+      } else {
+        const insertAt = Math.min(Math.max(0, index), state.userPresets.length);
+        state.userPresets.splice(insertAt, 0, cloneDeep(entry));
+      }
+      try {
+        localStorage.setItem(USER_PRESETS_KEY, JSON.stringify(state.userPresets));
+      } catch {
+        // Ignore.
+      }
+      renderUserPresets();
+      updateHistoryButtons();
+      if (state.undoStack.length === 0 && (wasStickyUndoFocused || wasToolbarUndoFocused)) {
+        const target = wasStickyUndoFocused
+          ? (els.stickyPlayBtn && !els.stickyPlayBtn.disabled ? els.stickyPlayBtn : els.resetIdentityBtn)
+          : (els.saveUserPresetBtn || els.resetIdentityBtn);
+        target?.focus();
+      }
+      setStatus("ok", `Restored user preset '${entry.name}'`);
+      return;
+    }
+    if (state.undoStack.length === 0) return;
     state.redoStack.push(JSON.stringify(collectRawState()));
     const prev = JSON.parse(state.undoStack.pop());
     restoreFullSnapshotObj(prev);
@@ -3316,14 +3349,17 @@
       Boolean(state.sculptedLayerHistograms) ||
       (Array.isArray(state.waveformEnvelope) && state.waveformEnvelope.length > 0);
     if (state.gainStripStale && hasPriorRender) {
-      const staleText = "STALE — click Render Preview";
+      const staleText = els.renderPreviewBtn?.disabled
+        ? "STALE — load Donor (Slot B) to render"
+        : "STALE — click Render Preview";
+      ctx.font = "10px ui-monospace, monospace";
       const textW =
         typeof ctx.measureText === "function" ? ctx.measureText(staleText).width : staleText.length * 6.2;
-      const bx = padL + 6;
-      const by = padT + 4;
-      const bw = Math.min(w - 12, textW + 12);
+      const bw = Math.min(w - 12, textW + 14);
       const bh = 16;
-      ctx.fillStyle = "rgba(180, 83, 9, 0.90)";
+      const bx = Math.max(padL + 6, padL + w - bw - 6);
+      const by = padT + 4;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.92)";
       ctx.fillRect(bx, by, bw, bh);
       ctx.strokeStyle = "#fbbf24";
       ctx.lineWidth = 1;
@@ -3335,9 +3371,8 @@
       ctx.lineTo(bx, by);
       ctx.stroke();
       ctx.fillStyle = "#fef3c7";
-      ctx.font = "10px ui-monospace, monospace";
       ctx.textAlign = "left";
-      ctx.fillText(staleText, bx + 6, by + 11, Math.max(40, bw - 12));
+      ctx.fillText(staleText, bx + 7, by + 11, Math.max(40, bw - 14));
     }
 
     ctx.fillStyle = "#cbd5e1";
@@ -4039,6 +4074,7 @@
         syncFallbackAudioElement(null);
       }
       if (hadPriorPreview) {
+        updateActionButtonsState();
         markGainStripStale();
       }
     }
@@ -6726,6 +6762,7 @@
     "slug",
     "name",
     "description",
+    "extreme_physics",
     "non_default_params",
     "cli_flags",
     "equivalent_command",
@@ -7320,34 +7357,49 @@
         }
       }
 
+      const importWarnings = [];
       let baseParams = cloneDeep(state.defaults || {});
       let baseChimera = null;
       let matchedPresetSlug = null;
       let matchedRecipeSlug = null;
 
-      if (typeof parsed.recipe === "string" && parsed.recipe.trim()) {
-        const rec = findRecipeByNameOrSlug(parsed.recipe);
+      const isPlaceholder = (v) => {
+        const lc = String(v).trim().toLowerCase();
+        return lc === "single" || lc === "chimera";
+      };
+      const rawRecipe = typeof parsed.recipe === "string" ? parsed.recipe.trim() : "";
+      const rawPreset = typeof parsed.preset === "string" ? parsed.preset.trim() : "";
+
+      if (rawRecipe && !isPlaceholder(rawRecipe)) {
+        const rec = findRecipeByNameOrSlug(rawRecipe);
         if (rec) {
           baseParams = cloneDeep(rec.params);
           baseChimera = cloneDeep(rec.chimera);
           matchedRecipeSlug = rec.slug;
+        } else {
+          importWarnings.push(
+            `Unknown recipe '${rawRecipe}' in JSON patch; falling back to default base parameters`
+          );
         }
-      } else if (typeof parsed.preset === "string" && parsed.preset.trim()) {
-        const p = findPresetByNameOrSlug(parsed.preset);
+      } else if (rawPreset && !isPlaceholder(rawPreset)) {
+        const p = findPresetByNameOrSlug(rawPreset);
         if (p) {
           baseParams = cloneDeep(p.params);
           matchedPresetSlug = p.slug;
         } else {
-          const rec = findRecipeByNameOrSlug(parsed.preset);
+          const rec = findRecipeByNameOrSlug(rawPreset);
           if (rec) {
             baseParams = cloneDeep(rec.params);
             baseChimera = cloneDeep(rec.chimera);
             matchedRecipeSlug = rec.slug;
+          } else {
+            importWarnings.push(
+              `Unknown preset '${rawPreset}' in JSON patch; falling back to default base parameters`
+            );
           }
         }
       }
 
-      const importWarnings = [];
       let mergedParams;
       if (isPlainObject(parsed.params)) {
         validatePatchObjectKeys(
@@ -7611,6 +7663,7 @@
   function commitUserPresetSave(name) {
     const cleanName = String(name || "").trim();
     if (!cleanName) return;
+    state.lastDeletedUserPreset = null;
     const patch = buildJsonPatchObject();
     const idx = state.userPresets.findIndex((p) => p.name.toLowerCase() === cleanName.toLowerCase());
     const entry = { name: cleanName, patch };
@@ -7622,6 +7675,7 @@
       // Ignore quota errors.
     }
     renderUserPresets();
+    updateHistoryButtons();
     setStatus("ok", `Saved user preset '${cleanName}'`);
   }
 
@@ -7717,9 +7771,11 @@
           type: "application/json",
         });
         const url = URL.createObjectURL(blob);
-        triggerBrowserDownload(url, `${safeSlug}.json`);
+        const fname = `${safeSlug}.json`;
+        triggerBrowserDownload(url, fname);
         setTimeout(() => URL.revokeObjectURL?.(url), 1000);
         setStatus("ok", `Exported user preset '${entry.name}'`);
+        if (els.exportStatus) els.exportStatus.textContent = "Exported " + fname;
       });
       const del = document.createElement("button");
       del.type = "button";
@@ -7727,6 +7783,7 @@
       del.textContent = "×";
       del.setAttribute("aria-label", `Delete user preset ${entry.name}`);
       del.addEventListener("click", () => {
+        state.lastDeletedUserPreset = { entry: cloneDeep(entry), index: idx };
         state.userPresets.splice(idx, 1);
         try {
           localStorage.setItem(USER_PRESETS_KEY, JSON.stringify(state.userPresets));
@@ -7734,6 +7791,8 @@
           // Ignore.
         }
         renderUserPresets();
+        updateHistoryButtons();
+        setStatus("ok", `Deleted preset '${entry.name}' — click Undo or Ctrl/Cmd+Z to restore`);
         const wraps = els.userPresetButtons.querySelectorAll(".user-preset-wrap");
         if (wraps.length > 0) {
           const targetIdx = Math.min(idx, wraps.length - 1);
@@ -8049,6 +8108,9 @@
     document.body?.classList?.toggle("show-cli-hints", state.showCliHints);
     if (els.toggleCliHintsBtn) {
       els.toggleCliHintsBtn.setAttribute("aria-pressed", String(state.showCliHints));
+    }
+    if (state.showCliHints && els.cliToolsDrawer) {
+      els.cliToolsDrawer.open = true;
     }
     if (persist) saveLocalState();
   }

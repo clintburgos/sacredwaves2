@@ -1228,14 +1228,18 @@ fn handle_get_original(
     query: &HashMap<String, String>,
     send_body: bool,
 ) -> Result<(), SculptError> {
-    let audio = if let Some(demo_slug) = query
+    let (audio, safe_filename) = if let Some(demo_slug) = query
         .get("demo")
         .map(String::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         match load_demo_corner(demo_slug) {
-            Ok(a) => a,
+            Ok(a) => {
+                let resolved = resolve_demo_slug(demo_slug).unwrap_or(demo_slug);
+                let stem = sanitize_stem_token(&clean_stem_from_label(resolved), "demo");
+                (a, format!("{stem}.wav"))
+            }
             Err(e) => {
                 return send_json_error(stream, 400, "Bad Request", &format!("{e}"));
             }
@@ -1251,15 +1255,17 @@ fn handle_get_original(
             );
         }
 
-        let dry_audio = {
+        let slot_info = {
             let guard = state
                 .slots
                 .lock()
                 .map_err(|_| SculptError::Io("State lock poisoned".to_string()))?;
-            guard.get(slot).map(|s| s.dry_audio.clone())
+            guard
+                .get(slot)
+                .map(|s| (s.dry_audio.clone(), s.path.clone()))
         };
 
-        let Some(audio) = dry_audio else {
+        let Some((audio, slot_path)) = slot_info else {
             return send_json_error(
                 stream,
                 404,
@@ -1267,7 +1273,9 @@ fn handle_get_original(
                 &format!("Slot '{slot}' is not loaded"),
             );
         };
-        audio
+        let base_name = slot_path.rsplit(['/', '\\']).next().unwrap_or(&slot_path);
+        let stem = sanitize_stem_token(&clean_stem_from_label(base_name), slot);
+        (audio, format!("{stem}.wav"))
     };
 
     let default_depth = if audio.peak() > 1.0 {
@@ -1284,6 +1292,7 @@ fn handle_get_original(
 
     let wav_bytes = audio_io::encode_wav_bytes(&audio, depth)
         .map_err(|e| SculptError::Io(format!("Failed encoding original WAV: {e}")))?;
+    let disp_header = format!("attachment; filename=\"{safe_filename}\"");
 
     send_response(
         stream,
@@ -1291,7 +1300,10 @@ fn handle_get_original(
         "OK",
         "audio/wav",
         &wav_bytes,
-        &[("Cache-Control", "no-store")],
+        &[
+            ("Content-Disposition", &disp_header),
+            ("Cache-Control", "no-store"),
+        ],
         send_body,
     )
 }

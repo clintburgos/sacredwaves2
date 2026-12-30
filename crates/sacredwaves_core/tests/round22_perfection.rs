@@ -177,7 +177,7 @@ fn web_ui_round22_static_and_behavioral_harness() {
     );
     assert!(
         index_html.contains(
-            r#"Blends Host and Donor impacts, attacks &amp; drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits<span class="cli-hint">; CLI: <span class="nowrap">--transients</span></span>)."#
+            r#"Blends Host and Donor impacts, attacks &amp; drum hits (0% = Host hits, 50% = 50/50 mix, 100% = replaces Host hits with Donor hits<span class="cli-hint">; CLI: <span class="nowrap">--transients</span> · JSON: chimera.transients_from_donor</span>)."#
         ),
         "#help-transients_from_donor must contain Round 22 copy"
     );

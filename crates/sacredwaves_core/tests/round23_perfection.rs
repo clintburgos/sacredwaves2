@@ -77,7 +77,7 @@ fn round23_static_ui_and_demo_fixture_contracts() {
     );
     assert!(
         index_html.contains(
-            r#"Tilts tonal Body brightness around 1 kHz (negative = dark/warm, positive = airy/bright) while honoring Sub-Bass Lock (±6.0 dB per ±15 ear-bands around 1 kHz<span class="cli-hint">; CLI: <span class="nowrap">--tone-tilt</span></span>)."#
+            r#"Tilts tonal Body brightness around 1 kHz (negative = dark/warm, positive = airy/bright) while honoring Sub-Bass Lock (±6.0 dB per ±15 ear-bands around 1 kHz<span class="cli-hint">; CLI: <span class="nowrap">--tone-tilt</span> · JSON: macros.tone_body_tilt</span>)."#
         ),
         "#help-tone_body_tilt must document ±6.0 dB per ±15 ear-bands around 1 kHz"
     );

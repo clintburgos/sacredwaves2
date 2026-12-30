@@ -64,7 +64,7 @@ fn web_ui_and_readme_round12_contracts() {
         "Body · <i class=\"swatch swatch-hits-layer\"></i>Hits · <i class=\"swatch swatch-dust-layer\"></i>Dust (solid = Sculpted, dashed = Input)",
         r#"<label for="s-warmth_asymmetry">Warmth Bias</label>"#,
         r#"<span class="s-val-text">0.00 Pure Tape</span>"#,
-        r#"Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite: Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way<span class="cli-hint">; CLI: <span class="nowrap">--warmth-bias</span></span>)."#,
+        r#"Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite: Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way<span class="cli-hint">; CLI: <span class="nowrap">--warmth-bias</span> · JSON: nonlinear.warmth_asymmetry</span>)."#,
         "across each ear-tuned frequency band",
         "each ear-tuned frequency band",
         "How fast Tones and Dust bounce back to full volume after each drum hit (20–500 ms)",

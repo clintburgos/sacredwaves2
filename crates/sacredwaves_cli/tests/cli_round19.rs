@@ -400,7 +400,7 @@ fn cli_round19_chimera_help_documents_host_authority() {
     let (code, stdout, stderr) = run_cli(&["chimera", "--help"]);
     assert_eq!(code, 0, "chimera --help stderr: {stderr}");
     assert!(
-        stdout.contains("Host also determines the output sample rate and channel count (mono/stereo); Donor is automatically resampled and mono/stereo-matched before grafting."),
+        stdout.contains("Host also determines the output length (via --align), sample rate, and channel count (mono/stereo); Donor is automatically resampled and mono/stereo-matched before grafting."),
         "chimera --help missing host SR/channel authority sentence:\n{stdout}"
     );
 }

@@ -72,14 +72,37 @@ fn round33b_static_html_css_cli_and_preset_contracts() {
         "#chimera-state-pill and #enable-chimera-panel-btn must remain in #chimera-panel"
     );
 
-    // Area 2 (P01+P02+P23): #toggle-cli-hints-btn, .cli-hint CSS, and 36 clean .s-help spans
+    // Area 2 (P01+P02+P23): #toggle-cli-hints-btn, .cli-hint CSS, and 39 clean .s-help spans
     let tools_start = index_html
         .find(r#"<div class="tools-bar">"#)
         .expect(".tools-bar in index.html");
-    let tools_end = index_html[tools_start..]
-        .find("</div>")
-        .expect("closing </div> for .tools-bar");
-    let tools_block = &index_html[tools_start..tools_start + tools_end];
+    let after_tools = &index_html[tools_start..];
+    let mut tools_depth = 0usize;
+    let mut tools_idx = 0usize;
+    let mut tools_end = None;
+    while tools_idx < after_tools.len() {
+        if after_tools[tools_idx..].starts_with("<div") {
+            let next_byte = after_tools.as_bytes().get(tools_idx + 4).copied();
+            if matches!(next_byte, Some(b'>' | b' ' | b'\n' | b'\r' | b'\t')) {
+                tools_depth += 1;
+            }
+            tools_idx += 4;
+        } else if after_tools[tools_idx..].starts_with("</div>") {
+            tools_depth = tools_depth.saturating_sub(1);
+            tools_idx += 6;
+            if tools_depth == 0 {
+                tools_end = Some(tools_idx);
+                break;
+            }
+        } else {
+            tools_idx += after_tools[tools_idx..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
+        }
+    }
+    let tools_end = tools_end.expect("balanced closing </div> for .tools-bar");
+    let tools_block = &after_tools[..tools_end];
     let toggle_pos = tools_block
         .find(
             r#"<button type="button" id="toggle-cli-hints-btn" class="btn btn-ghost btn-compact" aria-pressed="false" title="Show or hide CLI flag and JSON field hints inside slider descriptions">Show CLI / JSON Flags</button>"#,
@@ -98,7 +121,7 @@ fn round33b_static_html_css_cli_and_preset_contracts() {
 
     let mut cli_hint_count = 0usize;
     let mut scan = 0usize;
-    while let Some(rel) = index_html[scan..].find(r#"<p class="s-help""#) {
+    while let Some(rel) = index_html[scan..].find(r#"<p class="s-help"#) {
         let start = scan + rel;
         let end_rel = index_html[start..]
             .find("</p>")
@@ -142,8 +165,8 @@ fn round33b_static_html_css_cli_and_preset_contracts() {
         scan = start + end_rel + 4;
     }
     assert_eq!(
-        cli_hint_count, 36,
-        "expected all 36 .s-help CLI/JSON hints wrapped in .cli-hint, found {cli_hint_count}"
+        cli_hint_count, 39,
+        "expected all 39 .s-help CLI/JSON hints wrapped in .cli-hint, found {cli_hint_count}"
     );
 
     // Rust presets.rs still retains the CLI --only-* tip for CLI consumers
@@ -166,7 +189,7 @@ fn round33b_static_html_css_cli_and_preset_contracts() {
     // Area 3 (P02): #help-fracture_steps clarification + lockstep preservations
     assert!(
         index_html.contains(
-            r#"<p class="s-help" id="help-fracture_steps">Steps note and overtone pitches and volume envelopes cleanly per ear-band onto a crisp digital grid without harsh whole-mix bitcrusher aliasing, while honoring Sub-Lock<span class="cli-hint"> (CLI: <span class="nowrap">--fracture</span>)</span>.</p>"#
+            r#"<p class="s-help" id="help-fracture_steps">Steps note and overtone pitches and volume envelopes cleanly per ear-band onto a crisp digital grid without harsh whole-mix bitcrusher aliasing, while honoring Sub-Lock<span class="cli-hint"> (CLI: <span class="nowrap">--fracture</span> · JSON: nonlinear.fracture_steps)</span>.</p>"#
         ),
         "#help-fracture_steps must contain plain-English volume-envelope clarification"
     );

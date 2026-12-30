@@ -1913,6 +1913,7 @@ const ROOT_READONLY_KEYS: &[&str] = &[
     "slug",
     "name",
     "description",
+    "extreme_physics",
     "non_default_params",
     "cli_flags",
     "equivalent_command",
@@ -2537,37 +2538,66 @@ pub fn merge_sculpt_patch_json_with_warnings(
     let (bp_macros, bp_nonlinear, bp_psycho, bp_chimera, bp_output) =
         parse_bypassed_flags(&root_map)?;
 
+    let mut warnings = Vec::new();
     let mut resolved_base = base.clone();
     let mut resolved_chimera_base = base_chimera.cloned();
     if base == &SculptParams::default() {
-        if let Some(PatchJson::Str(recipe_name)) = root_map.get("recipe") {
-            let trimmed = recipe_name.trim();
-            if !trimmed.is_empty()
-                && !trimmed.eq_ignore_ascii_case("single")
-                && !trimmed.eq_ignore_ascii_case("chimera")
-            {
-                if let Some(rec) = find_chimera_recipe(trimmed) {
-                    resolved_base = rec.params;
-                    if resolved_chimera_base.is_none() {
-                        resolved_chimera_base = Some(rec.chimera);
-                    }
+        let recipe_trimmed = match root_map.get("recipe") {
+            Some(PatchJson::Str(s)) => {
+                let t = s.trim();
+                if !t.is_empty()
+                    && !t.eq_ignore_ascii_case("single")
+                    && !t.eq_ignore_ascii_case("chimera")
+                {
+                    Some(t)
+                } else {
+                    None
                 }
             }
-        }
-        if let Some(PatchJson::Str(preset_name)) = root_map.get("preset") {
-            let trimmed = preset_name.trim();
-            if !trimmed.is_empty()
-                && !trimmed.eq_ignore_ascii_case("single")
-                && !trimmed.eq_ignore_ascii_case("chimera")
-            {
-                if let Some(spec) = find_preset(trimmed) {
-                    resolved_base = spec.params;
+            _ => None,
+        };
+        let preset_trimmed = match root_map.get("preset") {
+            Some(PatchJson::Str(s)) => {
+                let t = s.trim();
+                if !t.is_empty()
+                    && !t.eq_ignore_ascii_case("single")
+                    && !t.eq_ignore_ascii_case("chimera")
+                {
+                    Some(t)
+                } else {
+                    None
                 }
+            }
+            _ => None,
+        };
+
+        if let Some(trimmed) = recipe_trimmed {
+            if let Some(rec) = find_chimera_recipe(trimmed) {
+                resolved_base = rec.params;
+                if resolved_chimera_base.is_none() {
+                    resolved_chimera_base = Some(rec.chimera);
+                }
+            } else {
+                warnings.push(format!(
+                    "Unknown recipe '{trimmed}' in JSON patch; falling back to default base parameters"
+                ));
+            }
+        } else if let Some(trimmed) = preset_trimmed {
+            if let Some(spec) = find_preset(trimmed) {
+                resolved_base = spec.params;
+            } else if let Some(rec) = find_chimera_recipe(trimmed) {
+                resolved_base = rec.params;
+                if resolved_chimera_base.is_none() {
+                    resolved_chimera_base = Some(rec.chimera);
+                }
+            } else {
+                warnings.push(format!(
+                    "Unknown preset '{trimmed}' in JSON patch; falling back to default base parameters"
+                ));
             }
         }
     }
 
-    let mut warnings = Vec::new();
     let mut params = match root_map.get("params") {
         Some(PatchJson::Obj(p_map)) => {
             let mut root_allowed: Vec<&str> =

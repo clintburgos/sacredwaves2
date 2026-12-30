@@ -210,19 +210,19 @@ fn web_ui_and_readme_round11_contracts() {
 
     // Item 2: Stage 4 per-layer FX help text leads with --body-fx / --hits-fx / --dust-fx
     assert!(index_html.contains(
-        r#"id="help-tonal_nonlinear">Scales Stage 4 squeeze, glitch stepping, and warmth applied to pitched Body tones<span class="cli-hint"> (CLI: <span class="nowrap">--body-fx</span> / <span class="nowrap">--tonal-nl</span>)</span>.</p>"#
+        r#"id="help-tonal_nonlinear">Scales Stage 4 squeeze, glitch stepping, and warmth applied to pitched Body tones<span class="cli-hint"> (CLI: <span class="nowrap">--body-fx</span> / <span class="nowrap">--tonal-nl</span> · JSON: nonlinear.tonal_nonlinear)</span>.</p>"#
     ));
     assert!(index_html.contains(
-        r#"id="help-transient_nonlinear">Set to 0% to keep raw transient drum attacks completely untouched while saturating Body and Dust<span class="cli-hint"> (CLI: <span class="nowrap">--hits-fx</span> / <span class="nowrap">--transient-nl</span>)</span>.</p>"#
+        r#"id="help-transient_nonlinear">Set to 0% to keep raw transient drum attacks completely untouched while saturating Body and Dust<span class="cli-hint"> (CLI: <span class="nowrap">--hits-fx</span> / <span class="nowrap">--transient-nl</span> · JSON: nonlinear.transient_nonlinear)</span>.</p>"#
     ));
     assert!(index_html.contains(
-        r#"id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed<span class="cli-hint"> (CLI: <span class="nowrap">--dust-fx</span> / <span class="nowrap">--dust-nl</span>)</span>.</p>"#
+        r#"id="help-dust_nonlinear">Scales Stage 4 squeeze, digital stepping, and warmth applied to the air and vinyl dust bed<span class="cli-hint"> (CLI: <span class="nowrap">--dust-fx</span> / <span class="nowrap">--dust-nl</span> · JSON: nonlinear.dust_nonlinear)</span>.</p>"#
     ));
 
     // Item 5: warmth_asymmetry plain-English description in index.html
     assert!(index_html.contains(r#"<label for="s-warmth_asymmetry">Warmth Bias</label>"#));
     assert!(index_html.contains(
-        r#"Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite: Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way<span class="cli-hint">; CLI: <span class="nowrap">--warmth-bias</span></span>)."#
+        r#"Dusty Lo-Fi ↔ Pure Tape ↔ Tube Bite: Center (0) gives smooth, balanced tape warmth. Sliding left (-1) tilts the wave for thick, dusty lo-fi warmth; sliding right (+1) tilts the opposite side for punchy, forward tube bite (adds rich asymmetric warmth either way<span class="cli-hint">; CLI: <span class="nowrap">--warmth-bias</span> · JSON: nonlinear.warmth_asymmetry</span>)."#
     ));
     assert!(!index_html.contains("odd-harmonic") && !index_html.contains("even-order"));
 
@@ -253,7 +253,7 @@ fn web_ui_and_readme_round11_contracts() {
         r#"<div class="sticky-strip" id="sticky-strip" role="region" aria-label="Transport and Quick Status">"#
     ));
     assert!(index_html.contains(
-        r#"<div class="gain-strip" id="gain-strip" role="region" aria-label="Output Gain-Staging Telemetry">"#
+        r#"<div class="gain-strip" id="gain-strip" role="region" aria-label="Output Gain-Staging Telemetry" title="(dBFS = decibels below digital clipping at 0.0)">"#
     ));
 
     // Item 16: Consistent Sub-Bass Lock CLI citation
@@ -262,7 +262,7 @@ fn web_ui_and_readme_round11_contracts() {
 
     // Item 17: Bell / Glass Dispersion sub-bass lock anchor note
     assert!(index_html.contains(
-        r#"id="help-dispersion_stretch">Stretches or compresses upper harmonic overtone spacing around the lowest tracked note (or lowest note above Sub Cutoff when Sub-Bass Lock is active) into bell or glass tones (&gt;1.00x = wider bell/metallic overtones; &lt;1.00x = tighter harmonics<span class="cli-hint">; CLI: <span class="nowrap">--dispersion</span></span>).</p>"#
+        r#"id="help-dispersion_stretch">Stretches or compresses upper harmonic overtone spacing around the lowest tracked note (or lowest note above Sub Cutoff when Sub-Bass Lock is active) into bell or glass tones (&gt;1.00x = wider bell/metallic overtones; &lt;1.00x = tighter harmonics<span class="cli-hint">; CLI: <span class="nowrap">--dispersion</span> · JSON: macros.dispersion_stretch</span>).</p>"#
     ));
 
     // Item 3: Musician-first cents in Pitch Drift telemetry (.textContent) with ERB coordinate in .title

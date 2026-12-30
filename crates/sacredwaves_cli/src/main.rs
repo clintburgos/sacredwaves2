@@ -1198,7 +1198,7 @@ HOW CHIMERA BLENDING WORKS:
     (shapes active Host tones). --drift / --donor-drift transfers the Donor's vibrato and flutter onto Host notes (whereas
     --micro-drift scales overall drift depth). --transients and --dust crossfade via (1 - t) * Host + t * Donor:
     0.0 keeps 100% Host, 0.5 blends 50/50, and 1.0 replaces Host Hits/Dust completely with Donor (not additive layering).
-    Host also determines the output sample rate and channel count (mono/stereo); Donor is automatically resampled and mono/stereo-matched before grafting.
+    Host also determines the output length (via --align), sample rate, and channel count (mono/stereo); Donor is automatically resampled and mono/stereo-matched before grafting.
 
 STAGE 2-5 SCULPT FLAGS (applied after Stage 1 Chimera blend):
     --pitch-semitones <st>, --pitch-erb <erb>, --dispersion <ratio>, --time-stretch <ratio>,
