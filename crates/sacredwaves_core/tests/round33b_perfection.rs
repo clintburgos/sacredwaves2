@@ -1050,7 +1050,7 @@ async function bootApp({ customFetch = null, preserveStorage = false } = {}) {
     sw.state.sculptedHistogram = [];
     sw.renderTelemetry(slot);
     assert.strictEqual(sw.els.mRoughness.textContent, '10% (Mild)');
-    assert.strictEqual(sw.els.mRoughness.title, '0.1000 (0..1 scale)');
+    assert.strictEqual(sw.els.mRoughness.title, 'Audible beating / grit percentage (0% = smooth chords, higher % = grittier harmonic rub)');
     assert.strictEqual(sw.els.mSpread.textContent, '~0.9 octaves · Balanced');
     assert.strictEqual(sw.els.mSubCorr.textContent, 'Mono (+0.90)');
 
@@ -1091,7 +1091,7 @@ async function bootApp({ customFetch = null, preserveStorage = false } = {}) {
     sw.renderTelemetry(slot);
     assert.strictEqual(sw.els.mRoughness.textContent, '10% → 25% (Gritty)');
     assert(sw.els.mRoughness.innerHTML.includes('<span class="nowrap">→ 25%</span>'));
-    assert.strictEqual(sw.els.mRoughness.title, '0.1000 → 0.2500 (0..1 scale)');
+    assert.strictEqual(sw.els.mRoughness.title, 'Audible beating / grit percentage (0% = smooth chords, higher % = grittier harmonic rub)');
     assert.strictEqual(sw.els.mSubCorr.textContent, 'Centered (+0.45) → Mono (+0.98)');
     assert(sw.els.mSubCorr.innerHTML.includes('<span class="nowrap">→ Mono (+0.98)</span>'));
     assert(sw.els.mSpread.textContent.includes('octaves · Balanced'));

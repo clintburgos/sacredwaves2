@@ -300,7 +300,7 @@
                 <dt>Pitch Drift</dt>
                 <dd id="m-drift">--</dd>
               </div>
-              <div class="metric" title="Audible beating / grit index (0.000 = smooth chords, higher = gritty rub)">
+              <div class="metric" title="Audible beating / grit percentage (0% = smooth chords, higher % = grittier harmonic rub)">
                 <dt>Grit / Beating</dt>
                 <dd id="m-roughness">--</dd>
               </div>
@@ -405,7 +405,7 @@
               <button type="button" class="sm-btn solo-btn" data-layer="dust" aria-pressed="false" aria-label="Solo Dust (Air)" title="Additive Solo Dust (Key: 3 — combine multiple [S] buttons, or click Dust Only for 1-click exclusive solo)">S</button>
               <button type="button" class="sm-btn mute-btn" data-layer="dust" aria-pressed="false" aria-label="Mute Dust (Air)" title="Mute Dust (Key: Shift+3)">M</button>
             </div>
-            <button type="button" id="clear-sm-btn" class="btn btn-ghost btn-compact" title="Clear all layer Solo and Mute states">All Layers</button>
+            <button type="button" id="clear-sm-btn" class="btn btn-ghost btn-compact active" aria-pressed="true" title="Clear all layer Solo and Mute states">All Layers</button>
             <span id="solo-preset-buttons" class="solo-preset-buttons"></span>
             <select id="stem-bit-depth" class="stem-depth-select" aria-label="Stem export bit depth" title="WAV bit depth for Download 3 Stems (.zip) and Save 3 Stems to Disk">
               <option value="16">16-bit</option>
@@ -413,7 +413,7 @@
               <option value="32">32-bit Float</option>
             </select>
             <button type="button" id="export-stems-zip-btn" class="btn btn-secondary btn-compact" disabled title="Download all 3 stems bundled in one .zip archive">Download 3 Stems (.zip)</button>
-            <button type="button" id="export-stems-btn" class="btn btn-secondary btn-compact" disabled title="Save individual unzipped body, hits, and dust WAV files to exports/ and render 1-click download links + Copy Disk Path below">Save 3 Stems to Disk</button>
+            <button type="button" id="export-stems-btn" class="btn btn-secondary btn-compact" disabled title="Save individual unzipped body, hits, and dust WAV files to exports/ and render 1-click download links + Copy Disk Path below">Save 3 Stems to Disk (3 WAVs)</button>
           </div>
 
           <div class="bounce-bar">
@@ -431,6 +431,7 @@
             <button type="button" id="export-16-btn" class="btn btn-secondary btn-compact" disabled title="Export and download 16-bit PCM WAV">Download 16-bit</button>
             <button type="button" id="export-24-btn" class="btn btn-primary btn-compact" disabled title="Export and download 24-bit PCM WAV">Download 24-bit</button>
             <button type="button" id="export-32-btn" class="btn btn-secondary btn-compact" disabled title="Export and download 32-bit IEEE Float WAV (preserves >0 dBFS headroom)">Download 32-bit Float</button>
+            <a id="drag-wet-daw-btn" class="btn btn-ghost btn-compact daw-drag-link" href="#" hidden draggable="true" title="Drag rendered Wet WAV directly into Ableton Simpler / DAW / Finder (or click to download)">Drag WAV to DAW</a>
           </div>
         </div>
 
@@ -501,6 +502,7 @@
           </details>
           <button type="button" id="reset-identity-btn" class="btn btn-ghost btn-compact" title="Reset all controls to neutral defaults (Shift+R)">Reset All</button>
         </div>
+        <div class="export-status cli-tools-status" id="cli-tools-status" role="status" aria-live="polite"></div>
       </section>
 
       <!-- Sculpting Chambers (Exact DSP Stage Order: Stage 1 -> Stage 2 -> Stage 3 -> Stage 4 -> Stage 5) -->
@@ -656,13 +658,13 @@
             <div class="slider-row" data-group="macros" data-param="hit_punch" data-default="1">
               <div class="s-head">
                 <div class="s-label-wrap">
-                  <label for="s-hit_punch">Hits Punch (Transients)</label>
-                  <button type="button" class="lock-pin" data-lock-param="hit_punch" aria-pressed="false" aria-label="Lock Hits Punch during Mutate" title="Click to lock during Mutate">Lock</button>
+                  <label for="s-hit_punch">Hits Mix (Punch &amp; Attacks)</label>
+                  <button type="button" class="lock-pin" data-lock-param="hit_punch" aria-pressed="false" aria-label="Lock Hits Mix during Mutate" title="Click to lock during Mutate">Lock</button>
                 </div>
-                <button type="button" class="s-val" id="v-hit_punch" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits Punch: </span><span class="s-val-text">100%</span></button>
+                <button type="button" class="s-val" id="v-hit_punch" title="Click to type exact value · Double-click / Alt+Click slider or press R to reset"><span class="sr-only">Edit Hits Mix: </span><span class="s-val-text">100%</span></button>
               </div>
               <input type="range" id="s-hit_punch" min="0" max="3" step="0.01" value="1" aria-describedby="help-hit_punch">
-              <p class="s-help" id="help-hit_punch">Scales isolated percussive drum attacks independently of sustained Body tones<span class="cli-hint"> (CLI: <span class="nowrap">--punch</span> · JSON: macros.hit_punch)</span>.</p>
+              <p class="s-help" id="help-hit_punch">Sets volume of isolated percussive drum attacks (0%–300%) independently of sustained Body tones<span class="cli-hint"> (CLI: <span class="nowrap">--punch</span> · JSON: macros.hit_punch)</span>.</p>
             </div>
             <div class="slider-row" data-group="macros" data-param="tonal_mix" data-default="1">
               <div class="s-head">

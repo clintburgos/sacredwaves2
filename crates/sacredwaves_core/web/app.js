@@ -206,6 +206,11 @@
     pendingAnalyses: 0,
     instantDemoToken: 0,
     userPausedDuringLoad: false,
+    pendingAutoPlay: false,
+    autoPromotedStemDepth: false,
+    stemDepthBeforeBypass: "24",
+    wetDownloadBlobUrl: null,
+    lastExportedWav: null,
     activePatchVersion: 0,
     pendingPatchSync: false,
     patchSyncTimer: null,
@@ -423,6 +428,8 @@
     export24Btn: document.getElementById("export-24-btn"),
     export32Btn: document.getElementById("export-32-btn"),
     exportStatus: document.getElementById("export-status"),
+    dragWetDawBtn: document.getElementById("drag-wet-daw-btn"),
+    cliToolsStatus: document.getElementById("cli-tools-status"),
 
     presetButtons: document.getElementById("preset-buttons"),
     presetSummary: document.getElementById("preset-summary"),
@@ -479,6 +486,7 @@
     els.statusPill.classList.toggle("is-busy", effectiveBusy);
     els.statusDot.className = "dot" + (effectiveBusy ? " busy" : kind === "err" ? " err" : "");
     els.statusText.textContent = text;
+    els.statusText.title = text;
     els.statusPill.title = text;
     if (els.cancelPreviewBtn) {
       els.cancelPreviewBtn.hidden = !effectiveBusy || !state.previewAbort;
@@ -1117,6 +1125,86 @@
     );
   }
 
+  function makeDawDraggableWavLink(el, filename, downloadUrl, exportedDiskPath) {
+    if (!el) return;
+    el.draggable = true;
+    el.classList?.add("daw-drag-link");
+    el.title = "Click to download WAV, or drag directly into Ableton Simpler / DAW / Finder";
+    let absUrl;
+    try {
+      const base =
+        typeof window !== "undefined" && window.location && window.location.href
+          ? window.location.href
+          : "http://127.0.0.1:7878/";
+      absUrl = new URL(downloadUrl, base).href;
+    } catch {
+      absUrl = String(downloadUrl || "");
+    }
+    el._dawDragData = { filename, absUrl, exportedDiskPath };
+    if (!el._dawDragBound) {
+      el._dawDragBound = true;
+      // Chromium's DownloadURL lets a drop onto Finder or a DAW materialize the WAV file itself.
+      el.addEventListener("dragstart", (ev) => {
+        const d = el._dawDragData;
+        if (!d?.absUrl || !ev.dataTransfer) {
+          ev.preventDefault();
+          return;
+        }
+        ev.dataTransfer.effectAllowed = "copy";
+        ev.dataTransfer.setData("DownloadURL", "audio/wav:" + d.filename + ":" + d.absUrl);
+        ev.dataTransfer.setData("text/uri-list", d.absUrl);
+        ev.dataTransfer.setData("text/plain", d.exportedDiskPath || d.absUrl);
+      });
+    }
+  }
+
+  function releaseWetDownloadBlob() {
+    if (
+      state.wetDownloadBlobUrl &&
+      state.wetDownloadBlobUrl.startsWith("blob:") &&
+      typeof URL?.revokeObjectURL === "function"
+    ) {
+      URL.revokeObjectURL(state.wetDownloadBlobUrl);
+    }
+    state.wetDownloadBlobUrl = null;
+    state.lastExportedWav = null;
+  }
+
+  function updateDragWetDawBtn() {
+    const btn = els.dragWetDawBtn;
+    if (!btn) return;
+    const ready = state.host && (state.mode !== "chimera" || state.donor) && !state.gainStripStale;
+    let src = null;
+    if (ready) {
+      if (state.lastExportedWav) {
+        src = state.lastExportedWav;
+      } else {
+        const url =
+          state.wetDownloadBlobUrl ||
+          (state.previewBlobUrl && state.previewBlobUrl !== "webaudio:32f" ? state.previewBlobUrl : null);
+        if (url) {
+          const stem =
+            String(els.exportFilename?.value || "")
+              .trim()
+              .replace(/\.wav$/i, "")
+              .replace(/[:\\/]/g, "_") || "sacredwaves_wet";
+          src = { filename: `${stem}.wav`, downloadUrl: url, exportedPath: "" };
+        }
+      }
+    }
+    if (src) {
+      btn.hidden = false;
+      btn.href = src.downloadUrl;
+      btn.download = src.filename;
+      makeDawDraggableWavLink(btn, src.filename, src.downloadUrl, src.exportedPath);
+    } else {
+      btn.hidden = true;
+      btn.href = "#";
+      if (typeof btn.removeAttribute === "function") btn.removeAttribute("download");
+      btn._dawDragData = null;
+    }
+  }
+
   function markGainStripStale() {
     state.gainStripStale = true;
     if (els.mPostNull && state.outputTelemetry) {
@@ -1125,6 +1213,7 @@
     }
     updateGainStagingStrip(false);
     if (state.host) drawHistogram();
+    updateDragWetDawBtn();
   }
 
   function syncWrappedFlowArrows() {
@@ -1519,9 +1608,24 @@
             const dir = ev.key === "ArrowRight" || ev.key === "ArrowUp" || ev.key === "PageUp" ? 1 : -1;
             const next = ev.key === "Home" ? uiMin : ev.key === "End" ? uiMax : Math.min(uiMax, Math.max(uiMin, curUi + dir * step));
             input.value = String(Number(next.toFixed(6)));
-            const modelVal = CURVED_PARAMS[param]
+            let modelVal = CURVED_PARAMS[param]
               ? uiToModel(param, next, bounds.min, bounds.max)
               : next;
+            if (
+              ev.altKey &&
+              !ev.shiftKey &&
+              (param === "time_stretch" || param === "dispersion_stretch") &&
+              ev.key !== "Home" &&
+              ev.key !== "End"
+            ) {
+              // A 0.1x log-UI step is below the audible 0.0005 model grain; guarantee one visible notch.
+              const curModel = getSliderModelValue(row);
+              const rawModel = uiToModel(param, next, bounds.min, bounds.max);
+              if (Math.abs(rawModel - curModel) < 0.0005) {
+                modelVal = Math.min(bounds.max, Math.max(bounds.min, curModel + dir * 0.0005));
+                input.value = String(Number(modelToUi(param, modelVal, bounds.min, bounds.max).toFixed(6)));
+              }
+            }
             row.dataset.exactModelVal = String(Number(modelVal.toFixed(CURVED_PARAMS[param] ? 8 : 6)));
             if (isOptionalRow(row)) {
               row.dataset.overrideActive = "true";
@@ -1893,6 +1997,7 @@
     refreshPresetModifiedBadges();
     updateLegendVisibility();
     drawHistogram();
+    updateDragWetDawBtn();
     if (opts.persist !== false) saveLocalState();
   }
 
@@ -1934,7 +2039,14 @@
   function syncStemDepthWithCeiling() {
     if (!els.stemBitDepth) return;
     if (isCeilingEffectivelyBypassed()) {
-      els.stemBitDepth.value = "32";
+      if (els.stemBitDepth.value !== "32") {
+        state.stemDepthBeforeBypass = els.stemBitDepth.value || "24";
+        state.autoPromotedStemDepth = true;
+        els.stemBitDepth.value = "32";
+      }
+    } else if (state.autoPromotedStemDepth) {
+      els.stemBitDepth.value = state.stemDepthBeforeBypass || "24";
+      state.autoPromotedStemDepth = false;
     }
   }
 
@@ -2606,6 +2718,7 @@
       els.mDrift,
       "Average vibrato and micro-pitch wobble across Body tones"
     );
+    const roughTipPrefix = metricTip(els.mRoughness, "Audible beating / grit percentage (0% = smooth chords, higher % = grittier harmonic rub)");
 
     const tonalPct = `${(p.tonal_energy_ratio * 100).toFixed(1)}%`;
     const transPct = `${((p.transient_energy_ratio ?? 0) * 100).toFixed(1)}%`;
@@ -2613,7 +2726,6 @@
     const dustPct = `${(p.dust_energy_ratio * 100).toFixed(1)}%`;
     const inRoughPct = Math.round(p.roughness_index * 100);
     const roughBase = `${inRoughPct}% (${roughTag(p.roughness_index)})`;
-    const roughTitleBase = `${p.roughness_index.toFixed(4)} (0..1 scale)`;
     const centroidHz = hzFromErb(p.mean_erb_centroid);
     const centroidBase = `~${Math.round(centroidHz)} Hz · ${centroidTag(centroidHz)}`;
     const centroidTitleBase = `${centroidTipPrefix} (${p.mean_erb_centroid.toFixed(2)} ERB)`;
@@ -2645,13 +2757,13 @@
       const outRoughPct = Math.round(r[3] * 100);
       els.mRoughness.textContent = `${inRoughPct}% → ${outRoughPct}% (${roughTag(r[3])})`;
       els.mRoughness.innerHTML = `${inRoughPct}% <span class="nowrap">→ ${outRoughPct}%</span> (${escapeHtml(roughTag(r[3]))})`;
-      els.mRoughness.title = `${p.roughness_index.toFixed(4)} → ${r[3].toFixed(4)} (0..1 scale)`;
+      els.mRoughness.title = roughTipPrefix;
     } else {
       els.mTonal.textContent = tonalPct;
       els.mTransient.textContent = transBase;
       els.mDust.textContent = dustPct;
       els.mRoughness.textContent = roughBase;
-      els.mRoughness.title = roughTitleBase;
+      els.mRoughness.title = roughTipPrefix;
     }
 
     if (sp) {
@@ -2914,12 +3026,25 @@
     const maxLineWidth = Math.max(40, w - 16);
     const cx = padL + w / 2;
     const cy = padT + h / 2;
+    // Opaque pill backing keeps dim placeholder copy legible over grid lines on dark studio screens.
+    const drawPill = (textW, top, height) => {
+      const boxW = Math.min(maxLineWidth, textW) + 24;
+      ctx.fillStyle = "rgba(11, 15, 23, 0.92)";
+      if (typeof ctx.fillRect === "function") ctx.fillRect(cx - boxW / 2, top, boxW, height);
+      ctx.strokeStyle = "rgba(115, 140, 179, 0.28)";
+      ctx.lineWidth = 1;
+      if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
+      if (typeof ctx.strokeRect === "function") ctx.strokeRect(cx - boxW / 2, top, boxW, height);
+      ctx.fillStyle = "#a6b7d0";
+    };
     if (measure(text) <= w - 20) {
+      drawPill(measure(text), cy - 15, 24);
       ctx.fillText(text, cx, cy, maxLineWidth);
       return;
     }
     const words = text.split(/\s+/).filter(Boolean);
     if (words.length < 2) {
+      drawPill(measure(text), cy - 15, 24);
       ctx.fillText(text, cx, cy, maxLineWidth);
       return;
     }
@@ -2936,6 +3061,7 @@
     }
     const line1 = words.slice(0, bestIdx).join(" ");
     const line2 = words.slice(bestIdx).join(" ");
+    drawPill(bestMaxW, cy - 22, 40);
     ctx.fillText(line1, cx, cy - 8, maxLineWidth);
     ctx.fillText(line2, cx, cy + 10, maxLineWidth);
   }
@@ -3963,6 +4089,7 @@
     els.export24Btn.disabled = !readyToRender;
     els.export32Btn.disabled = !readyToRender;
     syncExportPrimaryButton();
+    updateDragWetDawBtn();
 
     const hostDepth = state.host?.undo_depth ?? (state.host?.can_undo ? 1 : 0);
     const donorDepth = state.donor?.undo_depth ?? (state.donor?.can_undo ? 1 : 0);
@@ -4069,6 +4196,7 @@
         URL.revokeObjectURL(state.previewBlobUrl);
       }
       state.previewBlobUrl = null;
+      releaseWetDownloadBlob();
       state.wetAudioBuffer = null;
       if (state.abMode !== "dry") {
         syncFallbackAudioElement(null);
@@ -4078,6 +4206,7 @@
         markGainStripStale();
       }
     }
+    updateDragWetDawBtn();
     return stoppedStaleWet;
   }
 
@@ -4099,11 +4228,13 @@
         : "Optional in Single Sound mode; required for Stage 1 Source Blend (Chimera Graft).";
       let stoppedStaleWet = false;
       if (slot === "host") {
+        state.pendingAutoPlay = false;
         stopPlayback();
         if (state.previewBlobUrl && state.previewBlobUrl.startsWith("blob:")) {
           URL.revokeObjectURL(state.previewBlobUrl);
         }
         state.previewBlobUrl = null;
+        releaseWetDownloadBlob();
         state.dryPlayUrl = null;
         state.dryBufferUrl = null;
         state.dryBufferPromise = null;
@@ -4136,6 +4267,7 @@
       updateAuditioningDryIndicator(false);
       updatePlayheadUi();
       drawHistogram();
+      updateDragWetDawBtn();
       return { stoppedStaleWet };
     }
 
@@ -4228,6 +4360,7 @@
         URL.revokeObjectURL(state.previewBlobUrl);
       }
       state.previewBlobUrl = null;
+      releaseWetDownloadBlob();
       state.wetAudioBuffer = null;
       state.dryPlayUrl = `/api/original?slot=host&t=${stamp}`;
       state.dryBufferUrl = `/api/original?slot=host&bit_depth=32&t=${stamp}`;
@@ -4283,6 +4416,7 @@
     updateChimeraStatePill();
     updatePlayheadUi();
     drawHistogram();
+    updateDragWetDawBtn();
     return { stoppedStaleWet };
   }
 
@@ -4316,6 +4450,7 @@
       const decoded = await ctx.decodeAudioData(bytes.slice(0));
       if (state.userPausedDuringLoad || state.instantDemoToken !== token || state.wetAudioBuffer) return;
       state.instantDemoBuffer = decoded;
+      state.pendingAutoPlay = true;
       await startWebAudioBufferOnly(decoded, 0);
       if (!state.previewAbort && !els.statusPill.classList.contains("is-busy")) {
         setStatus("ok", "Playing instant demo while sculpting...");
@@ -4822,7 +4957,7 @@
   }
 
   function syncPlayButtonLabels(playing) {
-    const label = playing ? "Pause" : "Play";
+    const label = Boolean(playing || (state.pendingAutoPlay && !state.userPausedDuringLoad)) ? "Pause" : "Play";
     els.playPauseBtn.textContent = label;
     if (els.stickyPlayBtn) els.stickyPlayBtn.textContent = label;
   }
@@ -5243,6 +5378,7 @@
     const controller = new AbortController();
     state.previewAbort = controller;
     const reqId = ++state.activePreviewReqId;
+    if (autoPlay && !state.userPausedDuringLoad) state.pendingAutoPlay = true;
 
     state.renderStartTimeMs = performance.now();
     clearInterval(state.renderElapsedTimer);
@@ -5421,6 +5557,12 @@
           syncFallbackAudioElement(null);
         }
       }
+      releaseWetDownloadBlob();
+      state.wetDownloadBlobUrl =
+        bitDepth === 16 || typeof URL?.createObjectURL !== "function"
+          ? null
+          : URL.createObjectURL(new Blob([wavBytes], { type: "audio/wav" }));
+      updateDragWetDawBtn();
 
       const ctx = ensureAudioContext();
       if (ctx) {
@@ -5528,6 +5670,10 @@
         if (els.cancelPreviewBtn) els.cancelPreviewBtn.hidden = true;
         if (outcome === "cancelled" && els.renderMs.textContent.startsWith("Rendering")) {
           els.renderMs.textContent = "Render: Cancelled";
+        }
+        if (state.pendingAutoPlay) {
+          state.pendingAutoPlay = false;
+          syncPlayButtonLabels(Boolean(state.isPlaying || (els.previewAudio && !els.previewAudio.paused)));
         }
       }
     }
@@ -5666,7 +5812,7 @@
         json.bit_depth === "32f" || json.bit_depth === 32
           ? "32-bit Float"
           : `${json.bit_depth}-bit`;
-      summary.textContent = `Exported (${depthLabel}, ${(json.bytes / 1024).toFixed(1)} KB, ${json.duration_sec.toFixed(2)}s, ${json.peak_dbfs.toFixed(1)} dBFS peak${rmsTxt}${clipTxt}${ceilTxt}):`;
+      summary.textContent = `Exported (${depthLabel}, ${(json.bytes / 1024).toFixed(1)} KB, ${json.duration_sec.toFixed(2)}s, ${json.peak_dbfs.toFixed(1)} dBFS peak${rmsTxt}${clipTxt}${ceilTxt}) — click to download or drag to DAW:`;
       els.exportStatus.appendChild(summary);
 
       if (json.download_url) {
@@ -5674,8 +5820,13 @@
         wavLink.href = json.download_url;
         wavLink.download = json.filename;
         wavLink.textContent = json.filename;
+        makeDawDraggableWavLink(wavLink, json.filename, json.download_url, json.exported_path);
         els.exportStatus.appendChild(wavLink);
       }
+      state.lastExportedWav = json.download_url
+        ? { filename: json.filename, downloadUrl: json.download_url, exportedPath: json.exported_path || "" }
+        : null;
+      updateDragWetDawBtn();
       if (json.sidecar_download_url) {
         const jsonLink = document.createElement("a");
         jsonLink.href = json.sidecar_download_url;
@@ -5754,7 +5905,7 @@
       const stems = json.stems || [];
       els.exportStatus.innerHTML = "";
       const lbl = document.createElement("span");
-      lbl.textContent = `Saved 3 stems to disk (${depth === 32 ? "32-bit Float" : `${depth}-bit`}) — click to download:`;
+      lbl.textContent = `Saved 3 unzipped WAV stems to disk (${depth === 32 ? "32-bit Float" : `${depth}-bit`}) — click to download or drag to DAW:`;
       els.exportStatus.appendChild(lbl);
       for (const stem of stems) {
         const link = document.createElement("a");
@@ -5763,7 +5914,21 @@
         const telemetry = formatStemGainTelemetry(stem);
         const telSuffix = telemetry ? ` · ${telemetry}` : "";
         link.textContent = `${stem.layer.toUpperCase()} (${(stem.bytes / 1024).toFixed(0)} KB${telSuffix})`;
+        makeDawDraggableWavLink(link, stem.filename, stem.download_url, stem.exported_path);
         els.exportStatus.appendChild(link);
+      }
+      if (stems.some((stem) => stem?.download_url)) {
+        const allBtn = document.createElement("button");
+        allBtn.type = "button";
+        allBtn.className = "btn btn-secondary btn-compact";
+        allBtn.textContent = "Download All 3 WAVs";
+        allBtn.title = "Download the Body, Hits, and Dust WAV stems as 3 separate files";
+        allBtn.addEventListener("click", () => {
+          for (const stem of stems) {
+            if (stem?.download_url) triggerBrowserDownload(stem.download_url, stem.filename);
+          }
+        });
+        els.exportStatus.appendChild(allBtn);
       }
       if (json.sidecar_download_url) {
         const jsonLink = document.createElement("a");
@@ -6295,6 +6460,9 @@
     if (keepExtreme && prevExtreme) setExtremePhysics(true);
     resetChimeraDefaults();
     applyAllBypassUi({ macros: false, nonlinear: false, psycho: false, chimera: false, output: false });
+    state.autoPromotedStemDepth = false;
+    state.stemDepthBeforeBypass = "24";
+    if (els.stemBitDepth) els.stemBitDepth.value = "24";
     if (!keepMask) {
       state.solo = { tonal: false, transients: false, dust: false };
       state.mute = { tonal: false, transients: false, dust: false };
@@ -6643,9 +6811,9 @@
     try {
       await navigator.clipboard.writeText(cmd);
       setStatus("ok", `Copied CLI command${reminder}`);
-      els.exportStatus.textContent = exportNote ? `Copied: ${cmd}\n${exportNote}` : `Copied: ${cmd}`;
+      els.cliToolsStatus.textContent = exportNote ? `Copied: ${cmd}\n${exportNote}` : `Copied: ${cmd}`;
     } catch {
-      els.exportStatus.textContent = exportNote ? `${cmd}\n${exportNote}` : cmd;
+      els.cliToolsStatus.textContent = exportNote ? `${cmd}\n${exportNote}` : cmd;
       setStatus("ok", `CLI command shown below${reminder}`);
     }
   }
@@ -6678,8 +6846,8 @@
     triggerBrowserDownload(url, fname);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatus("ok", `Exported ${fname}`);
-    if (els.exportStatus) {
-      els.exportStatus.textContent = "Exported " + fname;
+    if (els.cliToolsStatus) {
+      els.cliToolsStatus.textContent = "Exported " + fname;
     }
   }
 
@@ -6688,11 +6856,11 @@
     try {
       await navigator.clipboard.writeText(txt);
       setStatus("ok", "Copied JSON patch");
-      if (els.exportStatus) {
-        els.exportStatus.textContent = "Copied JSON patch to clipboard";
+      if (els.cliToolsStatus) {
+        els.cliToolsStatus.textContent = "Copied JSON patch to clipboard";
       }
     } catch {
-      els.exportStatus.textContent = txt;
+      els.cliToolsStatus.textContent = txt;
       setStatus("ok", "JSON patch shown below");
     }
   }
@@ -7517,13 +7685,13 @@
       if (importWarnings.length > 0) {
         const warnText = importWarnings.join("; ");
         setStatus("ok", `Imported ${sourceLabel} (warnings: ${warnText})`);
-        if (els.exportStatus) {
-          els.exportStatus.textContent = `Import warnings (${sourceLabel}): ${warnText}`;
+        if (els.cliToolsStatus) {
+          els.cliToolsStatus.textContent = `Import warnings (${sourceLabel}): ${warnText}`;
         }
       } else {
         setStatus("ok", `Imported ${sourceLabel}`);
-        if (els.exportStatus) {
-          els.exportStatus.textContent = "Loaded " + sourceLabel + " (ready to preview or export)";
+        if (els.cliToolsStatus) {
+          els.cliToolsStatus.textContent = "Loaded " + sourceLabel + " (ready to preview or export)";
         }
       }
       return true;
@@ -8161,13 +8329,22 @@
   async function loadBuiltInDemo() {
     unlockAudioContextSync();
     state.userPausedDuringLoad = false;
+    state.pendingAutoPlay = true;
+    syncPlayButtonLabels(state.isPlaying);
     const token = ++state.instantDemoToken;
-    await withDemoLoading(async () => {
-      if (state.mode !== "single") setMode("single");
-      startInstantDemoStream("corner1_percussive", token);
-      await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true, demoToken: token });
-      saveLocalState();
-    });
+    try {
+      await withDemoLoading(async () => {
+        if (state.mode !== "single") setMode("single");
+        startInstantDemoStream("corner1_percussive", token);
+        await analyzeFixture("host", "demo:corner1_percussive", null, { autoPlay: true, demoToken: token });
+        saveLocalState();
+      });
+    } finally {
+      if (!state.host && state.instantDemoToken === token && state.pendingAutoPlay) {
+        state.pendingAutoPlay = false;
+        syncPlayButtonLabels(state.isPlaying);
+      }
+    }
   }
 
   function makePresetButton(preset) {
@@ -8511,14 +8688,13 @@
         sec.appendChild(ul);
         els.presetGuideList.appendChild(sec);
       };
-      const guideOrderOverride = { "05_body_only": 0, "06b_hits_only": 1, "06_dust_only": 2 };
-      const guidePresets = [...state.presets].sort((a, b) => {
-        const ia = guideOrderOverride[a.slug];
-        const ib = guideOrderOverride[b.slug];
-        if (ia !== undefined && ib !== undefined) return ia - ib;
-        return 0;
-      });
-      makeGuideSection("Sculpt Presets (Stages 2–5)", guidePresets);
+      const soloGuideSlugs = ["05_body_only", "06b_hits_only", "06_dust_only"];
+      const soloGuidePresets = soloGuideSlugs
+        .map((s) => state.presets.find((p) => p.slug === s))
+        .filter(Boolean);
+      const sculptGuidePresets = state.presets.filter((p) => !soloGuideSlugs.includes(p.slug));
+      makeGuideSection("1-Click Layer Solos (Layers Bar)", soloGuidePresets);
+      makeGuideSection("Sculpt Presets (Stages 2–5)", sculptGuidePresets);
       makeGuideSection("Chimera Recipes (Stage 1–5 Cross-Grafts)", state.chimeraRecipes);
     }
   }
@@ -8655,9 +8831,19 @@
 
   async function togglePlayPause() {
     const ctx = unlockAudioContextSync();
-    if (state.isPlaying || !els.previewAudio.paused) {
+    if (state.isPlaying || !els.previewAudio.paused || (state.pendingAutoPlay && !state.userPausedDuringLoad)) {
       state.userPausedDuringLoad = true;
+      state.pendingAutoPlay = false;
       stopPlayback(false);
+      if (!state.host) setStatus("ok", "Paused (loading demo...)");
+      return;
+    }
+
+    if (!state.host && state.userPausedDuringLoad && (state.previewAbort || els.loadDemoCta?.disabled || state.pendingAnalyses > 0)) {
+      state.userPausedDuringLoad = false;
+      state.pendingAutoPlay = true;
+      syncPlayButtonLabels(true);
+      setStatus("ok", "Resuming demo...");
       return;
     }
 
@@ -8727,6 +8913,12 @@
         chip.classList.toggle("is-active-layer", Boolean(mask[layer] && anySilenced));
       }
     }
+    const allLayersOn =
+      mask.tonal && mask.transients && mask.dust && !state.solo.tonal && !state.solo.transients && !state.solo.dust;
+    if (els.clearSmBtn) {
+      els.clearSmBtn.setAttribute("aria-pressed", String(Boolean(allLayersOn)));
+      els.clearSmBtn.classList.toggle("active", Boolean(allLayersOn));
+    }
     drawHistogram();
   }
 
@@ -8767,6 +8959,9 @@
 
   function toggleMute(layer) {
     state.mute[layer] = !state.mute[layer];
+    if (state.mute[layer]) {
+      if (state.solo[layer]) state.solo[layer] = false;
+    }
     updateSoloMuteUi();
     updateLayerButtonStates();
     refreshPresetModifiedBadges();
@@ -9221,6 +9416,12 @@
     }
 
     els.exportStemsBtn.addEventListener("click", () => exportThreeStems());
+    if (els.stemBitDepth) {
+      els.stemBitDepth.addEventListener("change", () => {
+        state.autoPromotedStemDepth = false;
+        state.stemDepthBeforeBypass = els.stemBitDepth.value || "24";
+      });
+    }
     if (els.exportStemsZipBtn) {
       els.exportStemsZipBtn.addEventListener("click", () => exportThreeStemsZip());
     }
@@ -9428,6 +9629,7 @@
         pushUndoSnapshot();
         applyChamberBypassUi(ch, !state.bypassed[ch]);
         if (ch === "output") {
+          syncStemDepthWithCeiling();
           updateGainStagingStrip(false);
           applyPlaybackGainMatch();
         }

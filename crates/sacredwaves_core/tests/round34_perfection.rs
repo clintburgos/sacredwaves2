@@ -1220,7 +1220,7 @@ async function bootApp() {
     const { sw } = await bootApp();
     assert.strictEqual(sw.importJsonPatchText(JSON.stringify(UNEDITED_ENVELOPE)), true);
     assert.strictEqual(sw.collectRawState().params.extreme_physics, false);
-    assert(!sw.els.exportStatus.textContent.includes('Unknown JSON key'));
+    assert(!sw.els.cliToolsStatus.textContent.includes('Unknown JSON key'));
 
     assert.strictEqual(sw.importJsonPatchText(JSON.stringify(GLASS_ENVELOPE)), true);
     assert.strictEqual(sw.collectRawState().params.extreme_physics, true);
@@ -1245,7 +1245,7 @@ async function bootApp() {
       true
     );
     assert.ok(sw.els.statusText.textContent.includes(warnP), sw.els.statusText.textContent);
-    assert.ok(sw.els.exportStatus.textContent.includes(warnP), sw.els.exportStatus.textContent);
+    assert.ok(sw.els.cliToolsStatus.textContent.includes(warnP), sw.els.cliToolsStatus.textContent);
     assert.ok(Math.abs(sw.collectRawState().params.macros.hit_punch - 1.5) < 1e-9);
 
     const warnR = "Unknown recipe 'unknown_r_r34' in JSON patch; falling back to default base parameters";
@@ -1254,14 +1254,14 @@ async function bootApp() {
       true
     );
     assert.ok(sw.els.statusText.textContent.includes(warnR), sw.els.statusText.textContent);
-    assert.ok(sw.els.exportStatus.textContent.includes(warnR), sw.els.exportStatus.textContent);
+    assert.ok(sw.els.cliToolsStatus.textContent.includes(warnR), sw.els.cliToolsStatus.textContent);
 
     // Precedence: unknown recipe + valid preset warns on recipe and falls back to default (if / else if)
     assert.strictEqual(
       sw.importJsonPatchText(JSON.stringify({ recipe: 'unknown_r_r34', preset: '09_dusty_lofi_cassette' })),
       true
     );
-    assert.ok(sw.els.exportStatus.textContent.includes(warnR), sw.els.exportStatus.textContent);
+    assert.ok(sw.els.cliToolsStatus.textContent.includes(warnR), sw.els.cliToolsStatus.textContent);
     assert.ok(Math.abs(sw.collectRawState().params.macros.tone_body_tilt) < 1e-9);
 
     // Placeholders "single" and "chimera" must NOT warn
@@ -1269,7 +1269,7 @@ async function bootApp() {
       sw.importJsonPatchText(JSON.stringify({ preset: 'Single', recipe: 'chimera', macros: { hit_punch: 1.1 } })),
       true
     );
-    assert(!sw.els.exportStatus.textContent.includes('Unknown '), sw.els.exportStatus.textContent);
+    assert(!sw.els.cliToolsStatus.textContent.includes('Unknown '), sw.els.cliToolsStatus.textContent);
   }
 
   // === Item 5 (P10 T3): User Preset export status + delete undo via button & Ctrl/Cmd+Z ===

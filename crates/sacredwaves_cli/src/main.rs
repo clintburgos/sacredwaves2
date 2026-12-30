@@ -1252,6 +1252,9 @@ TIP:
     applies a non-destructive layer solo on top of any --preset (matching the Web UI's
     Body Only / Hits Only / Dust Only buttons).
 
+{}
+{}
+{}
 JSON MIRRORS:
     All canonical JSON outputs (GET /api/presets, GET /api/patch, POST /api/export sidecars,
     Web UI patch export, and CLI --write-patch / --json) emit only canonical
@@ -1259,11 +1262,7 @@ JSON MIRRORS:
     macros.blend_clash), while incoming JSON patch mergers (--params-json, POST /api/patch,
     POST /api/preview) and Rust SculptParams fields still accept macros.sub_lock and
     macros.blend_clash as deprecated auto-synced v0.1 compatibility mirrors (so hand-authored
-    JSON patches should edit psycho.* or omit the unused mirror).
-
-{}
-{}
-{}",
+    JSON patches should edit psycho.* or omit the unused mirror).",
                 format_presets_summary(),
                 format_recipes_summary(),
                 format_ranges_table()

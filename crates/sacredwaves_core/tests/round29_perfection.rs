@@ -1207,7 +1207,8 @@ async function bootApp({ customFetch = null, clipboardObj = null } = {}) {
       'clean.json'
     );
     assert.strictEqual(cleanOk, true);
-    assert.strictEqual(sw.els.exportStatus.textContent, 'Loaded clean.json (ready to preview or export)');
+    assert.strictEqual(sw.els.cliToolsStatus.textContent, 'Loaded clean.json (ready to preview or export)');
+    assert.strictEqual(sw.els.exportStatus.textContent, 'sentinel-keep', '#export-status must keep export links when CLI drawer feedback routes to #cli-tools-status');
 
     // Out-of-bounds + mirror conflict warnings appear in both statusText and #export-status
     const warnOk = sw.importJsonPatchText(
@@ -1224,9 +1225,9 @@ async function bootApp({ customFetch = null, clipboardObj = null } = {}) {
     assert(sw.els.statusText.textContent.includes('nonlinear.warmth_drive (8.5 → 4)'), sw.els.statusText.textContent);
     assert(sw.els.statusText.textContent.includes('macros.sub_lock conflicts with canonical psycho.sub_clean_strength'), sw.els.statusText.textContent);
     assert(sw.els.statusText.textContent.includes('macros.blend_clash conflicts with canonical psycho.dissonance_gravity'), sw.els.statusText.textContent);
-    assert(sw.els.exportStatus.textContent.includes('nonlinear.warmth_drive (8.5 → 4)'), sw.els.exportStatus.textContent);
-    assert(sw.els.exportStatus.textContent.includes('macros.sub_lock conflicts with canonical psycho.sub_clean_strength'), sw.els.exportStatus.textContent);
-    assert(sw.els.exportStatus.textContent.includes('macros.blend_clash conflicts with canonical psycho.dissonance_gravity'), sw.els.exportStatus.textContent);
+    assert(sw.els.cliToolsStatus.textContent.includes('nonlinear.warmth_drive (8.5 → 4)'), sw.els.cliToolsStatus.textContent);
+    assert(sw.els.cliToolsStatus.textContent.includes('macros.sub_lock conflicts with canonical psycho.sub_clean_strength'), sw.els.cliToolsStatus.textContent);
+    assert(sw.els.cliToolsStatus.textContent.includes('macros.blend_clash conflicts with canonical psycho.dissonance_gravity'), sw.els.cliToolsStatus.textContent);
 
     // Direct mergeSculptParamsObj warning collection check
     const mergeWarns = [];
@@ -1253,27 +1254,27 @@ async function bootApp({ customFetch = null, clipboardObj = null } = {}) {
     sw.state.donor = null;
     await sw.copyCliCommand();
     assert(copied.includes(sw.slotSavedWavFilename('host')), `expected slotSavedWavFilename in CLI cmd: ${copied}`);
-    assert(sw.els.exportStatus.textContent.includes('save/export Host Slot WAV to disk first before running') || sw.els.exportStatus.textContent.includes('Save/export Host Slot WAV to disk first before running'));
-    assert(sw.els.exportStatus.textContent.includes("replace 'kick_loop_slotA.wav' with your local 'kick_loop.wav' path — browsers hide local folder paths on drag-and-drop"), sw.els.exportStatus.textContent);
+    assert(sw.els.cliToolsStatus.textContent.includes('save/export Host Slot WAV to disk first before running') || sw.els.cliToolsStatus.textContent.includes('Save/export Host Slot WAV to disk first before running'));
+    assert(sw.els.cliToolsStatus.textContent.includes("replace 'kick_loop_slotA.wav' with your local 'kick_loop.wav' path — browsers hide local folder paths on drag-and-drop"), sw.els.cliToolsStatus.textContent);
 
     // Unbounced uploaded Host + Donor in chimera mode (using .path fallback when .name absent)
     sw.state.mode = 'chimera';
     sw.state.host = makeSlot('host', { path: 'host_drag.wav', cli_path: null, can_undo: false });
     sw.state.donor = makeSlot('donor', { path: 'donor_drag.wav', name: 'donor_drag.wav', cli_path: null, can_undo: false });
     await sw.copyCliCommand();
-    assert(sw.els.exportStatus.textContent.includes("replace 'host_drag_slotA.wav' / 'donor_drag_slotB.wav' with your local 'host_drag.wav' / 'donor_drag.wav' paths — browsers hide local folder paths on drag-and-drop"), sw.els.exportStatus.textContent);
+    assert(sw.els.cliToolsStatus.textContent.includes("replace 'host_drag_slotA.wav' / 'donor_drag_slotB.wav' with your local 'host_drag.wav' / 'donor_drag.wav' paths — browsers hide local folder paths on drag-and-drop"), sw.els.cliToolsStatus.textContent);
 
     // Bounced slot (can_undo = true) does NOT append drag-and-drop privacy hint
     sw.state.mode = 'single';
     sw.state.host = makeSlot('host', { path: 'bounced_host.wav', name: 'bounced_host.wav', cli_path: null, can_undo: true });
     await sw.copyCliCommand();
-    assert(!sw.els.exportStatus.textContent.includes('browsers hide local folder paths on drag-and-drop'), sw.els.exportStatus.textContent);
+    assert(!sw.els.cliToolsStatus.textContent.includes('browsers hide local folder paths on drag-and-drop'), sw.els.cliToolsStatus.textContent);
 
     // Built-in demo fixture with cli_path does NOT emit export warning or privacy hint
     sw.state.host = makeSlot('host', { path: 'demo:corner1_percussive', cli_path: 'demo:corner1_percussive', can_undo: false });
     await sw.copyCliCommand();
-    assert(!sw.els.exportStatus.textContent.includes('Save/export'));
-    assert(!sw.els.exportStatus.textContent.includes('browsers hide local folder paths'));
+    assert(!sw.els.cliToolsStatus.textContent.includes('Save/export'));
+    assert(!sw.els.cliToolsStatus.textContent.includes('browsers hide local folder paths'));
   }
 
   // === Item 8 (P10): detectLayerSoloSlug preserves custom multi-layer tweaks ===

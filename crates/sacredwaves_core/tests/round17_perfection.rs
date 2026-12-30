@@ -678,8 +678,8 @@ const instrumented = rawAppJs.replace(
     `Single clipboard success must show Host reminder in #status-text, got: ${sw.els.statusText.textContent}`
   );
   assert(
-    sw.els.exportStatus.textContent.includes('Save/export Host Slot WAV to disk first'),
-    `Single clipboard success must show Host reminder in #export-status, got: ${sw.els.exportStatus.textContent}`
+    sw.els.cliToolsStatus.textContent.includes('Save/export Host Slot WAV to disk first'),
+    `Single clipboard success must show Host reminder in #cli-tools-status, got: ${sw.els.cliToolsStatus.textContent}`
   );
 
   // Fallback path when clipboard rejects (Single mode)
@@ -690,9 +690,9 @@ const instrumented = rawAppJs.replace(
     `Single clipboard fallback must show Host reminder in #status-text, got: ${sw.els.statusText.textContent}`
   );
   assert(
-    sw.els.exportStatus.textContent.includes(singleCmd) &&
-      sw.els.exportStatus.textContent.includes('Save/export Host Slot WAV to disk first'),
-    `Single clipboard fallback must include cmd and Host reminder in #export-status, got: ${sw.els.exportStatus.textContent}`
+    sw.els.cliToolsStatus.textContent.includes(singleCmd) &&
+      sw.els.cliToolsStatus.textContent.includes('Save/export Host Slot WAV to disk first'),
+    `Single clipboard fallback must include cmd and Host reminder in #cli-tools-status, got: ${sw.els.cliToolsStatus.textContent}`
   );
 
   // Chimera mode with missing cli_path on both host and donor
@@ -709,7 +709,7 @@ const instrumented = rawAppJs.replace(
   assert.strictEqual(copiedText, chimeraCmd);
   assert(
     sw.els.statusText.textContent.includes('save/export Host & Donor Slot WAV to disk first') &&
-      sw.els.exportStatus.textContent.includes('Save/export Host & Donor Slot WAV to disk first'),
+      sw.els.cliToolsStatus.textContent.includes('Save/export Host & Donor Slot WAV to disk first'),
     'Chimera clipboard success must show Host & Donor reminder'
   );
 
@@ -717,7 +717,7 @@ const instrumented = rawAppJs.replace(
   await sw.copyCliCommand();
   assert(
     sw.els.statusText.textContent.includes('save/export Host & Donor Slot WAV to disk first') &&
-      sw.els.exportStatus.textContent.includes('Save/export Host & Donor Slot WAV to disk first'),
+      sw.els.cliToolsStatus.textContent.includes('Save/export Host & Donor Slot WAV to disk first'),
     'Chimera clipboard fallback must show Host & Donor reminder'
   );
 
@@ -726,7 +726,7 @@ const instrumented = rawAppJs.replace(
   sw.state.donor = { ...makeAnalyzeSlotPayload('donor', 'demo:corner2'), cli_path: 'demo:corner2' };
   clipboardImpl = async (txt) => { copiedText = txt; };
   await sw.copyCliCommand();
-  assert(!sw.els.exportStatus.textContent.includes('Save/export'), 'cli_path present must not emit disk-save reminder');
+  assert(!sw.els.cliToolsStatus.textContent.includes('Save/export'), 'cli_path present must not emit disk-save reminder');
 
   // 2. loadBuiltInDemo() state.demoLoading guard keeps renderPreviewBtn disabled across analyzeFixture -> updateSlotUi
   sw.setMode('single');

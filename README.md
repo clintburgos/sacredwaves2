@@ -12,8 +12,7 @@ Fastest path (downloads a prebuilt release binary for Linux x86_64, macOS Intel/
 
 ```sh
 # macOS / Linux:
-curl -fsSL https://raw.githubusercontent.com/clintburgos/sacredwaves2/main/scripts/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"   # install.sh saves this to your shell profile for new terminals; run once for this open tab
+curl -fsSL https://raw.githubusercontent.com/clintburgos/sacredwaves2/main/scripts/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"   # install.sh saves PATH to your shell profile for new terminals; the export covers this open tab
 ```
 
 ```powershell
@@ -28,7 +27,7 @@ Or clone locally and install the prebuilt binary in `<5s` (no Rust toolchain req
 ```sh
 git clone https://github.com/clintburgos/sacredwaves2.git
 cd sacredwaves2
-./scripts/install.sh            # downloads prebuilt binary (<5s); falls back to Cargo if needed
+./scripts/install.sh && export PATH="$HOME/.local/bin:$PATH"   # downloads prebuilt binary (<5s); falls back to Cargo if needed
 ```
 
 #### Build from Source (requires Rust `1.85+`)
@@ -175,6 +174,8 @@ Built-in presets (`17` total, inspect any via `sacredwaves presets <slug>`, plus
 
 Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`, `vocal_formant_ghost`, `metallic_impact_swap`, `hyperpop_glitch_fusion`, `808_punch_graft`, `formant_choir_doubler`.
 
+<details><summary><strong>analyze --json Normalization Formulas (math reference)</strong></summary>
+
 ### `analyze --json` Normalization Formulas
 
 - `band_energy_histogram`: 48 ERB bins normalized to sum to `1.0` (`hist[b] / sum(hist)` when non-silent; each bin is its fraction of total perceptual energy).
@@ -193,6 +194,10 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
 - `energy_estimator`, `parseval_layer_energies` & `parseval_layer_percentages`: `energy_estimator` reports `"time_domain_pcm"` in default mode (`layer_energies` / `layer_percentages` from synthesized PCM squared sums) or `"parseval_ir_fast"` under `--fast`, while `parseval_layer_energies` and `parseval_layer_percentages` in `analyze --json` are always Parseval IR metrics.
 - `anatomy`: unified 14-key object (`fft_size`, `hop_size`, `num_bands`, `num_frames`, `partial_count`, `tonal_track_count`, `partial_point_count`, `significant_partial_count`, `transient_count`, `transient_event_count`, `dust_rms`, `band_center_hz`, `band_center_erb`, `band_bandwidth_hz`) emitted identically by CLI `analyze --json`, CLI `inspect-ir --json` (`.swir`), and HTTP `POST /api/analyze`.
 - CLI `analyze --json` & `POST /api/analyze` unified schema (`"energy_estimator": "time_domain_pcm"`): both `sacredwaves analyze --json` (default non-`--fast` mode) and `POST /api/analyze` share `compute_pcm_macro_telemetry`, emitting unified time-domain PCM `profile.*` (including `band_energy_histogram`, `band_loudness_histogram`, `sub_cutoff_hz`: `100`, `sub_bass_ratio`, `mean_erb_centroid`, `spectral_spread_erb`, and `*_energy_ratio`) and `layer_histograms` matching `POST /api/preview` on identity rebuild (`0.0%` / `0.00 ERB` phantom diff), while preserving Parseval-IR baselines under `"ir_profile"`, `"ir_band_energy_histogram"`, and `"ir_layer_histograms"`. Under `analyze --fast --json` (`"energy_estimator": "parseval_ir_fast"`), `"profile"` and `"layer_histograms"` match the Parseval-IR baselines (`"ir_profile"` and `"ir_layer_histograms"`).
+
+</details>
+
+<details><summary><strong>HTTP Workbench API (endpoints &amp; JSON schemas)</strong></summary>
 
 ## HTTP Workbench API
 
@@ -298,6 +303,8 @@ Built-in Chimera recipes (`7` total): `body_x_drum_hits`, `sub_x_creature_drift`
   - Without `?telemetry=json`: returns `audio/wav` (`Pcm16` by default, `Float32` when `bit_depth: 32`) plus headers `X-Render-Ms`, `X-Output-Duration-Sec`, `X-Output-Peak-Dbfs`, `X-Output-Rms-Dbfs`, `X-Pre-Ceiling-Peak-Dbfs`, `X-Output-Crest-Db`, `X-Output-Channel-Peaks`, `X-Output-Channel-Rms`, `X-Clipped-Samples`, `X-Ceiling-Samples`, `X-Limited-Samples`, `X-Over-0dbfs-Samples`, `X-Input-Sub-Lr-Corr`, `X-Output-Sub-Lr-Corr`, `X-Post-Render-Null-Db`, `X-Active-Patch-Version`, `X-Sculpted-Histogram`, `X-Layer-Histograms`, `X-Sculpted-Ratios`, `X-Sculpted-Profile`, `X-Waveform-Envelope`, and (when applicable) `X-Sculpt-Warnings`.
   - With `POST /api/preview?telemetry=json`: returns unified `schema_version: 1` CLI/HTTP telemetry JSON with `schema_version`, `render_ms`, `duration_sec`, `output_peak_dbfs`, `output_rms_dbfs`, `pre_ceiling_peak_dbfs`, `crest_factor_db`, `channel_peaks_dbfs`, `channel_rms_dbfs`, `clipped_samples`, `ceiling_samples`, `limited_samples`, `over_0dbfs_samples`, `post_render_null_db`, `layer_percentages`, `sculpted_histogram`, `layer_histograms`, `sculpted_ratios`, `sculpted_profile` (including `tonal_energy_ratio`, `transient_energy_ratio`, `dust_energy_ratio`, `band_energy_histogram`, `sub_lr_correlation`, and `input_sub_lr_correlation`), `waveform_envelope`, and optional `warnings`.
 
+</details>
+
 ## Rust Library Quickstart
 
 Add `sacredwaves_core` to `Cargo.toml` (`default` includes the HTTP `workbench` server; disable defaults for headless DSP):
@@ -337,6 +344,8 @@ Examples: `cargo run --release -p sacredwaves_core --example sculpt_demo` and `c
 - **Audio decoding errors (`.m4a`/`.mp4`/`.caf`/`.opus`/etc.):** `sacredwaves` decodes `.wav`, `.m4a`, `.mp4`, `.flac`, `.aif`, `.aiff`, `.mp3`, `.caf`, `.ogg`, `.opus`, and `.aac` (native `hound`/`symphonia` decoders plus `/usr/bin/afconvert` on macOS and `ffmpeg` fallback on `PATH`; install `ffmpeg` on Linux/Windows for exotic containers).
 - **Lean `elan` fails to find toolchain:** Run `lake` commands from inside `cd proofs` so `elan` reads `proofs/lean-toolchain` (`leanprover/lean4:v4.36.0`).
 - **Clipping on 16/24-bit export under `--extreme` or `--bypass-ceiling`:** Integer PCM hard-clips peaks above `0 dBFS`. Pass `--bit-depth 32f` (or `32`) to preserve float headroom, or lower `--output-gain-db`.
+
+<details><summary><strong>Formal Verification (Lean 4 proofs &amp; Rust verification gate)</strong></summary>
 
 ## Formal Verification (Lean 4 <-> `theorem_gate.rs`)
 
@@ -416,6 +425,10 @@ cargo run --release -p sacredwaves_core --example sculpt_demo
 cargo run --release -p sacredwaves_core --example chimera_demo
 ```
 
+</details>
+
+<details><summary><strong>Module Map (source file responsibilities)</strong></summary>
+
 ## Module Map
 
 | Path | Single-Sentence Responsibility |
@@ -452,6 +465,8 @@ cargo run --release -p sacredwaves_core --example chimera_demo
 | `crates/sacredwaves_core/tests/{theorem_gate,challenger_regressions,torture_suite}.rs` | Verifies 1-to-1 Lean theorem coverage, edge-case DSP regressions, and 4-corner torture renders. |
 | `crates/sacredwaves_cli/src/main.rs` | Provides the `sacredwaves` CLI binary exposing `analyze`, `sculpt`, `chimera`, `presets`, `inspect-ir`, `stems`, `demo`, `torture-suite`, and `serve`. |
 | `scripts/install.sh` | Installs the prebuilt `sacredwaves` release binary (`<5s`) or falls back to Cargo (`--path` locally or `--git` when piped). |
+
+</details>
 
 ## Further Reading
 

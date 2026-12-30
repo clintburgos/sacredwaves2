@@ -60,9 +60,9 @@ fn round33_static_html_and_css_contracts() {
     // Item 5: Disabled Stage 1 range slider track & thumb contrast
     assert!(
         style_css.contains(
-            "input[type=\"range\"]:disabled {\n  background: #4f6384 !important;\n  border-color: #758eb5;"
+            "input[type=\"range\"]:disabled {\n  background: #597096 !important;\n  border-color: #7f99c2;"
         ),
-        "disabled range track must use #4f6384 / #758eb5"
+        "disabled range track must use #597096 / #7f99c2"
     );
     assert!(
         style_css.contains(
@@ -989,18 +989,18 @@ async function bootApp({ customFetch = null } = {}) {
     const { sw } = await bootApp();
     sw.els.exportFilename.value = 'my_track.wav';
     sw.exportJsonPatch();
-    assert.strictEqual(sw.els.exportStatus.textContent, 'Exported my_track_patch.json');
+    assert.strictEqual(sw.els.cliToolsStatus.textContent, 'Exported my_track_patch.json');
 
     sw.els.exportFilename.value = '';
     sw.exportJsonPatch();
-    assert.strictEqual(sw.els.exportStatus.textContent, 'Exported sacredwaves_patch.json');
+    assert.strictEqual(sw.els.cliToolsStatus.textContent, 'Exported sacredwaves_patch.json');
 
     const ok = sw.importJsonPatchText(
       JSON.stringify({ params: { nonlinear: { warmth_drive: 1.5 } } }),
       'clean.json'
     );
     assert.strictEqual(ok, true);
-    assert.strictEqual(sw.els.exportStatus.textContent, 'Loaded clean.json (ready to preview or export)');
+    assert.strictEqual(sw.els.cliToolsStatus.textContent, 'Loaded clean.json (ready to preview or export)');
   }
 
   // === Item 11 (P26): Waveform hover Peak & RMS dBFS readout and legend labels ===

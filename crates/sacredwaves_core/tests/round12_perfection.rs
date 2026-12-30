@@ -172,7 +172,7 @@ fn web_ui_and_readme_round12_contracts() {
         .unwrap_or(app_js.len() - copy_json_start);
     let copy_json_fn = &app_js[copy_json_start..copy_json_start + copy_json_end];
     assert!(copy_json_fn
-        .contains(r#"els.exportStatus.textContent = "Copied JSON patch to clipboard";"#));
+        .contains(r#"els.cliToolsStatus.textContent = "Copied JSON patch to clipboard";"#));
 
     // Only 2 pullServerPatch({ onlyIfNewer: true, silent: true }) calls: 1 in focus handler, 1 in loadInitialData()
     assert_eq!(
